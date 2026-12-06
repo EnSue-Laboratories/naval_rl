@@ -104,7 +104,8 @@ class ActorCritic(nn.Module):
 # ---------------------------------------------------------------------------
 # rollout
 # ---------------------------------------------------------------------------
-def collect(envs, seed_base, policy, opponent, steps, gamma, lam, static_opp=False):
+def collect(envs, seed_base, policy, opponent, steps, gamma, lam, static_opp=False,
+            reset_opts=None):
     """Roll out ``steps`` env-steps on each env.
 
     ship_0 is driven by ``policy``, ship_1 by the frozen ``opponent`` — or,
@@ -116,7 +117,7 @@ def collect(envs, seed_base, policy, opponent, steps, gamma, lam, static_opp=Fal
     obs_prev = {}
     ep_seed = np.zeros(n_envs, dtype=int)
     for e, env in enumerate(envs):
-        o, _ = env.reset(seed=seed_base + e)
+        o, _ = env.reset(seed=seed_base + e, options=reset_opts)
         obs_prev[e] = np.stack([o[a] for a in AGENT_IDS]).astype(np.float32)
 
     obs_buf = np.zeros((n_envs, 2, steps, OBS_DIM), dtype=np.float32)
@@ -175,7 +176,7 @@ def collect(envs, seed_base, policy, opponent, steps, gamma, lam, static_opp=Fal
                         shots[AGENT_IDS.index(ev["agent"])] += 1
                     elif ev["type"] == "hit":
                         hits[AGENT_IDS.index(ev["by"])] += 1
-                o, _ = env.reset(seed=seed_base + e + ep_seed[e] + 1)
+                o, _ = env.reset(seed=seed_base + e + ep_seed[e] + 1, options=reset_opts)
                 ep_seed[e] += 1
             obs_prev[e] = np.stack([o[a] for a in AGENT_IDS]).astype(np.float32)
 
@@ -235,7 +236,7 @@ def collect(envs, seed_base, policy, opponent, steps, gamma, lam, static_opp=Fal
 # ---------------------------------------------------------------------------
 # evaluation vs uniform-random policy
 # ---------------------------------------------------------------------------
-def evaluate_vs_random(policy, cfg, n_matches, seed_base, static=False):
+def evaluate_vs_random(policy, cfg, n_matches, seed_base, static=False, reset_opts=None):
     """Win rate vs the uniform-random policy (or, with ``static``, vs a
     target ship that never moves or fires)."""
     policy.eval()
@@ -243,7 +244,7 @@ def evaluate_vs_random(policy, cfg, n_matches, seed_base, static=False):
     for i in range(n_matches):
         seed = seed_base + i
         env = NavalParallelEnv(cfg, record_replays=False)
-        env.reset(seed=seed)
+        env.reset(seed=seed, options=reset_opts)
         rng = np.random.default_rng(seed ^ 0x9E3779B9)
         total = 0.0
         while env.agents:
@@ -334,7 +335,20 @@ def main():
                     help="vs-random win rate needed to leave a curriculum stage")
     ap.add_argument("--min-stage-iters", type=int, default=5,
                     help="minimum iterations spent in each curriculum stage")
+    ap.add_argument("--loadout", default=None,
+                    help="train one ship: fix ship_0's loadout to a preset (e.g. "
+                         "'goz') or 'armor=40,speed=10,turret=10,range=30,reload=10'; "
+                         "the opponent stays random. Default: random every match")
+    ap.add_argument("--init", default=None, metavar="CKPT",
+                    help="start from this checkpoint's weights (fine-tune), e.g. a "
+                         "general model before training a --loadout specialist")
     args = ap.parse_args()
+    reset_opts = None
+    if args.loadout:
+        from naval.loadout import parse_loadout
+        lo_name, lo_pts = parse_loadout(args.loadout)
+        reset_opts = {"loadouts": {"ship_0": lo_pts},
+                      "names": {"ship_0": lo_name} if lo_name else {}}
     if args.curriculum and args.spawn_margin is not None:
         ap.error("use either --curriculum or --spawn-margin, not both")
 
@@ -371,6 +385,9 @@ def main():
     np.random.seed(args.seed)
 
     policy = ActorCritic()
+    if args.init:
+        policy.load_state_dict(torch.load(args.init, map_location="cpu",
+                                          weights_only=True)["policy"])
     opponent = ActorCritic()
     opponent.load_state_dict(policy.state_dict())
     opponent.eval()
@@ -408,7 +425,7 @@ def main():
                 env.cfg = cfg   # takes effect at the next reset
         pool, rstats = collect(envs, seed_base, policy, opponent,
                                args.steps_per_env, args.gamma, args.lam,
-                               static_opp=static_phase)
+                               static_opp=static_phase, reset_opts=reset_opts)
         seed_base += args.n_envs * 1000
 
         obs_t = torch.tensor(pool["obs"], dtype=torch.float32)
@@ -459,7 +476,8 @@ def main():
         entry["aim_reward"] = round(cfg.aim_reward, 5)
         entry["spawn_gap"] = gap(cfg)
         if static_phase and it % args.eval_every == 0:
-            wr, mep = evaluate_vs_random(policy, cfg, args.eval_matches, 90_000, static=True)
+            wr, mep = evaluate_vs_random(policy, cfg, args.eval_matches, 90_000, static=True,
+                                         reset_opts=reset_opts)
             entry["vs_target_win_rate"] = wr
             entry["vs_target_mean_ep_reward"] = mep
             if wr >= args.static_until or it >= args.static_max_iters:
@@ -467,11 +485,13 @@ def main():
                 opponent.load_state_dict(policy.state_dict())
                 entry["event"] = "targets_done"
         elif it % args.eval_every == 0:
-            wr, mep = evaluate_vs_random(policy, cfg, args.eval_matches, 90_000)
+            wr, mep = evaluate_vs_random(policy, cfg, args.eval_matches, 90_000,
+                                         reset_opts=reset_opts)
             entry["vs_random_win_rate"] = wr
             entry["vs_random_mean_ep_reward"] = mep
             if len(stages) > 1 and cfg.spawn_margin != full_cfg.spawn_margin:
-                fwr, _ = evaluate_vs_random(policy, full_cfg, args.eval_matches, 90_000)
+                fwr, _ = evaluate_vs_random(policy, full_cfg, args.eval_matches, 90_000,
+                                            reset_opts=reset_opts)
                 entry["vs_random_win_rate_full_game"] = fwr
             if (stage + 1 < len(stages) and wr >= args.advance_at
                     and it - stage_start + 1 >= args.min_stage_iters):
@@ -490,7 +510,7 @@ def main():
                                 "islands": bool(cfg.islands),
                                 "spawn_margin": cfg.spawn_margin,
                                 "action_repeat": cfg.action_repeat,
-                                "stage": stage}},
+                                "stage": stage, "loadout": args.loadout}},
                        ckpt_dir / f"iter_{it:04d}.pt")
         log(entry)
 
@@ -498,7 +518,7 @@ def main():
                 "args": vars(args),
                 "cfg": {"shaping": cfg.shaping, "islands": bool(cfg.islands),
                         "spawn_margin": cfg.spawn_margin,
-                        "action_repeat": cfg.action_repeat, "stage": stage}},
+                        "action_repeat": cfg.action_repeat, "stage": stage, "loadout": args.loadout}},
                ckpt_dir / "final.pt")
     log({"iter": args.iters, "event": "done",
          "checkpoint": str(ckpt_dir / "final.pt")})

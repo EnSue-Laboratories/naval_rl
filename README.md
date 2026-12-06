@@ -33,7 +33,24 @@ python3 -m venv .venv
 .venv/bin/pip install -r requirements.txt
 ```
 
-## Quick start (random vs random)
+## Quick start: `naval.py`
+
+```bash
+.venv/bin/pip install -r requirements.txt
+.venv/bin/python naval.py train fleet2                  # general model (~15 min, 16 envs)
+.venv/bin/python naval.py train goz --ship goz --from fleet2   # ship specialist (fine-tune)
+.venv/bin/python naval.py eval goz                      # 64 matches vs random
+.venv/bin/python naval.py duel goz fleet2               # model vs model, replays saved
+.venv/bin/python naval.py watch goz                     # one match in the viewer
+.venv/bin/python naval.py video goz --vs fleet2         # one match as an mp4
+.venv/bin/python naval.py list                          # your models
+```
+
+A model is a name: `models/<name>.pt` (drop downloaded models there) or
+`train/checkpoints/<name>/final.pt`. Ship presets: `goz` (armor 40, range 30,
+speed/turret/reload 10) or any `armor=..,speed=..,turret=..,range=..,reload=..`.
+
+## Random vs random
 
 ```bash
 .venv/bin/python scripts/play_random.py --matches 5 --seed 1

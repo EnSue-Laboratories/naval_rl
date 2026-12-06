@@ -369,3 +369,21 @@ def test_magazine_detonation_sinks_at_once():
     assert s1.dead and s1.hp == 0.0
     assert any(e["type"] == "detonation" for e in env._world.event_log)
     assert not env.agents   # match over: a sink wins
+
+
+def test_loadout_presets_and_names_reach_the_replay(tmp_path):
+    from naval.loadout import parse_loadout
+    name, pts = parse_loadout("goz")
+    assert name == "Goz" and pts["armor"] == 40 and sum(pts.values()) == 100
+    assert parse_loadout("armor=40,speed=10,turret=10,range=30,reload=10") == (None, pts)
+    with pytest.raises(ValueError):
+        parse_loadout("armor=40,speed=40,turret=10,range=5,reload=5")
+    env = NavalParallelEnv(MatchConfig(timeout_s=0.3), record_replays=True,
+                           replays_dir=str(tmp_path))
+    env.reset(seed=1, options={"loadouts": {"ship_0": pts}, "names": {"ship_0": name}})
+    assert env._world.ships["ship_0"].max_hp == 220
+    while env.agents:
+        env.step({})
+    rep = json.loads(open(env.last_replay_path).read())
+    assert rep["agents"]["ship_0"]["name"] == "Goz"
+    assert rep["agents"]["ship_1"]["name"] is None

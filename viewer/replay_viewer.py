@@ -8,6 +8,8 @@ Keys: SPACE play/pause, LEFT/RIGHT step 1 tick (Shift = 10), R restart,
       O radar circles, A aim markers, 1..5 speed 0.25/0.5/1/2/4x, Q/ESC quit.
 Headless smoke test:
     SDL_VIDEODRIVER=dummy python viewer/replay_viewer.py replays/naval_7.json --auto-quit 60
+Export a video (pip install imageio-ffmpeg):
+    python viewer/replay_viewer.py replays/naval_7.json --mp4 match.mp4 --speed 3
 """
 from __future__ import annotations
 
@@ -365,6 +367,9 @@ class Viewer:
         pygame.draw.rect(world, OUTLINE, (bx, by, bw, 5), 1)
         _text(world, self._small, f"{math.ceil(s['hp'])}/{int(maxhp)}",
               (x, by - 8), (235, 240, 245))
+        name = agents.get(s["agent"], {}).get("name")
+        if name:
+            _text(world, self._font, name, (x, by - 22), color)
         kn = math.hypot(s["vx"], s["vy"]) * M_PER_PX * KN_PER_MS
         _text(world, self._small, f"{kn:4.1f} kn", (x, y + 30), (190, 210, 225))
 
@@ -435,8 +440,9 @@ class Viewer:
             maxhp = float(agents.get(s["agent"], {}).get("stats", {}).get("max_hp", 1.0)) or 1.0
             kn = math.hypot(s["vx"], s["vy"]) * M_PER_PX * KN_PER_MS
             state = "SUNK" if s["dead"] else ("ON FIRE" if s.get("burning") else "")
+            label = agents.get(s["agent"], {}).get("name") or s["agent"]
             rows.append((AGENT_COLORS.get(s["agent"], (220, 220, 220)),
-                         f"{s['agent']}  HP {math.ceil(s['hp']):>3}/{int(maxhp):<3}  "
+                         f"{label:<7} HP {math.ceil(s['hp']):>3}/{int(maxhp):<3}  "
                          f"{kn:4.1f} kn  {state}"))
         ph = 8 + 18 * len(rows)
         panel = pygame.Surface((330, ph), flags=pygame.SRCALPHA)
@@ -447,7 +453,9 @@ class Viewer:
         res = self.result
         if res and self.i == self.n - 1 and self.post >= POST_TICKS // 2:
             winner = res.get("winner")
-            end = f"{winner} WINS" if winner else f"DRAW ({res.get('reason')})"
+            wname = (self.replay.get("agents", {}).get(winner, {}).get("name")
+                     or winner) if winner else None
+            end = f"{wname} WINS" if winner else f"DRAW ({res.get('reason')})"
             col = AGENT_COLORS.get(winner, (250, 220, 120))
             s2 = self._big.render(end, True, col)
             shadow = self._big.render(end, True, (0, 0, 0))
@@ -474,6 +482,42 @@ def _rng(a: int, b: int) -> random.Random:
     return random.Random(a * 1_000_003 + b)
 
 
+def render_mp4(replay: dict, out: str, speed: float = 3.0, fps: int = 30) -> None:
+    """Draw every frame headless and pipe it to ffmpeg (from imageio-ffmpeg)."""
+    import os
+    import subprocess
+    try:
+        import imageio_ffmpeg
+    except ImportError:
+        sys.exit("mp4 export needs imageio-ffmpeg: .venv/bin/pip install imageio-ffmpeg")
+    os.environ.setdefault("SDL_VIDEODRIVER", "dummy")
+    pygame.init()
+    screen = pygame.display.set_mode((WIN_W, WIN_H))
+    v = Viewer(replay)
+    scale = min(WIN_W, WIN_H) / float(replay["config"]["map_size"])
+    step = speed / (fps * float(replay["config"].get("dt") or 0.1))
+    ff = subprocess.Popen(
+        [imageio_ffmpeg.get_ffmpeg_exe(), "-y", "-loglevel", "error", "-f", "rawvideo",
+         "-pix_fmt", "rgb24", "-s", f"{WIN_W}x{WIN_H}", "-r", str(fps), "-i", "-",
+         "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "23", out],
+        stdin=subprocess.PIPE)
+    pos, last = 0.0, v.n - 1
+    while True:
+        v.i = min(last, int(pos))
+        v.post = max(0, min(POST_TICKS, int(pos) - last))
+        v.draw(screen, scale)
+        ff.stdin.write(pygame.image.tostring(screen, "RGB"))
+        if v.post >= POST_TICKS:
+            break
+        pos += step if v.i < last else min(step, 1.0)
+    for _ in range(fps * 2):   # hold the result screen
+        ff.stdin.write(pygame.image.tostring(screen, "RGB"))
+    ff.stdin.close()
+    ff.wait()
+    pygame.quit()
+    print(f"wrote {out}")
+
+
 def pick_replay(explicit: str | None) -> str:
     if explicit:
         return explicit
@@ -489,10 +533,17 @@ def main() -> None:
                     help="replay JSON file (default: newest in replays/)")
     ap.add_argument("--auto-quit", type=int, default=0, metavar="N",
                     help="quit after N frames (headless smoke test)")
+    ap.add_argument("--mp4", metavar="OUT",
+                    help="render the replay to an mp4 instead of opening a window "
+                         "(needs: pip install imageio-ffmpeg)")
+    ap.add_argument("--speed", type=float, default=3.0, help="mp4 playback speed")
     args = ap.parse_args()
 
     path = pick_replay(args.replay)
     replay = json.loads(Path(path).read_text())
+    if args.mp4:
+        render_mp4(replay, args.mp4, args.speed)
+        return
     pygame.init()
     screen = pygame.display.set_mode((WIN_W, WIN_H))
     pygame.display.set_caption(f"naval replay — {Path(path).name}")

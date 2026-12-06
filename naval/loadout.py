@@ -22,6 +22,31 @@ LOADOUT_RANGES: Dict[str, tuple] = {
 }
 TOTAL_POINTS = 100
 
+#: named ship presets: name -> (display name, points)
+PRESETS: Dict[str, tuple] = {
+    # wpd's flagship: maxed armor (220 HP) and range, slow, slow turret, slow reload
+    "goz": ("Goz", dict(armor=40, speed=10, turret=10, range=30, reload=10)),
+}
+PRESETS["gouzi"] = PRESETS["goz"]   # alias
+
+
+def parse_loadout(spec: str):
+    """'goz' (a preset) or 'armor=40,speed=10,turret=10,range=30,reload=10'
+    -> (display name, points dict). Validated."""
+    spec = spec.strip()
+    if spec.lower() in PRESETS:
+        name, pts = PRESETS[spec.lower()]
+        return name, dict(pts)
+    pts = {}
+    for part in spec.split(","):
+        k, _, v = part.partition("=")
+        if not v:
+            raise ValueError(f"bad loadout spec {spec!r}: use a preset "
+                             f"({', '.join(PRESETS)}) or k=v,k=v,...")
+        pts[k.strip()] = int(v)
+    Loadout.validate(**pts)
+    return None, pts
+
 
 @dataclass(frozen=True)
 class Loadout:
