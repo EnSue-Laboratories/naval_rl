@@ -57,6 +57,15 @@ PART_LABEL = {"engine": "ENGINE", "rudder": "RUDDER", "turret": "TURRET",
 M_PER_PX = 1.3       # world scale (see naval/config.py) for the knots readout
 KN_PER_MS = 1.94384
 POST_TICKS = 50      # keep animating this long after the last tick (sinking)
+SMALL_GUN_CLASSES = {"supply"}   # 30 mm autocannon: short tracers, light flash / pop
+CARGO_COLOR = (205, 160, 90)
+HEAL_COLOR = (110, 230, 130)
+CJK_FONTS = "hiraginosansgb,stheiti,pingfangsc,notosanscjksc,wenquanyizenhei,arialunicodems"
+
+
+def ship_class(agents: dict, agent: str) -> str:
+    """Class name of an agent in a replay (old replays: the patrol boat)."""
+    return (agents.get(agent) or {}).get("class") or "patrol"
 
 
 class Viewer:
@@ -84,6 +93,8 @@ class Viewer:
             except Exception:
                 self.lines = {}
         self._font = None
+        agents = replay.get("agents", {})
+        self.small_gun = {a for a in agents if ship_class(agents, a) in SMALL_GUN_CLASSES}
 
     # -- playback ---------------------------------------------------------
     def advance(self, dt_real: float) -> None:
@@ -143,10 +154,15 @@ class Viewer:
         # shells: glowing tracers
         for sh in tick["shells"]:
             x, y = P(sh["x"], sh["y"])
-            tx, ty = P(sh["x"] - sh["vx"] * 0.06, sh["y"] - sh["vy"] * 0.06)
-            pygame.draw.line(fx, (255, 170, 60, 110), (tx, ty), (x, y), 4)
-            pygame.draw.line(fx, (255, 240, 180, 230), (tx, ty), (x, y), 2)
-            pygame.draw.circle(fx, (255, 250, 220, 255), (int(x), int(y)), 2)
+            if sh["owner"] in self.small_gun:   # 30 mm: short, thin tracer
+                tx, ty = P(sh["x"] - sh["vx"] * 0.018, sh["y"] - sh["vy"] * 0.018)
+                pygame.draw.line(fx, (255, 150, 60, 120), (tx, ty), (x, y), 2)
+                pygame.draw.line(fx, (255, 245, 200, 240), (tx, ty), (x, y), 1)
+            else:
+                tx, ty = P(sh["x"] - sh["vx"] * 0.06, sh["y"] - sh["vy"] * 0.06)
+                pygame.draw.line(fx, (255, 170, 60, 110), (tx, ty), (x, y), 4)
+                pygame.draw.line(fx, (255, 240, 180, 230), (tx, ty), (x, y), 2)
+                pygame.draw.circle(fx, (255, 250, 220, 255), (int(x), int(y)), 2)
             if self.show_aim and "tx" in sh:  # aimed impact point
                 ix, iy = P(sh["tx"], sh["ty"])
                 c = AGENT_COLORS.get(sh["owner"], SHELL_COLOR) + (150,)
@@ -239,16 +255,17 @@ class Viewer:
                 continue
             f = age / SPLASH_TICKS
             x, y = P(ev["x"], ev["y"])
+            z = 0.4 if ev.get("agent") in self.small_gun else 1.0   # 30 mm: small splash
             for ring in range(2):
-                rr = 8 + 34 * f - ring * 10
+                rr = z * (8 + 34 * f - ring * 10)
                 if rr > 1:
                     pygame.draw.circle(fx, (220, 235, 250, int(180 * (1 - f))),
-                                       (int(x), int(y)), int(rr), 2)
+                                       (int(x), int(y)), int(rr), 2 if z == 1.0 else 1)
             r = _rng(j, k)
-            for _ in range(10):   # spray droplets arcing out and falling back
+            for _ in range(10 if z == 1.0 else 4):   # spray droplets arcing out, falling back
                 ang, sp = r.random() * 6.283, 10 + r.random() * 22
-                d = sp * f * 2.2
-                lift = 22 * math.sin(min(1.0, f * 1.6) * math.pi)
+                d = sp * f * 2.2 * z
+                lift = 22 * z * math.sin(min(1.0, f * 1.6) * math.pi)
                 px = x + math.cos(ang) * d
                 py = y + math.sin(ang) * d * 0.6 - lift * (0.5 + r.random())
                 pygame.draw.circle(fx, (235, 245, 255, int(220 * (1 - f))),
@@ -261,7 +278,14 @@ class Viewer:
             x, y = P(ev["x"], ev["y"])
             typ = ev["type"]
             r = _rng(j, k)
-            if typ == "fire" and age < FLASH_TICKS:
+            if typ == "fire" and ev["agent"] in self.small_gun:
+                if age < 2:   # 30 mm: a quick small flash, no smoke
+                    ship = self.ticks[j]["ships"][0 if ev["agent"] == "ship_0" else 1]
+                    tb = ship.get("turret", ship["heading"])
+                    mx, my = P(ev["x"] + 8 * math.cos(tb), ev["y"] + 8 * math.sin(tb))
+                    pygame.draw.circle(fx, (255, 230, 150, 230 - 100 * age),
+                                       (int(mx), int(my)), 4 - age)
+            elif typ == "fire" and age < FLASH_TICKS:
                 f = age / FLASH_TICKS
                 ship = self.ticks[j]["ships"][0 if ev["agent"] == "ship_0" else 1]
                 tb = ship.get("turret", ship["heading"])
@@ -279,6 +303,8 @@ class Viewer:
             elif typ in ("hit", "sink", "detonation"):
                 big = typ != "hit"
                 boom = 1.8 if typ == "detonation" else 1.0   # magazine goes up
+                if typ == "hit" and ev.get("by") in self.small_gun:
+                    boom = 0.45                               # 30 mm: small bursts
                 life = int((EXPLO_TICKS if big else EXPLO_TICKS * 2 // 3) * boom)
                 if age >= life:
                     continue
@@ -324,17 +350,36 @@ class Viewer:
             sunk = min(1.0, age / SINK_TICKS)
             if sunk >= 1.0:
                 return
+        cls = ship_class(agents, s["agent"])
+        radar = float(stats.get("radar_range", cfg.get("radar_range", 450.0)))
         if self.show_radar and not s["dead"]:
-            rr = float(cfg.get("radar_range", 450.0)) * scale
-            sweep = (t_now * 2.0) % 6.283
-            pygame.draw.circle(fx, RADAR_COLOR + (90,), (int(x), int(y)), int(rr), 1)
-            ex, ey = x + math.cos(sweep) * rr, y - math.sin(sweep) * rr
-            pygame.draw.line(fx, RADAR_COLOR + (70,), (x, y), (ex, ey), 1)
+            if radar > 0:
+                rr = radar * scale
+                sweep = (t_now * 2.0) % 6.283
+                pygame.draw.circle(fx, RADAR_COLOR + (90,), (int(x), int(y)), int(rr), 1)
+                ex, ey = x + math.cos(sweep) * rr, y - math.sin(sweep) * rr
+                pygame.draw.line(fx, RADAR_COLOR + (70,), (x, y), (ex, ey), 1)
+            else:   # no radar: only the eye's visual range (dotted ring)
+                rr = float(cfg.get("visual_range", 200.0)) * scale
+                for n in range(48):
+                    a0 = n * 6.283 / 48
+                    pygame.draw.arc(fx, (150, 170, 120, 110),
+                                    (x - rr, y - rr, 2 * rr, 2 * rr), a0, a0 + 0.07, 1)
+            heal_r = float(stats.get("heal_radius", 0.0) or 0.0)
+            if heal_r > 0 and s.get("cargo", 0.0) > 0:
+                pygame.draw.circle(fx, HEAL_COLOR + (45,), (int(x), int(y)),
+                                   int(heal_r * scale), 1)
         k = (1.0 - 0.5 * sunk)   # shrink as it goes down
-        L = float(cfg.get("hull_half_len", 24.0))
-        B = float(cfg.get("hull_beam", 9.0)) + 2.0
-        local = [(L + 10, 0), (L - 4, B), (-L + 2, B), (-L - 6, B * 0.6),
-                 (-L - 6, -B * 0.6), (-L + 2, -B), (L - 4, -B)]
+        if cls == "supply":   # boxy cargo hull: blunt bow, square stern
+            L = float(stats.get("draw_half_len") or stats.get("hull_half_len", 27.0))
+            B = float(stats.get("draw_beam") or stats.get("hull_beam", 11.0))
+            local = [(L + 5, 0), (L, B * 0.75), (L - 6, B), (-L, B), (-L, -B),
+                     (L - 6, -B), (L, -B * 0.75)]
+        else:
+            L = float(stats.get("hull_half_len", cfg.get("hull_half_len", 24.0)))
+            B = float(stats.get("hull_beam", cfg.get("hull_beam", 9.0))) + 2.0
+            local = [(L + 10, 0), (L - 4, B), (-L + 2, B), (-L - 6, B * 0.6),
+                     (-L - 6, -B * 0.6), (-L + 2, -B), (L - 4, -B)]
         pts = [P(s["x"] + k * (lx * ch - ly * shh), s["y"] + k * (lx * shh + ly * ch))
                for lx, ly in local]
         if s["dead"]:
@@ -350,17 +395,23 @@ class Viewer:
         pygame.draw.polygon(world, color, pts)
         pygame.draw.polygon(world, OUTLINE, pts, 1)
         tb = s.get("turret", h)
-        # superstructure + fore / aft turrets (both follow the same bearing)
-        bridge = [P(s["x"] + lx * ch - ly * shh, s["y"] + lx * shh + ly * ch)
-                  for lx, ly in ((5, 5), (-5, 5), (-5, -5), (5, -5))]
-        pygame.draw.polygon(world, tuple(int(c * 0.7) for c in color), bridge)
-        off = float(cfg.get("turret_offset", 15.0))
-        for o in (off, -off):
-            cx_, cy_ = s["x"] + o * ch, s["y"] + o * shh
-            c0 = P(cx_, cy_)
-            c1 = P(cx_ + 12 * math.cos(tb), cy_ + 12 * math.sin(tb))
-            pygame.draw.line(world, OUTLINE, c0, c1, 3)
-            pygame.draw.circle(world, OUTLINE, (int(c0[0]), int(c0[1])), 4)
+
+        def W(lx, ly):   # ship-local -> screen
+            return P(s["x"] + lx * ch - ly * shh, s["y"] + lx * shh + ly * ch)
+
+        if cls == "supply":
+            self._draw_supply_deck(world, s, color, W, L, B, tb, P)
+        else:
+            # superstructure + fore / aft turrets (both follow the same bearing)
+            bridge = [W(lx, ly) for lx, ly in ((5, 5), (-5, 5), (-5, -5), (5, -5))]
+            pygame.draw.polygon(world, tuple(int(c * 0.7) for c in color), bridge)
+            off = float(cfg.get("turret_offset", 15.0))
+            for o in (off, -off):
+                cx_, cy_ = s["x"] + o * ch, s["y"] + o * shh
+                c0 = P(cx_, cy_)
+                c1 = P(cx_ + 12 * math.cos(tb), cy_ + 12 * math.sin(tb))
+                pygame.draw.line(world, OUTLINE, c0, c1, 3)
+                pygame.draw.circle(world, OUTLINE, (int(c0[0]), int(c0[1])), 4)
         # damage smoke: light below 60% HP, heavy black plume when nearly
         # sunk (below 25%) or burning; flames while burning or below 30%
         burning = bool(s.get("burning")) or frac < 0.3
@@ -402,11 +453,29 @@ class Viewer:
             rc = (250, 220, 90) if rf >= 1.0 else (120, 120, 140)
             pygame.draw.rect(world, (40, 40, 40), (bx, by + 7, bw, 3))
             pygame.draw.rect(world, rc, (bx, by + 7, int(bw * rf), 3))
+        cmax = float(stats.get("cargo", 0.0) or 0.0)
+        if cmax > 0 and s.get("cargo") is not None:   # cargo hold: crate + bar
+            cf = max(0.0, s["cargo"] / cmax)
+            pygame.draw.rect(world, CARGO_COLOR, (bx - 8, by + 11, 5, 5))
+            pygame.draw.rect(world, (90, 60, 30), (bx - 8, by + 11, 5, 5), 1)
+            pygame.draw.rect(world, (40, 40, 40), (bx, by + 12, bw, 3))
+            pygame.draw.rect(world, CARGO_COLOR, (bx, by + 12, int(bw * cf), 3))
+            if s.get("healed"):   # heal beams to the allies being patched up
+                for o in self.ticks[self.i]["ships"]:
+                    if o["agent"] == s["agent"] or o["dead"]:
+                        continue
+                    if ((agents.get(o["agent"]) or {}).get("team", -1)
+                            != (agents.get(s["agent"]) or {}).get("team", -2)):
+                        continue
+                    d = math.hypot(o["x"] - s["x"], o["y"] - s["y"])
+                    if d <= float(stats.get("heal_radius", 0.0)):
+                        pygame.draw.line(fx, HEAL_COLOR + (150,), (x, y), P(o["x"], o["y"]), 2)
         _text(world, self._small, f"{math.ceil(s['hp'])}/{int(maxhp)}",
               (x, by - 8), (235, 240, 245))
-        name = agents.get(s["agent"], {}).get("name")
+        name = self._label(s["agent"], agents)
         if name:
-            _text(world, self._font, name, (x, by - 22), color)
+            _text(world, self._cjk if not name.isascii() else self._font, name,
+                  (x, by - 22), color)
         kn = math.hypot(s["vx"], s["vy"]) * M_PER_PX * KN_PER_MS
         _text(world, self._small, f"{kn:4.1f} kn", (x, y + 30), (190, 210, 225))
         # damaged parts under the speed readout
@@ -419,6 +488,43 @@ class Viewer:
             for _ in range(5):   # water pouring in
                 bx, by_ = x + (r.random() - 0.5) * 26, y + (r.random() - 0.5) * 14
                 pygame.draw.circle(fx, (120, 180, 255, 170), (int(bx), int(by_)), 2)
+
+    def _label(self, agent: str, agents: dict, fallback: str = "") -> str:
+        """Ship label: its name, else the class display name (non-patrol
+        classes; ASCII name if no CJK font), else ``fallback``."""
+        self._fonts()
+        info = agents.get(agent) or {}
+        if info.get("name"):
+            return info["name"]
+        if ship_class(agents, agent) != "patrol":
+            cn = info.get("class_name") or ""
+            if cn and (cn.isascii() or self._has_cjk):
+                return cn
+            return info.get("class_en") or ship_class(agents, agent)
+        return fallback
+
+    def _draw_supply_deck(self, world, s, color, W, L, B, tb, P):
+        """Cargo ship deck: crates amidships, bridge aft, one twin 30 mm
+        mount on the foredeck (two short barrels on the turret bearing)."""
+        dark = tuple(int(c * 0.65) for c in color)
+        for n in range(3):   # cargo crates
+            cx = L - 14 - n * 10
+            pygame.draw.polygon(world, CARGO_COLOR,
+                                [W(cx + 4, 6), W(cx - 4, 6), W(cx - 4, -6), W(cx + 4, -6)])
+            pygame.draw.polygon(world, (90, 60, 30),
+                                [W(cx + 4, 6), W(cx - 4, 6), W(cx - 4, -6), W(cx + 4, -6)], 1)
+        bridge = [W(-L + 12, B - 2), W(-L + 3, B - 2), W(-L + 3, -B + 2), W(-L + 12, -B + 2)]
+        pygame.draw.polygon(world, dark, bridge)
+        pygame.draw.polygon(world, OUTLINE, bridge, 1)
+        mx, my = s["x"], s["y"]
+        h = s["heading"]
+        mox, moy = mx + (L - 2) * math.cos(h), my + (L - 2) * math.sin(h)   # mount
+        c0 = P(mox, moy)
+        for side in (-1.5, 1.5):
+            sx_, sy_ = mox - math.sin(tb) * side, moy + math.cos(tb) * side
+            pygame.draw.line(world, OUTLINE, P(sx_, sy_),
+                             P(sx_ + 8 * math.cos(tb), sy_ + 8 * math.sin(tb)), 1)
+        pygame.draw.circle(world, OUTLINE, (int(c0[0]), int(c0[1])), 3)
 
     def _draw_damage_numbers(self, surf, P):
         """Floating '-30' over the target on every hit, '-2' per second of
@@ -525,6 +631,9 @@ class Viewer:
             self._big = pygame.font.SysFont("Menlo", 40, bold=True)
             self._mid = pygame.font.SysFont("Menlo", 18, bold=True)
             self._small = pygame.font.SysFont("Menlo", 11)
+            cjk = pygame.font.match_font(CJK_FONTS)
+            self._has_cjk = bool(cjk)
+            self._cjk = pygame.font.Font(cjk, 14) if cjk else self._font
 
     # -- HUD ------------------------------------------------------------------
     def _draw_hud(self, surf, tick):
@@ -546,31 +655,42 @@ class Viewer:
                                               else "REPAIR" if s.get("repairing") else "")
             if maxhp > float(self.cfg.get("dc_min_hp", 1e9)):
                 state = ("DC " + state).strip()
-            label = agents.get(s["agent"], {}).get("name") or s["agent"]
+            label = self._label(s["agent"], agents, s["agent"])
             broken = " ".join(PART_LABEL.get(p, p)[:3] for p in sorted(s.get("parts") or {}))
             if broken:
                 state = (state + " " + broken).strip()
             left = s.get("reload_left")
             gun = ("" if s["dead"] or left is None
                    else "GUN READY" if left <= 0 else f"GUN {left:3.1f}s")
-            rows.append((AGENT_COLORS.get(s["agent"], (220, 220, 220)),
-                         f"{label:<7} HP {math.ceil(s['hp']):>3}/{int(maxhp):<3}  "
-                         f"{kn:4.1f} kn  {gun:<9} {state}"))
+            cargo = (f" CARGO {s['cargo']:.0f}" if s.get("cargo") is not None else "")
+            rows.append((AGENT_COLORS.get(s["agent"], (220, 220, 220)), label,
+                         f"HP {math.ceil(s['hp']):>3}/{int(maxhp):<3}  "
+                         f"{kn:4.1f} kn  {gun:<9}{cargo} {state}"))
         ph = 8 + 18 * len(rows)
-        panel = pygame.Surface((430, ph), flags=pygame.SRCALPHA)
+        lw = max([self._cjk.size(r[1])[0] if not r[1].isascii() else
+                  self._font.size(r[1])[0] for r in rows] + [self._font.size("x" * 7)[0]])
+        pw = min(WIN_W - 16, 30 + lw + max(self._font.size(r[2])[0] for r in rows))
+        panel = pygame.Surface((pw, ph), flags=pygame.SRCALPHA)
         panel.fill((0, 0, 0, 150))
         surf.blit(panel, (8, WIN_H - ph - 8))
-        for n, (col, line) in enumerate(rows):
-            surf.blit(self._font.render(line, True, col), (14, WIN_H - ph - 4 + 18 * n))
+        for n, (col, label, line) in enumerate(rows):
+            yy = WIN_H - ph - 4 + 18 * n
+            font = self._font if label.isascii() else self._cjk
+            surf.blit(font.render(label, True, col), (14, yy))
+            surf.blit(self._font.render(line, True, col), (14 + lw + 10, yy))
         res = self.result
         if res and self.i == self.n - 1 and self.post >= POST_TICKS // 2:
             winner = res.get("winner")
-            wname = (self.replay.get("agents", {}).get(winner, {}).get("name")
-                     or winner) if winner else None
+            wname = (self._label(winner, self.replay.get("agents", {}), winner)
+                     if winner else None)
             end = f"{wname} WINS" if winner else f"DRAW ({res.get('reason')})"
             col = AGENT_COLORS.get(winner, (250, 220, 120))
-            s2 = self._big.render(end, True, col)
-            shadow = self._big.render(end, True, (0, 0, 0))
+            big = self._big
+            if not end.isascii() and self._has_cjk:
+                big = self._cjk_big = getattr(self, "_cjk_big", None) or pygame.font.Font(
+                    pygame.font.match_font(CJK_FONTS), 40)
+            s2 = big.render(end, True, col)
+            shadow = big.render(end, True, (0, 0, 0))
             cx, cy = WIN_W // 2 - s2.get_width() // 2, WIN_H // 2 - s2.get_height() // 2
             surf.blit(shadow, (cx + 2, cy + 2))
             surf.blit(s2, (cx, cy))
@@ -724,7 +844,7 @@ def main() -> None:
         if sounds and viewer.i > before:
             names = set()
             for j in range(before + 1, viewer.i + 1):
-                names.update(sfx.tick_sounds(viewer.ticks[j]))
+                names.update(sfx.tick_sounds(viewer.ticks[j], viewer.small_gun))
             for nm in names:     # at most one of each per frame
                 sounds[nm].play()
             for j in range(before + 1, viewer.i + 1):

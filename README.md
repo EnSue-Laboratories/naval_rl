@@ -11,6 +11,7 @@ naval_rl/
 ├── naval/
 │   ├── config.py        # MatchConfig: every tunable constant (map, physics, radar, rewards)
 │   ├── loadout.py       # 100-point loadout (armor/speed/turret/range/reload) + validation
+│   ├── ships.py         # ship classes (舰种): patrol (default), supply (狗粮袋子号)
 │   ├── world.py         # deterministic simulation: ships, turrets, shells, islands
 │   └── env.py           # NavalParallelEnv (PettingZoo AParallelEnv) + JSON replay recording
 ├── scripts/
@@ -44,6 +45,9 @@ python3 -m venv .venv
 .venv/bin/python naval.py watch goz                     # one match in the viewer
 .venv/bin/python naval.py video goz --vs fleet2         # one match as an mp4
 .venv/bin/python naval.py list                          # your models
+.venv/bin/python naval.py train kibble --class supply   # supply ship 狗粮袋子号 (mirror self-play)
+.venv/bin/python naval.py eval kibble --close            # classes come from the checkpoint
+.venv/bin/python naval.py video kibble --vs kibble       # --class / --opp-class override
 ```
 
 A model is a name: `models/<name>.pt` (drop downloaded models there) or
@@ -121,6 +125,23 @@ Flags: `--no-shaping` (pure win/lose terminal rewards), `--islands`
   and `approach_reward` × (potential change) for closing in while farther
   than `engage_dist` (potential-based, so it cannot be farmed).
 - `action_repeat` (default 1; training uses 5): ticks per `env.step()`.
+- **Ship classes** (`naval/ships.py`, `reset(options={"classes": {"ship_0": "supply"}})`,
+  default `patrol` for both). A `ShipClass` fixes hull size, HP, speed, turn
+  rate, gun (mounts × barrels, damage, reload, shell speed, max range, spread,
+  turret rate), radar and support gear; damage control is still "max HP > 200".
+  - `patrol` — the default boat above; stats from the 100-point loadout
+    (`--loadout` only applies to it).
+  - `supply` — **狗粮袋子号**: 300 HP (damage control), one twin **30 mm**
+    mount (2 shells × 8 damage per salvo, reload 0.25 s, 770 px/s ≈ 1000 m/s,
+    max range 250 px, so range levels are 125–250 px; per-hit fire / part /
+    magazine chances scaled by 8/30), **no radar** (sees only the 200 px
+    visual range), cargo hold: heals every *other* same-team ship within
+    150 px by 5 HP/s from a 2000 HP pool; top speed 25 kn full → 40 kn empty,
+    linear in cargo used. Teams: `options={"teams": {...}}`, default
+    ship_0 = 0, ship_1 = 1 (so in 1v1 it never has anyone to heal).
+  - Training: `train_ppo.py --ship-class supply [--opp-class ...]` (default
+    mirror); for radar-less ships the approach shaping is flat only inside
+    150 px and `naval.py train --class supply` starts the curriculum at gap 160.
 
 ## Interface
 
@@ -144,7 +165,9 @@ within radar (5 each: position, impact point, time to impact).
 **State** — `Box((166,))`: concatenation of both agents' observations
 (PPO self-play can train a single policy on `state()` if desired).
 
-**Replays** — `replays/naval_<seed>.json`: config, both loadouts, and
+**Replays** — `replays/naval_<seed>.json` (version 2; old replays still
+play): config, both loadouts, each agent's `class` (+ per-tick `cargo` for
+support ships), and
 one record per tick (ship states, shells, fire/hit/splash/sink events)
 + final result. Fixed seed ⇒ fixed file ⇒ fully reproducible matches.
 

@@ -9,11 +9,12 @@ from __future__ import annotations
 import math
 import wave
 from pathlib import Path
-from typing import Dict, List, Tuple
+from typing import Dict, Iterable, List, Set, Tuple
 
 import numpy as np
 
 SR = 22050
+SMALL_GUN_CLASSES = {"supply"}   # ship classes with the 30 mm autocannon
 
 
 def _env(n: int, attack: float, decay: float) -> np.ndarray:
@@ -42,6 +43,12 @@ def _make() -> Dict[str, np.ndarray]:
     crack = _lowpass(_noise(n, 1), 3) * _env(n, 0.001, 0.04)
     thump = np.sin(2 * np.pi * (70 - 30 * t) * t) * _env(n, 0.002, 0.18)
     s["gun"] = 0.55 * crack + 0.8 * thump
+    # gun_small: 30 mm autocannon, a short light "pop" (fires 4x a second)
+    n = int(SR * 0.12)
+    t = np.arange(n) / SR
+    pop = _lowpass(_noise(n, 8), 2) * _env(n, 0.0005, 0.012)
+    knock = np.sin(2 * np.pi * (260 - 900 * t) * t) * _env(n, 0.001, 0.025)
+    s["gun_small"] = 0.35 * pop + 0.35 * knock
     # splash: soft filtered noise whoosh
     n = int(SR * 0.7)
     s["splash"] = 0.5 * _lowpass(_noise(n, 2), 12) * _env(n, 0.03, 0.18)
@@ -78,12 +85,24 @@ def _make() -> Dict[str, np.ndarray]:
 SOUNDS = _make()
 
 
-def tick_sounds(tick: dict) -> List[str]:
-    """Sound names for one replay tick's events (salvos collapse to one)."""
+def small_gun_agents(replay: dict) -> Set[str]:
+    """Agents whose ship class fires the light 30 mm autocannon."""
+    return {a for a, info in (replay.get("agents") or {}).items()
+            if (info or {}).get("class") in SMALL_GUN_CLASSES}
+
+
+def tick_sounds(tick: dict, small_gun: Iterable[str] = ()) -> List[str]:
+    """Sound names for one replay tick's events (salvos collapse to one);
+    shots from ``small_gun`` agents use the light ``gun_small`` pop."""
     names = []
-    types = [e["type"] for e in tick.get("events", [])]
-    if "fire" in types:
+    evs = tick.get("events", [])
+    types = [e["type"] for e in evs]
+    small = set(small_gun)
+    shooters = {e.get("agent") for e in evs if e["type"] == "fire"}
+    if shooters - small:
         names.append("gun")
+    if shooters & small:
+        names.append("gun_small")
     if "miss" in types or "splash" in types:
         names.append("splash")
     if "hit" in types:
@@ -106,8 +125,9 @@ def track(replay: dict, speed: float, extra_s: float = 0.0, voice: bool = True) 
     ticks = replay["ticks"]
     dur = len(ticks) * dt / speed + extra_s + 3.0
     out = np.zeros(int(dur * SR) + 1, dtype=np.float32)
+    small = small_gun_agents(replay)
     for i, tk in enumerate(ticks):
-        for name in tick_sounds(tk):
+        for name in tick_sounds(tk, small):
             snd = SOUNDS[name]
             a = int(i * dt / speed * SR)
             b = min(len(out), a + len(snd))
@@ -168,23 +188,28 @@ def voice_schedule(replay: dict) -> List[Tuple[int, str, str]]:
     side keep the most important line and respect VOICE_GAP."""
     dt = float(replay["config"].get("dt") or 0.1)
     radar = float(replay["config"].get("radar_range", 450.0))
+    visual = float(replay["config"].get("visual_range", 200.0))
     agents = replay.get("agents", {})
+    sight = {}
+    for ag in ("ship_0", "ship_1"):   # per-class sight: radar, or eyes only
+        r = float((agents.get(ag) or {}).get("stats", {}).get("radar_range", radar))
+        sight[ag] = max(r, visual) if r > 0 else visual
     cands: Dict[int, Dict[str, List[str]]] = {}
 
     def add(i, agent, key):
         cands.setdefault(i, {}).setdefault(SIDE.get(agent, "blue"), []).append(key)
 
-    seen_prev, low = False, set()
+    seen_prev, low = {"ship_0": False, "ship_1": False}, set()
     for i, tk in enumerate(replay["ticks"]):
         ships = {s["agent"]: s for s in tk["ships"]}
         if len(ships) == 2:
             a, b = ships["ship_0"], ships["ship_1"]
-            seen = (not a["dead"] and not b["dead"]
-                    and math.hypot(a["x"] - b["x"], a["y"] - b["y"]) <= radar)
-            if seen and not seen_prev:
-                add(i, "ship_0", "spotted")
-                add(i, "ship_1", "spotted")
-            seen_prev = seen
+            d = math.hypot(a["x"] - b["x"], a["y"] - b["y"])
+            for ag in ("ship_0", "ship_1"):
+                seen = not a["dead"] and not b["dead"] and d <= sight[ag]
+                if seen and not seen_prev[ag]:
+                    add(i, ag, "spotted")
+                seen_prev[ag] = seen
         for ag, s in ships.items():
             mx = float(agents.get(ag, {}).get("stats", {}).get("max_hp", 1.0)) or 1.0
             if not s["dead"] and s["hp"] / mx < 0.25 and ag not in low:

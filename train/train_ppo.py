@@ -101,6 +101,14 @@ class ActorCritic(nn.Module):
         return torch.stack(a_list, 1), torch.stack(lp_list, 0).sum(0)
 
 
+def side_opts(reset_opts, seed):
+    """Alternate spawn sides by seed parity: with ship_0 always in the west the
+    policy only learned that side (as ship_1 in the east it circled in place)."""
+    opts = dict(reset_opts or {})
+    opts["swap_sides"] = bool(seed % 2)
+    return opts
+
+
 # ---------------------------------------------------------------------------
 # rollout
 # ---------------------------------------------------------------------------
@@ -117,7 +125,7 @@ def collect(envs, seed_base, policy, opponent, steps, gamma, lam, static_opp=Fal
     obs_prev = {}
     ep_seed = np.zeros(n_envs, dtype=int)
     for e, env in enumerate(envs):
-        o, _ = env.reset(seed=seed_base + e, options=reset_opts)
+        o, _ = env.reset(seed=seed_base + e, options=side_opts(reset_opts, seed_base + e))
         obs_prev[e] = np.stack([o[a] for a in AGENT_IDS]).astype(np.float32)
 
     obs_buf = np.zeros((n_envs, 2, steps, OBS_DIM), dtype=np.float32)
@@ -178,7 +186,8 @@ def collect(envs, seed_base, policy, opponent, steps, gamma, lam, static_opp=Fal
                         shots[AGENT_IDS.index(ev["agent"])] += 1
                     elif ev["type"] == "hit":
                         hits[AGENT_IDS.index(ev["by"])] += 1
-                o, _ = env.reset(seed=seed_base + e + ep_seed[e] + 1, options=reset_opts)
+                s_ = seed_base + e + ep_seed[e] + 1
+                o, _ = env.reset(seed=s_, options=side_opts(reset_opts, s_))
                 ep_seed[e] += 1
             obs_prev[e] = np.stack([o[a] for a in AGENT_IDS]).astype(np.float32)
 
@@ -251,7 +260,7 @@ def evaluate_vs_random(policy, cfg, n_matches, seed_base, static=False, reset_op
     for i in range(n_matches):
         seed = seed_base + i
         env = NavalParallelEnv(cfg, record_replays=False)
-        env.reset(seed=seed, options=reset_opts)
+        env.reset(seed=seed, options=side_opts(reset_opts, seed))
         rng = np.random.default_rng(seed ^ 0x9E3779B9)
         total = 0.0
         while env.agents:
@@ -361,16 +370,34 @@ def main():
                     help="train one ship: fix ship_0's loadout to a preset (e.g. "
                          "'goz') or 'armor=40,speed=10,turret=10,range=30,reload=10'; "
                          "the opponent stays random. Default: random every match")
+    ap.add_argument("--ship-class", default="patrol",
+                    help="ship_0's class (naval/ships.py: patrol, supply)")
+    ap.add_argument("--opp-class", default=None,
+                    help="ship_1's class (self-play, random and target opponents); "
+                         "default: same as --ship-class (mirror match)")
+    ap.add_argument("--engage-dist", type=float, default=None,
+                    help="approach shaping is flat inside this distance; default: "
+                         "300 px, or 150 px for classes without radar (they must "
+                         "close to the 200 px visual range to see anything)")
     ap.add_argument("--init", default=None, metavar="CKPT",
                     help="start from this checkpoint's weights (fine-tune), e.g. a "
                          "general model before training a --loadout specialist")
     args = ap.parse_args()
+    from naval.ships import get_class
+    ship_cls = get_class(args.ship_class)
+    opp_cls = get_class(args.opp_class or args.ship_class)
+    args.ship_class, args.opp_class = ship_cls.name, opp_cls.name
     reset_opts = None
     if args.loadout:
+        if not ship_cls.uses_loadout:
+            ap.error(f"--loadout only applies to the patrol class, not {ship_cls.name!r}")
         from naval.loadout import parse_loadout
         lo_name, lo_pts = parse_loadout(args.loadout)
         reset_opts = {"loadouts": {"ship_0": lo_pts},
                       "names": {"ship_0": lo_name} if lo_name else {}}
+    if ship_cls.name != "patrol" or opp_cls.name != "patrol":
+        reset_opts = dict(reset_opts or {})
+        reset_opts["classes"] = {"ship_0": ship_cls.name, "ship_1": opp_cls.name}
     if args.curriculum and args.spawn_margin is not None:
         ap.error("use either --curriculum or --spawn-margin, not both")
 
@@ -385,6 +412,9 @@ def main():
                            part_damage=not args.no_part_damage,
                            hit_reward_per_damage=args.hit_reward,
                            approach_reward=args.approach_reward,
+                           engage_dist=(args.engage_dist if args.engage_dist is not None
+                                        else MatchConfig.engage_dist if ship_cls.has_radar
+                                        else 0.75 * MatchConfig.visual_range),
                            islands=((500.0, 500.0, 90.0),) if args.islands else ())
     if args.curriculum:
         stages = [float(x) for x in args.curriculum.split(",") if x.strip()]
@@ -546,7 +576,9 @@ def main():
                                 "islands": bool(cfg.islands),
                                 "spawn_margin": cfg.spawn_margin,
                                 "action_repeat": cfg.action_repeat,
-                                "stage": stage, "loadout": args.loadout}},
+                                "stage": stage, "loadout": args.loadout,
+                                "ship_class": args.ship_class,
+                                "opp_class": args.opp_class}},
                        ckpt_dir / f"iter_{it:04d}.pt")
         log(entry)
 
@@ -554,7 +586,9 @@ def main():
                 "args": vars(args),
                 "cfg": {"shaping": cfg.shaping, "islands": bool(cfg.islands),
                         "spawn_margin": cfg.spawn_margin,
-                        "action_repeat": cfg.action_repeat, "stage": stage, "loadout": args.loadout}},
+                        "action_repeat": cfg.action_repeat, "stage": stage,
+                        "loadout": args.loadout, "ship_class": args.ship_class,
+                        "opp_class": args.opp_class}},
                ckpt_dir / "final.pt")
     log({"iter": args.iters, "event": "done",
          "checkpoint": str(ckpt_dir / "final.pt")})

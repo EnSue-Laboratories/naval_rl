@@ -50,7 +50,9 @@ def play_match(policy, opponent_kind, opponent, cfg, seed, record, replays_dir,
                reset_opts=None):
     env = NavalParallelEnv(cfg, record_replays=record,
                            replays_dir=replays_dir if record else "replays")
-    env.reset(seed=seed, options=reset_opts)
+    opts = dict(reset_opts or {})
+    opts["swap_sides"] = bool(seed % 2)      # half the matches from each side
+    env.reset(seed=seed, options=opts)
     rng = np.random.default_rng(seed ^ 0x517CC1B7)
     steps = 0
     total = 0.0
@@ -101,14 +103,31 @@ def main():
     ap.add_argument("--opp-loadout", default=None,
                     help="ship_1 loadout (preset or k=v,...); default: the opponent "
                          "checkpoint's, else random")
+    ap.add_argument("--ship-class", default=None,
+                    help="ship_0 class (patrol, supply); default: the checkpoint's")
+    ap.add_argument("--opp-class", default=None,
+                    help="ship_1 class; default: the opponent checkpoint's ship class, "
+                         "or (vs random) the opponent class the policy trained against")
     args = ap.parse_args()
 
     from naval.loadout import parse_loadout
-    def _ckpt_loadout(path):
+    from naval.ships import get_class
+
+    def _ckpt_cfg(path) -> dict:
         if not path or path == "random":
-            return None
-        return torch.load(path, map_location="cpu", weights_only=True).get("cfg", {}).get("loadout")
-    reset_opts = {"loadouts": {}, "names": {}}
+            return {}
+        return torch.load(path, map_location="cpu", weights_only=True).get("cfg", {})
+
+    def _ckpt_loadout(path):
+        return _ckpt_cfg(path).get("loadout")
+
+    pol_cfg = _ckpt_cfg(args.ckpt)
+    ship_class = get_class(args.ship_class or pol_cfg.get("ship_class")).name
+    opp_default = (_ckpt_cfg(args.against).get("ship_class") if args.against != "random"
+                   else pol_cfg.get("opp_class"))
+    opp_class = get_class(args.opp_class or opp_default).name
+    reset_opts = {"loadouts": {}, "names": {},
+                  "classes": {"ship_0": ship_class, "ship_1": opp_class}}
     for agent, spec in (("ship_0", args.loadout or _ckpt_loadout(args.ckpt)),
                         ("ship_1", args.opp_loadout or _ckpt_loadout(args.against))):
         if spec:
@@ -140,7 +159,8 @@ def main():
     by_reason = {}
     for r in rows:
         by_reason[r["reason"]] = by_reason.get(r["reason"], 0) + 1
-    print(f"policy: {args.ckpt}  vs  {args.against}  ({args.matches} matches)")
+    print(f"policy: {args.ckpt} [{ship_class}]  vs  {args.against} [{opp_class}]  "
+          f"({args.matches} matches, spawn gap {cfg.map_size - 2 * cfg.spawn_margin:g})")
     print(f"policy wins {pol_wins}, opponent wins {opp_wins}, draws {draws} "
           f"| win rate {pol_wins / max(1, args.matches):.2f} | reasons: {by_reason}")
     print(f"avg steps: {np.mean([r['steps'] for r in rows]):.0f}, "

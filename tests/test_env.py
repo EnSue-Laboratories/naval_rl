@@ -502,3 +502,211 @@ def test_draw_penalty_on_timeout():
         for a in total:
             total[a] += r[a]
     assert total == {"ship_0": -5.0, "ship_1": -5.0}
+
+
+# ---------------------------------------------------------------------------
+# ship classes
+# ---------------------------------------------------------------------------
+def _class_env(gap, classes, seed=0, teams=None, **cfg_kw):
+    cfg_kw.setdefault("shaping", False)
+    cfg = MatchConfig(spawn_margin=(1000.0 - gap) / 2.0, **cfg_kw)
+    env = NavalParallelEnv(cfg, record_replays=False)
+    opts = {"classes": classes, "loadouts": PINNED}
+    if teams:
+        opts["teams"] = teams
+    env.reset(seed=seed, options=opts)
+    for sh in env._world.ships.values():
+        sh.reload_t = sh.reload_time
+    return env
+
+
+def test_ship_class_registry():
+    from naval.ships import SHIP_CLASSES, get_class
+    assert {"patrol", "supply"} <= set(SHIP_CLASSES)
+    assert get_class(None).name == "patrol" and get_class("Supply").name == "supply"
+    with pytest.raises(ValueError):
+        get_class("battleship")
+    sup = get_class("supply")
+    st = sup.stats(MatchConfig())
+    assert st["max_hp"] == 300.0 and st["radar_range"] == 0.0 and st["barrels"] == 2
+    assert st["max_range"] == 250.0 and st["shell_ranges"][-1] == 250.0
+    assert len(st["shell_ranges"]) == 5
+    with pytest.raises(ValueError):
+        get_class("patrol").stats(MatchConfig())   # patrol needs a loadout
+
+
+def test_patrol_default_is_unchanged():
+    """Same seed + actions: no class option == explicit patrol, tick for tick."""
+    finals = []
+    for opts in ({}, {"classes": {"ship_0": "patrol", "ship_1": "patrol"}}):
+        env = NavalParallelEnv(MatchConfig(spawn_margin=330.0), record_replays=False)
+        env.reset(seed=5, options=opts)
+        rng = np.random.default_rng(77)
+        while env.agents:
+            env.step(_random_actions(rng, env))
+        w = env._world
+        finals.append((env._step_count, len(w.event_log),
+                       [(s.x, s.y, s.hp, s.heading, s.turret) for s in w.ships.values()],
+                       env._observe("ship_0").tolist()))
+    assert finals[0] == finals[1]
+
+
+def test_supply_stats_and_visual_only_sight():
+    env = _class_env(300.0, {"ship_0": "supply", "ship_1": "patrol"})
+    s0 = env._world.ships["ship_0"]
+    assert s0.max_hp == 300.0 and s0.hp == 300.0 and s0.damage_control
+    assert s0.radar_range == 0.0 and s0.sight(env.cfg) == env.cfg.visual_range
+    assert env._loadouts["ship_0"] is None and env._loadouts["ship_1"] is not None
+    hold = np.array([1, 1, 1, 0, 0])
+    obs, *_ = env.step({"ship_0": hold, "ship_1": hold})
+    assert obs["ship_0"][12] == 0.0          # enemy at 300 px: not seen without radar
+    assert obs["ship_1"][12] == 1.0          # the patrol boat's radar sees it
+    assert obs["ship_0"][11] == pytest.approx(250.0 / env.cfg.radar_range)
+    near = _class_env(150.0, {"ship_0": "supply", "ship_1": "patrol"})
+    obs, *_ = near.step({"ship_0": hold, "ship_1": hold})
+    assert obs["ship_0"][12] == 1.0          # 150 px: by eye
+
+
+def test_supply_30mm_salvo_and_reload():
+    env = _class_env(600.0, {"ship_0": "supply", "ship_1": "supply"},
+                     part_damage=False)
+    s0 = env._world.ships["ship_0"]
+    assert s0.reload_time == 0.25
+    fire = np.array([1, 1, 1, 4, 1])
+    hold = np.array([1, 1, 1, 0, 0])
+    env.step({"ship_0": fire, "ship_1": hold})
+    shells = env._world.shells
+    assert len(shells) == 2 and all(sh.damage == 8.0 for sh in shells)
+    assert all(abs(math.hypot(sh.vx, sh.vy) - 770.0) < 1e-6 for sh in shells)
+    per_tick = []
+    for _ in range(40):                       # 4 s of holding the trigger
+        n = len(env._world.event_log)
+        env.step({"ship_0": fire, "ship_1": hold})
+        per_tick.append(sum(e["type"] == "fire" for e in env._world.event_log[n:]))
+    assert set(per_tick) == {0, 2}             # 2 shells per salvo
+    salvos = [i for i, k in enumerate(per_tick) if k]
+    gaps = np.diff(salvos)
+    assert set(gaps) <= {2, 3}                 # 0.2 / 0.3 s at dt 0.1 ...
+    assert np.mean(gaps) * env.cfg.dt == pytest.approx(0.25, abs=0.01)   # ... 0.25 s avg
+    # a hit takes 8 HP
+    env = _class_env(200.0, {"ship_0": "supply", "ship_1": "patrol"},
+                     base_spread=0.0, fire_chance=0.0, detonation_chance=0.0,
+                     part_damage=False)
+    s0 = env._world.ships["ship_0"]
+    s0.base_spread = s0.spread_per_px = s0.range_spread_frac = 0.0
+    s1 = env._world.ships["ship_1"]
+    hp = s1.hp
+    env.step({"ship_0": np.array([1, 1, 1, 3, 1]), "ship_1": hold})   # aims 218.75
+    for _ in range(5):
+        env.step({"ship_0": hold, "ship_1": hold})
+    hits = [e for e in env._world.event_log if e["type"] == "hit"]
+    assert len(hits) == 2 and all(e["damage"] == 8.0 for e in hits)
+    assert s1.hp == hp - 16.0
+
+
+def test_supply_speed_depends_on_cargo():
+    from naval.ships import knots_to_px
+    env = _class_env(600.0, {"ship_0": "supply", "ship_1": "patrol"})
+    s0 = env._world.ships["ship_0"]
+    assert s0.thrust / env.cfg.drag == pytest.approx(knots_to_px(25.0))
+    s0.cargo = 1000.0
+    s0.update_cargo_speed()
+    assert s0.thrust / env.cfg.drag == pytest.approx(knots_to_px(32.5))
+    s0.cargo = 0.0
+    s0.update_cargo_speed()
+    assert s0.thrust / env.cfg.drag == pytest.approx(knots_to_px(40.0))
+    full = 0.0
+    for _ in range(150):                      # 15 s flat out: near top speed
+        env.step({"ship_0": np.array([2, 1, 1, 0, 0]), "ship_1": np.array([1, 1, 1, 0, 0])})
+        full = math.hypot(s0.vx, s0.vy)
+    assert full == pytest.approx(knots_to_px(40.0), rel=0.01)
+
+
+def test_supply_heals_allies_in_radius_not_itself():
+    env = _class_env(120.0, {"ship_0": "supply", "ship_1": "patrol"},
+                     teams={"ship_0": 0, "ship_1": 0})
+    s0, s1 = env._world.ships["ship_0"], env._world.ships["ship_1"]
+    s0.hp = 250.0                             # above the damage-control cap (240)
+    s1.hp = 50.0
+    hold = np.array([1, 1, 1, 0, 0])
+    for _ in range(10):                       # 1 s
+        env.step({"ship_0": hold, "ship_1": hold})
+    assert s1.hp == pytest.approx(55.0)
+    assert s0.hp == 250.0                     # never heals itself
+    assert s0.cargo == pytest.approx(1995.0)
+    v_full = s0.thrust
+    s1.hp = s1.max_hp - 0.2                   # tops up to max, pays only what it uses
+    env.step({"ship_0": hold, "ship_1": hold})
+    assert s1.hp == s1.max_hp and s0.cargo == pytest.approx(1994.8)
+    assert s0.thrust > v_full                  # lighter -> faster
+    # enemies and ships out of range get nothing
+    enemy = _class_env(120.0, {"ship_0": "supply", "ship_1": "patrol"})
+    enemy._world.ships["ship_1"].hp = 50.0
+    enemy.step({"ship_0": hold, "ship_1": hold})
+    assert enemy._world.ships["ship_1"].hp == 50.0
+    far = _class_env(400.0, {"ship_0": "supply", "ship_1": "patrol"},
+                     teams={"ship_0": 0, "ship_1": 0})
+    far._world.ships["ship_1"].hp = 50.0
+    far.step({"ship_0": hold, "ship_1": hold})
+    assert far._world.ships["ship_1"].hp == 50.0
+    # an empty hold heals nothing
+    env._world.ships["ship_0"].cargo = 0.0
+    s1.hp = 50.0
+    env.step({"ship_0": hold, "ship_1": hold})
+    assert s1.hp == 50.0
+
+
+def test_class_and_cargo_reach_the_replay(tmp_path):
+    env = NavalParallelEnv(MatchConfig(timeout_s=0.3), record_replays=True,
+                           replays_dir=str(tmp_path))
+    env.reset(seed=2, options={"classes": {"ship_0": "supply"}})
+    while env.agents:
+        env.step({})
+    rep = json.loads(open(env.last_replay_path).read())
+    assert rep["version"] == 2
+    a0, a1 = rep["agents"]["ship_0"], rep["agents"]["ship_1"]
+    assert a0["class"] == "supply" and a0["loadout"] is None
+    assert a0["stats"]["max_hp"] == 300.0 and a0["stats"]["cargo"] == 2000.0
+    assert a1["class"] == "patrol" and a1["loadout"] is not None
+    s0, s1 = rep["ticks"][-1]["ships"]
+    assert s0["cargo"] == 2000.0 and "cargo" not in s1
+
+
+def test_30mm_uses_the_small_gun_sound():
+    import sys
+    from pathlib import Path
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "viewer"))
+    import sfx
+    tick = {"events": [{"type": "fire", "agent": "ship_0"}]}
+    assert sfx.tick_sounds(tick) == ["gun"]                       # old replays
+    assert sfx.tick_sounds(tick, {"ship_0"}) == ["gun_small"]
+    rep = {"agents": {"ship_0": {"class": "supply"}, "ship_1": {"class": "patrol"}}}
+    assert sfx.small_gun_agents(rep) == {"ship_0"}
+    assert len(sfx.SOUNDS["gun_small"]) < len(sfx.SOUNDS["gun"])
+
+
+def test_swap_sides_spawns():
+    env = NavalParallelEnv(MatchConfig(), record_replays=False)
+    env.reset(seed=1)
+    w0 = env._world.ships["ship_0"].x
+    env.reset(seed=1, options={"swap_sides": True})
+    s0, s1 = env._world.ships["ship_0"], env._world.ships["ship_1"]
+    assert s0.x > s1.x and s0.x != w0
+    assert abs(s0.heading - math.pi) < 1e-9
+
+
+def test_east_side_sees_a_mirrored_world():
+    """With identical loadouts the two ships see the same observation at the
+    start and after mirrored-equal actions (both turn 'left' in their own
+    frame), so one policy plays both sides the same way."""
+    lo = dict(armor=20, speed=20, turret=20, range=20, reload=20)
+    env = NavalParallelEnv(MatchConfig(fire_chance=0.0, detonation_chance=0.0),
+                           record_replays=False)
+    obs, _ = env.reset(seed=3, options={"loadouts": {"ship_0": lo, "ship_1": lo}})
+    assert np.allclose(obs["ship_0"], obs["ship_1"], atol=1e-5)
+    act = np.array([2, 0, 0, 2, 0])          # accelerate, turn left, turret left
+    for _ in range(15):
+        obs, *_ = env.step({"ship_0": act, "ship_1": act})
+    assert np.allclose(obs["ship_0"], obs["ship_1"], atol=1e-4)
+    s0, s1 = env._world.ships["ship_0"], env._world.ships["ship_1"]
+    assert abs(s0.y - s1.y) < 1e-6 and abs((s0.x - 500) + (s1.x - 500)) < 1e-6
