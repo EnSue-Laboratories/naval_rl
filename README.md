@@ -11,8 +11,8 @@ naval_rl/
 ├── naval/
 │   ├── config.py        # MatchConfig: every tunable constant (map, physics, radar, rewards)
 │   ├── loadout.py       # 100-point loadout (armor/speed/turret/range/reload) + validation
-│   ├── ships.py         # ship classes (舰种): patrol (default), supply (狗粮袋子号)
-│   ├── world.py         # deterministic simulation: ships, turrets, shells, islands
+│   ├── ships.py         # ship classes (舰种): patrol (default), supply (狗粮袋子号), cruiser (小狗子号)
+│   ├── world.py         # deterministic simulation: ships, turrets, shells, torpedoes, islands
 │   └── env.py           # NavalParallelEnv (PettingZoo AParallelEnv) + JSON replay recording
 ├── scripts/
 │   └── play_random.py   # random-policy vs random-policy runner (env sanity check)
@@ -48,6 +48,8 @@ python3 -m venv .venv
 .venv/bin/python naval.py train kibble --class supply   # supply ship 狗粮袋子号 (mirror self-play)
 .venv/bin/python naval.py eval kibble --close            # classes come from the checkpoint
 .venv/bin/python naval.py video kibble --vs kibble       # --class / --opp-class override
+.venv/bin/python naval.py train cruiser1 --class cruiser # 小狗子号: 76 mm + 6 torpedo tubes
+.venv/bin/python naval.py eval cruiser1 --opp-class patrol   # vs a random patrol boat
 ```
 
 A model is a name: `models/<name>.pt` (drop downloaded models there) or
@@ -104,7 +106,7 @@ Flags: `--no-shaping` (pure win/lose terminal rewards), `--islands`
   rudder (can't turn, 15 s), turret (can't rotate, 15 s), radar (sight drops
   to the 200 px visual range, 20 s) or flood the hull (1.5 HP/s, 20 % less
   thrust, 15 s); damage control halves the times. Every ship sees 200 px by
-  eye. The observation includes the own part timers (88 dims).
+  eye. The observation includes the own part timers.
 - **Damage control** (ships with more than 200 max HP, i.e. armor ≥ 34):
   fires burn half as long, half the detonation chance, and after 10 s
   without a hit and not burning the ship repairs 1 HP/s up to 80 % of max.
@@ -142,10 +144,29 @@ Flags: `--no-shaping` (pure win/lose terminal rewards), `--islands`
   - Training: `train_ppo.py --ship-class supply [--opp-class ...]` (default
     mirror); for radar-less ships the approach shaping is flat only inside
     150 px and `naval.py train --class supply` starts the curriculum at gap 160.
+  - `cruiser` — **小狗子号** (Little Goz): 450 HP (damage control, no armor
+    reduction), 30 kn, hull half-length 30 / half-beam 10; ONE single 76 mm mount
+    (1 shell × 30 per salvo, patrol ballistics, reload 4.4 s, max range 450 px);
+    **6 torpedo tubes** at 0°, ±60°, ±120°, 180° from the bow; **satellite
+    link**: sees every surface ship on the map (not torpedoes — they run under
+    water), even with the radar knocked out. Missiles (90 VLS cells) come later.
+- **Torpedoes** (v1, surface mode only): the launch action fires one torpedo
+  along the **turret bearing** from the closest *loaded* tube within ±35° of it
+  (with tubes every 60° there is always one in reach while it is loaded); each
+  tube reloads on its own in 20 s (all start loaded). A torpedo runs straight
+  at 20 px/s (~50 kn) for up to 600 px (30 s), then sinks harmlessly; islands
+  and the map edge stop it too. It hits the first ship whose hull capsule it
+  touches (within `hull_beam + 4` px) — **any ship except its launcher**, so
+  friendly fire is possible — for **120 damage**, credited to the launcher (it
+  counts as a hit for shaping), and rolls fire / part damage / magazine
+  detonation at 1.5× a shell's chance (detonation capped at 6 %). Torpedoes are
+  invisible to radar and satellite: a ship notices an **enemy torpedo only
+  within 100 px**; its own torpedoes are always known. Launching with no enemy
+  in sight costs the blind-fire penalty like a salvo.
 
 ## Interface
 
-**Action** — `MultiDiscrete([3, 3, 3, 5, 2])`:
+**Action** — `MultiDiscrete([3, 3, 3, 5, 2, 2])`:
 
 | dim | meaning | values |
 |---|---|---|
@@ -154,20 +175,31 @@ Flags: `--no-shaping` (pure win/lose terminal rewards), `--islands`
 | 2 | turn turret | 0 left, 1 hold, 2 right |
 | 3 | range level | 0..4 (aimed impact distance) |
 | 4 | fire | 0 hold, 1 fire (if reload ready) |
+| 5 | launch torpedo | 0 hold, 1 launch along the turret bearing (ignored without tubes) |
 
-**Observation** — `Box((83,), float32)`, all normalized; layout table in
+Old 5-int actions still work (no launch).
+
+**Observation** — `Box((107,), float32)`, all normalized; layout table in
 `naval/env.py` (`OBS_DOC`): own pos/vel/heading/hp/reload (8), turret
 rel-angle + range level + max range (4), radar enemy block with
 *relative* velocity and aim helpers (enemy bearing vs turret, distance,
 distance minus selected aim distance) (11), up to 6 own shells and up to 6 enemy shells
-within radar (5 each: position, impact point, time to impact).
+within radar (5 each: position, impact point, time to impact), own part timers (5),
+then the torpedo block (19): tubes loaded fraction, cos of the closest loaded
+tube vs the turret bearing, time to the next loaded tube; up to 3 enemy
+torpedoes within 100 px (relative position and velocity); up to 2 own torpedoes
+in the water (relative position). New inputs are appended at the end, and
+`train_ppo.py --init` / `eval_policy.py` adapt older checkpoints: zero weights
+for the new inputs, and a new launch head that starts on "hold" (bias +2 / −2).
 
-**State** — `Box((166,))`: concatenation of both agents' observations
+**State** — `Box((214,))`: concatenation of both agents' observations
 (PPO self-play can train a single policy on `state()` if desired).
 
 **Replays** — `replays/naval_<seed>.json` (version 2; old replays still
 play): config, both loadouts, each agent's `class` (+ per-tick `cargo` for
-support ships), and
+support ships, `tubes` reload timers for torpedo ships), torpedoes per tick
+(`id`, `owner`, `x`, `y`, `heading`), `torpedo_launch` / `torpedo_hit` /
+`torpedo_end` events, and
 one record per tick (ship states, shells, fire/hit/splash/sink events)
 + final result. Fixed seed ⇒ fixed file ⇒ fully reproducible matches.
 

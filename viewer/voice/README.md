@@ -4,7 +4,9 @@ Generated with [Kokoro-82M](https://huggingface.co/hexgrad/Kokoro-82M) (Apache-2
 22.05 kHz mono 16-bit. `blue/` = ship_0 (voice `am_michael`, US), `red/` = ship_1
 (voice `bm_george`, UK). Which line plays when is decided in `viewer/sfx.py`
 (`voice_schedule`): one line per side every 3 game seconds at most, most
-important event first (sinking > fire/damage > hits > contact > "Fire!").
+important event first (sinking > incoming torpedo > fire/damage > hits >
+contact > "Torpedo away!" > "Fire!"). "Torpedo in the water!" is said by the
+side an enemy torpedo first comes within the 100 px detection range of.
 
 | file | line |
 |---|---|
@@ -22,3 +24,5 @@ important event first (sinking > fire/damage > hits > contact > "Fire!").
 | enemy_sunk | Enemy ship sunk! |
 | abandon | Abandon ship! |
 | magazine | Enemy magazine detonated! |
+| torpedo_warn | Torpedo in the water! |
+| torpedo_away | Torpedo away! |

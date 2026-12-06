@@ -33,11 +33,17 @@ from naval.env import ACTION_SHAPE, NavalParallelEnv
 
 
 def load_policy(ckpt_path: str) -> torch.nn.Module:
-    from train.train_ppo import ActorCritic
+    """Load a checkpoint; older ones (smaller observation, no launch head)
+    are adapted like ``train_ppo.py --init`` does."""
+    from train.train_ppo import ActorCritic, adapt_state_dict
 
     ckpt = torch.load(ckpt_path, map_location="cpu", weights_only=True)
     pol = ActorCritic()
-    pol.load_state_dict(ckpt["policy"])
+    fitted, notes = adapt_state_dict(ckpt["policy"], pol.state_dict())
+    if notes:
+        print(f"{Path(ckpt_path).name}: older checkpoint adapted ({len(notes)} changes: "
+              "new inputs zero-weighted, launch head starts on hold)")
+    pol.load_state_dict(fitted)
     pol.eval()
     return pol
 
@@ -72,7 +78,16 @@ def play_match(policy, opponent_kind, opponent, cfg, seed, record, replays_dir,
         _, r, _, _, info = env.step({"ship_0": a_pol, "ship_1": a_opp})
         total += r["ship_0"]
         steps += 1
+    log = env._world.event_log
+    torp = {a: {"launched": sum(e["type"] == "torpedo_launch" and e["agent"] == a for e in log),
+                "hits": sum(e["type"] == "torpedo_hit" and e["agent"] == a for e in log)}
+            for a in env.possible_agents}
+    winner = info["ship_0"].get("winner")
+    by_torp = any(e["type"] == "sink" and e.get("by") == winner
+                  and e.get("weapon") == "torpedo" for e in log) if winner else False
     return {
+        "torpedoes": torp,
+        "torpedo_decided": by_torp,
         "seed": seed,
         "winner": info["ship_0"].get("winner"),
         "reason": info["ship_0"].get("reason"),
@@ -104,7 +119,7 @@ def main():
                     help="ship_1 loadout (preset or k=v,...); default: the opponent "
                          "checkpoint's, else random")
     ap.add_argument("--ship-class", default=None,
-                    help="ship_0 class (patrol, supply); default: the checkpoint's")
+                    help="ship_0 class (patrol, supply, cruiser); default: the checkpoint's")
     ap.add_argument("--opp-class", default=None,
                     help="ship_1 class; default: the opponent checkpoint's ship class, "
                          "or (vs random) the opponent class the policy trained against")
@@ -165,6 +180,18 @@ def main():
           f"| win rate {pol_wins / max(1, args.matches):.2f} | reasons: {by_reason}")
     print(f"avg steps: {np.mean([r['steps'] for r in rows]):.0f}, "
           f"avg policy reward: {np.mean([r['policy_reward'] for r in rows]):+.1f}")
+    n = max(1, len(rows))
+    tl = {a: sum(r["torpedoes"][a]["launched"] for r in rows) for a in ("ship_0", "ship_1")}
+    th = {a: sum(r["torpedoes"][a]["hits"] for r in rows) for a in ("ship_0", "ship_1")}
+    if tl["ship_0"] or tl["ship_1"]:
+        dec = sum(r["torpedo_decided"] for r in rows)
+        print(f"torpedoes per match: policy {tl['ship_0'] / n:.2f} launched, "
+              f"{th['ship_0'] / n:.2f} hits | opponent {tl['ship_1'] / n:.2f} launched, "
+              f"{th['ship_1'] / n:.2f} hits | sunk by a torpedo: {dec} matches "
+              f"(policy {sum(r['torpedo_decided'] and r['winner'] == 'ship_0' for r in rows)})")
+        hit_seeds = [r["seed"] for r in rows if th["ship_0"] and r["torpedoes"]["ship_0"]["hits"]]
+        if hit_seeds:
+            print(f"seeds with a policy torpedo hit: {hit_seeds[:12]}")
     if args.record:
         print(f"replays: {args.replays_dir}/ (view: .venv/bin/python "
               f"viewer/replay_viewer.py <file>)")
