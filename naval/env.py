@@ -401,6 +401,7 @@ class NavalParallelEnv(ParallelEnv):
                 "heading": round(s.heading, 4), "turret": round(s.turret, 4),
                 "hp": round(s.hp, 3), "dead": s.dead,
                 "burning": s.burn_t > 0.0, "repairing": s.repairing,
+                "reload_left": round(max(0.0, s.reload_time - s.reload_t), 2),
                 "throttle": s.throttle_in, "turn": s.turn_in,
                 "turret_in": s.turret_in, "level": s.range_level,
             })
