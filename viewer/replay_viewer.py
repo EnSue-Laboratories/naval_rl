@@ -365,6 +365,14 @@ class Viewer:
         hc = color if frac > 0.3 else (255, 80, 60)
         pygame.draw.rect(world, hc, (bx, by, int(bw * frac), 5))
         pygame.draw.rect(world, OUTLINE, (bx, by, bw, 5), 1)
+        # gun reload bar under the HP bar (full + bright = ready to fire)
+        rt = float(stats.get("reload_s", 0.0) or 0.0)
+        left = s.get("reload_left")
+        if rt > 0 and left is not None:
+            rf = 1.0 - min(1.0, left / rt)
+            rc = (250, 220, 90) if rf >= 1.0 else (120, 120, 140)
+            pygame.draw.rect(world, (40, 40, 40), (bx, by + 7, bw, 3))
+            pygame.draw.rect(world, rc, (bx, by + 7, int(bw * rf), 3))
         _text(world, self._small, f"{math.ceil(s['hp'])}/{int(maxhp)}",
               (x, by - 8), (235, 240, 245))
         name = agents.get(s["agent"], {}).get("name")
@@ -449,11 +457,14 @@ class Viewer:
             if maxhp > float(self.cfg.get("dc_min_hp", 1e9)):
                 state = ("DC " + state).strip()
             label = agents.get(s["agent"], {}).get("name") or s["agent"]
+            left = s.get("reload_left")
+            gun = ("" if s["dead"] or left is None
+                   else "GUN READY" if left <= 0 else f"GUN {left:3.1f}s")
             rows.append((AGENT_COLORS.get(s["agent"], (220, 220, 220)),
                          f"{label:<7} HP {math.ceil(s['hp']):>3}/{int(maxhp):<3}  "
-                         f"{kn:4.1f} kn  {state}"))
+                         f"{kn:4.1f} kn  {gun:<9} {state}"))
         ph = 8 + 18 * len(rows)
-        panel = pygame.Surface((330, ph), flags=pygame.SRCALPHA)
+        panel = pygame.Surface((430, ph), flags=pygame.SRCALPHA)
         panel.fill((0, 0, 0, 150))
         surf.blit(panel, (8, WIN_H - ph - 8))
         for n, (col, line) in enumerate(rows):
