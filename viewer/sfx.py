@@ -65,6 +65,11 @@ def _make() -> Dict[str, np.ndarray]:
     n = int(SR * 0.35)
     t = np.arange(n) / SR
     s["repair"] = 0.18 * (np.sin(2 * np.pi * 660 * t) + np.sin(2 * np.pi * 990 * t)) * _env(n, 0.01, 0.12)
+    # clank: metallic hit (a part gets knocked out)
+    n = int(SR * 0.45)
+    t = np.arange(n) / SR
+    s["clank"] = 0.3 * (np.sin(2 * np.pi * 310 * t) + 0.7 * np.sin(2 * np.pi * 523 * t)
+                        + 0.4 * np.sin(2 * np.pi * 870 * t)) * _env(n, 0.001, 0.09)
     return {k: v.astype(np.float32) for k, v in s.items()}
 
 
@@ -85,6 +90,8 @@ def tick_sounds(tick: dict) -> List[str]:
         names.append("big")
     if "ignite" in types:
         names.append("crackle")
+    if "part_damage" in types:
+        names.append("clank")
     if "repair_start" in types:
         names.append("repair")
     return names

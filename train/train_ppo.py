@@ -309,6 +309,10 @@ def main():
                     help="terminal ± reward. Keep it small while shaping is on: a big "
                          "win/lose reward decided by one lucky hit is pure noise that "
                          "drowns the aiming signal. Raise it (e.g. 50) with --no-shaping")
+    ap.add_argument("--blind-fire-penalty", type=float, default=0.5,
+                    help="penalty per salvo fired while no enemy is in sight (radar / "
+                         "visual): teaches the policy to hold fire until it finds the "
+                         "enemy. 0 disables")
     ap.add_argument("--aim-reward", type=float, default=0.02,
                     help="per-tick aiming shaping at the start (0 to disable); "
                          "ignored with --no-shaping")
@@ -358,6 +362,7 @@ def main():
                            reward_win=args.win_reward,
                            reward_lose=-args.win_reward,
                            aim_reward=args.aim_reward,
+                           blind_fire_penalty=args.blind_fire_penalty,
                            hit_reward_per_damage=args.hit_reward,
                            approach_reward=args.approach_reward,
                            islands=((500.0, 500.0, 90.0),) if args.islands else ())

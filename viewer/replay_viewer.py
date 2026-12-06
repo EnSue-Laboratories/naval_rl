@@ -51,6 +51,8 @@ SINK_TICKS = 40      # ship going down
 SHAKE_TICKS = 6      # screen shake after a hit
 WAKE_TICKS = 60      # wake trail length
 DMG_TICKS = 16       # floating damage numbers
+PART_LABEL = {"engine": "ENGINE", "rudder": "RUDDER", "turret": "TURRET",
+              "radar": "RADAR", "flooding": "FLOOD"}
 M_PER_PX = 1.3       # world scale (see naval/config.py) for the knots readout
 KN_PER_MS = 1.94384
 POST_TICKS = 50      # keep animating this long after the last tick (sinking)
@@ -348,21 +350,29 @@ class Viewer:
             c1 = P(cx_ + 12 * math.cos(tb), cy_ + 12 * math.sin(tb))
             pygame.draw.line(world, OUTLINE, c0, c1, 3)
             pygame.draw.circle(world, OUTLINE, (int(c0[0]), int(c0[1])), 4)
-        # damage: smoke below 60% HP; fire when burning (or below 30%)
+        # damage smoke: light below 60% HP, heavy black plume when nearly
+        # sunk (below 25%) or burning; flames while burning or below 30%
         burning = bool(s.get("burning")) or frac < 0.3
+        heavy = frac < 0.25
         if frac < 0.6 or burning:
-            r = _rng(0, hash(s["agent"]) & 0xFFFF)
-            n = 8 if burning else 5
+            r = _rng(0, sum(map(ord, s["agent"])))
+            n = 16 if heavy else (8 if burning else 5)
+            rise = 95 if heavy else 50
             for m in range(n):
-                ph = (t_now * 0.9 + m / n) % 1.0
-                drift = 10 + 50 * ph
-                sx_ = x + (r.random() - 0.5) * 8 - drift * 0.6
+                ph = (t_now * (0.7 if heavy else 0.9) + m / n) % 1.0
+                drift = 10 + rise * ph
+                sx_ = x + (r.random() - 0.5) * (14 if heavy else 8) - drift * 0.6
                 sy_ = y - drift
-                g = 60 if burning else 120
-                pygame.draw.circle(fx, (g, g, g, int(150 * (1 - ph))),
-                                   (int(sx_), int(sy_)), int(4 + 8 * ph))
+                g = 55 if heavy else (60 if burning else 120)
+                a_ = 235 if heavy else 150
+                size = (8 + 22 * ph) if heavy else (4 + 8 * ph)
+                pygame.draw.circle(fx, (g, g, g, int(a_ * (1 - ph))),
+                                   (int(sx_), int(sy_)), int(size))
+                if heavy:   # lighter rim so the black plume reads on the dark sea
+                    pygame.draw.circle(fx, (140, 140, 145, int(170 * (1 - ph))),
+                                       (int(sx_), int(sy_)), int(size), 2)
             if burning:
-                fl = 0.5 + 0.5 * math.sin(t_now * 25 + hash(s["agent"]) % 7)
+                fl = 0.5 + 0.5 * math.sin(t_now * 25 + sum(map(ord, s["agent"])) % 7)
                 pygame.draw.circle(fx, (255, 140, 40, int(160 + 80 * fl)),
                                    (int(x - 4), int(y + 2)), int(4 + 3 * fl))
                 pygame.draw.circle(fx, (255, 230, 120, 220), (int(x - 4), int(y + 2)), 2)
@@ -388,6 +398,16 @@ class Viewer:
             _text(world, self._font, name, (x, by - 22), color)
         kn = math.hypot(s["vx"], s["vy"]) * M_PER_PX * KN_PER_MS
         _text(world, self._small, f"{kn:4.1f} kn", (x, y + 30), (190, 210, 225))
+        # damaged parts under the speed readout
+        for n, (part, left) in enumerate(sorted((s.get("parts") or {}).items())):
+            col = (120, 180, 255) if part == "flooding" else (255, 150, 90)
+            _text(world, self._small, f"{PART_LABEL.get(part, part)} {left:.0f}s",
+                  (x, y + 43 + 12 * n), col)
+        if (s.get("parts") or {}).get("flooding"):
+            r = _rng(self._vi, 77)
+            for _ in range(5):   # water pouring in
+                bx, by_ = x + (r.random() - 0.5) * 26, y + (r.random() - 0.5) * 14
+                pygame.draw.circle(fx, (120, 180, 255, 170), (int(bx), int(by_)), 2)
 
     def _draw_damage_numbers(self, surf, P):
         """Floating '-30' over the target on every hit, '-2' per second of
@@ -417,6 +437,21 @@ class Viewer:
                 else:
                     txt, col = f"-{int(round(d['dmg']))}", (255, 120, 80)
                 _text(surf, self._mid, txt, (x, y - 56 - 30 * f), col, int(255 * (1 - f * f)))
+        stack = {}   # ship -> list of (age, part): one line each, newest on top
+        for j in range(max(0, self._vi - DMG_TICKS * 2 + 1), self.i + 1):
+            for ev in self.ticks[j]["events"]:
+                if ev["type"] == "part_damage":
+                    stack.setdefault(ev["agent"], []).append((self._vi - j, ev["part"]))
+        ships_now = {s["agent"]: s for s in self.ticks[self.i]["ships"]}
+        for agent, items in stack.items():
+            ship = ships_now.get(agent)
+            if ship is None:
+                continue
+            x, y = P(ship["x"], ship["y"])
+            for n, (age, part) in enumerate(sorted(items)):
+                f = age / (DMG_TICKS * 2)
+                _text(surf, self._font, f"{PART_LABEL.get(part, part)} HIT!",
+                      (x, y - 80 - 15 * n), (255, 200, 90), int(255 * (1 - f * f)))
         # fire ticks: one '-2' per second while burning
         dt_cfg = float(self.cfg.get("dt") or 0.1)
         per = max(1, int(round(1.0 / dt_cfg)))
@@ -465,6 +500,9 @@ class Viewer:
             if maxhp > float(self.cfg.get("dc_min_hp", 1e9)):
                 state = ("DC " + state).strip()
             label = agents.get(s["agent"], {}).get("name") or s["agent"]
+            broken = " ".join(PART_LABEL.get(p, p)[:3] for p in sorted(s.get("parts") or {}))
+            if broken:
+                state = (state + " " + broken).strip()
             left = s.get("reload_left")
             gun = ("" if s["dead"] or left is None
                    else "GUN READY" if left <= 0 else f"GUN {left:3.1f}s")

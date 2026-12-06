@@ -12,7 +12,8 @@ from typing import Dict, List, Set, Tuple
 
 import numpy as np
 
-from .config import RANGE_LEVELS, MatchConfig, SHELL_RADIUS
+from .config import (PART_CHANCE, PART_DURATION, PARTS, RANGE_LEVELS, MatchConfig,
+                     SHELL_RADIUS)
 from .loadout import Loadout
 
 #: (throttle, turn, turret, range_level, fire) — "hold everything"
@@ -46,7 +47,7 @@ class Ship:
         "agent", "x", "y", "vx", "vy", "heading", "turret",
         "hp", "max_hp", "thrust", "turret_rate", "max_range", "shell_ranges",
         "reload_time", "reload_t", "dead", "burn_t", "burn_by",
-        "damage_control", "last_hit_t", "repairing",
+        "damage_control", "last_hit_t", "repairing", "parts", "flood_by",
         "throttle_in", "turn_in", "turret_in", "range_level",
     )
 
@@ -70,11 +71,24 @@ class Ship:
         self.damage_control = False    # set by World from cfg.dc_min_hp
         self.last_hit_t = -1e9
         self.repairing = False
+        self.parts = {p: 0.0 for p in PARTS}   # seconds until each part is fixed
+        self.flood_by = ""
         # per-tick action inputs (replayed + kept consistent within a tick)
         self.throttle_in = 1
         self.turn_in = 1
         self.turret_in = 1
         self.range_level = 0
+
+    def sight(self, cfg) -> float:
+        """Detection radius: radar, or only the visual range while it is down."""
+        return cfg.visual_range if self.parts["radar"] > 0.0 else max(cfg.radar_range,
+                                                                      cfg.visual_range)
+
+    def thrust_now(self) -> float:
+        k = 0.5 if self.parts["engine"] > 0.0 else 1.0
+        if self.parts["flooding"] > 0.0:
+            k *= 0.8
+        return self.thrust * k
 
 
 class World:
@@ -109,6 +123,10 @@ class World:
             s.throttle_in, s.turn_in, s.turret_in, s.range_level, fire = act
             level = min(s.range_level, len(s.shell_ranges) - 1)
             s.range_level = level
+            if s.parts["rudder"] > 0.0:      # jammed rudder: bow can't turn
+                s.turn_in = 1
+            if s.parts["turret"] > 0.0:      # jammed turret: can't rotate
+                s.turret_in = 1
             if s.turn_in == 0:
                 s.heading += cfg.ship_turn_rate * dt
             elif s.turn_in == 2:
@@ -150,6 +168,7 @@ class World:
                 s.reload_t = 0.0
         self._step_shells(dt, events, dealt, taken, newly_dead)
         self._step_fires(dt, events, dealt, taken, newly_dead)
+        self._step_parts(dt, events, dealt, taken, newly_dead)
         self._step_repairs(dt, events)
         self._step_ships(dt)
         self.t += dt
@@ -215,6 +234,17 @@ class World:
                         ts.burn_t = cfg.fire_duration * (cfg.dc_fire_factor
                                                          if ts.damage_control else 1.0)
                         ts.burn_by = sh.owner
+                    if ts.hp > 0.0 and cfg.part_damage:
+                        k = cfg.dc_fire_factor if ts.damage_control else 1.0
+                        for part in PARTS:
+                            if self.rng.random() < PART_CHANCE[part]:
+                                if ts.parts[part] <= 0.0:
+                                    events.append({"type": "part_damage", "agent": t_a,
+                                                   "part": part, "by": sh.owner,
+                                                   "x": ts.x, "y": ts.y})
+                                ts.parts[part] = PART_DURATION[part] * k
+                                if part == "flooding":
+                                    ts.flood_by = sh.owner
                     if ts.hp <= 0.0:
                         ts.hp = 0.0
                         ts.dead = True
@@ -253,6 +283,34 @@ class World:
             elif s.burn_t <= 0.0:
                 events.append({"type": "extinguish", "agent": a, "x": s.x, "y": s.y})
 
+    def _step_parts(self, dt: float, events: List[dict], dealt: Dict[str, float],
+                    taken: Dict[str, float], newly_dead: Set[str]) -> None:
+        """Flooding drains HP (credited to the shooter); every damaged part
+        counts down and is fixed when its timer runs out."""
+        cfg = self.cfg
+        for a, s in self.ships.items():
+            if s.dead:
+                continue
+            if s.parts["flooding"] > 0.0:
+                dmg = min(cfg.flood_dps * min(dt, s.parts["flooding"]), s.hp)
+                s.hp -= dmg
+                taken[a] += dmg
+                if s.flood_by in dealt:
+                    dealt[s.flood_by] += dmg
+                if s.hp <= 1e-9:
+                    s.hp = 0.0
+                    s.dead = True
+                    newly_dead.add(a)
+                    events.append({"type": "sink", "agent": a, "by": s.flood_by,
+                                   "cause": "flooding", "x": s.x, "y": s.y})
+                    continue
+            for part in PARTS:
+                if s.parts[part] > 0.0:
+                    s.parts[part] = max(0.0, s.parts[part] - dt)
+                    if s.parts[part] == 0.0:
+                        events.append({"type": "part_fixed", "agent": a, "part": part,
+                                       "x": s.x, "y": s.y})
+
     def _step_repairs(self, dt: float, events: List[dict]) -> None:
         """Damage control: after ``dc_repair_delay`` s without a hit and with
         no fire, repair ``dc_repair_rate`` HP/s up to ``dc_repair_cap``."""
@@ -261,6 +319,7 @@ class World:
             was = s.repairing
             cap = cfg.dc_repair_cap * s.max_hp
             s.repairing = (s.damage_control and not s.dead and s.burn_t <= 0.0
+                           and s.parts["flooding"] <= 0.0
                            and self.t - s.last_hit_t >= cfg.dc_repair_delay
                            and s.hp < cap)
             if s.repairing:
@@ -275,9 +334,9 @@ class World:
             if s.dead:
                 continue
             if s.throttle_in == 2:
-                force = s.thrust
+                force = s.thrust_now()
             elif s.throttle_in == 0:
-                force = -s.thrust
+                force = -s.thrust_now()
             else:
                 force = 0.0
             s.vx += (force * math.cos(s.heading) - cfg.drag * s.vx) * dt
