@@ -717,7 +717,7 @@ def test_mirror_symmetry_holds_with_torpedoes_and_missiles():
     launches: both see the same observation (own torpedoes / missiles,
     each other's missiles at once, torpedoes up close). Interceptors always
     kill here (p = 1) so no one-sided random roll breaks the symmetry."""
-    cfg = MatchConfig(fire_chance=0.0, detonation_chance=0.0, part_damage=False, missile_salvo=1,
+    cfg = MatchConfig(fire_chance=0.0, detonation_chance=0.0, part_damage=False, 
                       spawn_margin=380.0, intercept_p=1.0)    # 240 px apart
     env = NavalParallelEnv(cfg, record_replays=False)
     classes = {"ship_0": "cruiser", "ship_1": "cruiser"}
@@ -755,8 +755,7 @@ HOLD6 = np.array([1, 1, 1, 0, 0, 0])
 
 def _cruiser_env(gap, opp="patrol", **cfg_kw):
     # unit tests below exercise single missiles; salvos are tested separately
-    cfg_kw.setdefault("missile_salvo", 1)
-    cfg_kw.setdefault("vls_interval", 2.5)
+    cfg_kw.setdefault("vls_per_missile", 2.5)
     cfg_kw.setdefault("intercept_cooldown", 1.5)
     cfg_kw.setdefault("part_damage", False)
     cfg_kw.setdefault("fire_chance", 0.0)
@@ -766,11 +765,11 @@ def _cruiser_env(gap, opp="patrol", **cfg_kw):
 
 def test_action_shape_has_launch_dim():
     from naval.world import HOLD_ACTION, _norm_action
-    assert ACTION_SHAPE == (3, 3, 3, 5, 2, 2, 2)
+    assert ACTION_SHAPE == (3, 3, 3, 5, 2, 2, 5)
     assert HOLD_ACTION == (1, 1, 1, 0, 0, 0, 0)
     assert _norm_action([1, 1, 1, 0, 1]) == (1, 1, 1, 0, 1, 0, 0)   # old 5-int actions
     assert _norm_action([1, 1, 1, 0, 0, 7]) == (1, 1, 1, 0, 0, 1, 0)   # old 6-int actions
-    assert _norm_action([1, 1, 1, 0, 0, 0, 3]) == (1, 1, 1, 0, 0, 0, 1)
+    assert _norm_action([1, 1, 1, 0, 0, 0, 9]) == (1, 1, 1, 0, 0, 0, 4)
 
 
 def test_cruiser_class_stats():
@@ -1018,7 +1017,8 @@ def test_init_adapter_pads_inputs_and_adds_a_hold_biased_launch_head():
     assert torch.equal(fitted["trunk.0.weight"][:, :88], old["trunk.0.weight"])
     assert torch.all(fitted["trunk.0.weight"][:, 88:] == 0)
     for h in (5, 6):
-        assert fitted[f"policy_heads.{h}.bias"].tolist() == [2.0, -2.0]
+        b = fitted[f"policy_heads.{h}.bias"].tolist()
+        assert b[0] == 2.0 and all(x <= -2.0 for x in b[1:])     # starts on "hold"
         assert torch.all(fitted[f"policy_heads.{h}.weight"] == 0)
     assert len(notes) == 4
     obs = torch.zeros(4, 125)
@@ -1083,7 +1083,8 @@ def test_cruiser_has_a_vls_and_patrol_does_not():
         assert get_class(c).vls_cells == 0
     cfg = MatchConfig()
     assert cfg.missile_speed == pytest.approx(190.0) and cfg.missile_damage == 150.0
-    assert (cfg.vls_interval == 10.0 and cfg.missile_salvo == 4 and cfg.salvo_ripple == 0.8
+    assert (cfg.vls_per_missile == 2.5 and cfg.salvo_options == (1, 4, 8, 90)
+            and cfg.salvo_ripple == 0.8
             and cfg.intercept_cooldown == 0.8 and cfg.intercept_range == 400.0)
     assert cfg.intercept_p == 0.7
 
@@ -1130,7 +1131,9 @@ def test_missile_launch_needs_lock_and_vls_cooldown():
     obs, *_ = env.step({"ship_0": HOLD7, "ship_1": HOLD7})
     assert obs["ship_0"][_VLS_BASE + 1] == 1.0
     obs, *_ = env.step({"ship_0": MSL, "ship_1": HOLD7})
-    assert len(w.missiles) == 1 and obs["ship_0"][_VLS_BASE] == pytest.approx(1.0)
+    s0 = w.ships["ship_0"]
+    assert len(w.missiles) == 1 and obs["ship_0"][_VLS_BASE] == pytest.approx(
+        min(1.0, s0.vls_left / (8 * env.cfg.vls_per_missile)), abs=1e-5)
     n = 1
     for k in range(30):                        # one launch per 2.5 s while held
         obs, *_ = env.step({"ship_0": MSL, "ship_1": HOLD7})
@@ -1384,9 +1387,9 @@ def test_missiles_reach_the_replay_sounds_and_crew_lines(tmp_path):
 
 
 def test_missile_salvo_ripples_and_interceptors_fire_at_once():
-    env = _cruiser_env(700.0, opp="cruiser", missile_salvo=4, vls_interval=10.0,
+    env = _cruiser_env(700.0, opp="cruiser", 
                        intercept_cooldown=0.0, intercept_p=1.0, salvo_ripple=0.5)
-    fire = np.array([1, 1, 1, 0, 0, 0, 1])
+    fire = np.array([1, 1, 1, 0, 0, 0, 2])   # option 2 = 4-missile salvo
     hold = np.array([1, 1, 1, 0, 0, 0, 0])
     w = env._world
     launches = []
@@ -1407,12 +1410,27 @@ def test_missile_salvo_ripples_and_interceptors_fire_at_once():
 
 
 def test_limited_interceptor_stock():
-    env = _cruiser_env(700.0, opp="cruiser", missile_salvo=4, vls_interval=10.0,
+    env = _cruiser_env(700.0, opp="cruiser", 
                        intercept_cooldown=0.0, intercept_p=1.0, interceptor_stock=2)
-    fire = np.array([1, 1, 1, 0, 0, 0, 1])
+    fire = np.array([1, 1, 1, 0, 0, 0, 2])   # option 2 = 4-missile salvo
     hold = np.array([1, 1, 1, 0, 0, 0, 0])
     for k in range(80):
         env.step({"ship_0": fire if k == 0 else hold, "ship_1": hold})
     w = env._world
     assert sum(1 for e in w.event_log if e["type"] == "intercept_launch"
                and e["agent"] == "ship_1") == 2
+
+
+
+def test_policy_chooses_salvo_size_and_vls_cooldown_scales():
+    for opt, n in ((1, 1), (3, 8)):
+        env = _cruiser_env(700.0, opp="cruiser", salvo_ripple=0.1, intercept_p=0.0)
+        hold = np.array([1, 1, 1, 0, 0, 0, 0])
+        env.step({"ship_0": np.array([1, 1, 1, 0, 0, 0, opt]), "ship_1": hold})
+        s0 = env._world.ships["ship_0"]
+        assert s0.vls_left == pytest.approx(2.5 * n - 0.0, abs=0.11)
+        for _ in range(n + 2):
+            env.step({"ship_0": hold, "ship_1": hold})
+        fired = sum(1 for e in env._world.event_log
+                    if e["type"] == "missile_launch" and e["agent"] == "ship_0")
+        assert fired == n

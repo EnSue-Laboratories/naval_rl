@@ -49,7 +49,7 @@ except ImportError:  # older pettingzoo (1.2.x)
 
 from .config import (FLIGHT_NORM, MAX_ENEMY_MISSILES, MAX_ENEMY_TORPS, MAX_OWN_MISSILES,
                      MAX_OWN_TORPS, MAX_SHELL_SLOTS, PART_DURATION, PARTS, RANGE_LEVELS,
-                     MatchConfig, VEL_NORM)
+                     MatchConfig, VEL_NORM, SALVO_OPTIONS)
 from .loadout import Loadout
 from .ships import get_class
 from .world import HOLD_ACTION, World
@@ -57,7 +57,7 @@ from .world import HOLD_ACTION, World
 # --------------------------------------------------------------------------
 # action / observation layout
 # --------------------------------------------------------------------------
-ACTION_SHAPE: Tuple[int, ...] = (3, 3, 3, RANGE_LEVELS, 2, 2, 2)
+ACTION_SHAPE: Tuple[int, ...] = (3, 3, 3, RANGE_LEVELS, 2, 2, 1 + len(SALVO_OPTIONS))
 
 _DIM_SELF = 8
 _DIM_TURRET = 4
@@ -112,7 +112,7 @@ index  dim  meaning (normalized, float32)
         relative velocity (torpedo v - own v) / torpedo_speed     (zero-padded)
 103:106 up to MAX_OWN_TORPS (2) own torpedoes in the water (newest first),
         (dx, dy) / radar_range                                    (zero-padded)
-107     seconds until the VLS can launch the next missile / vls_interval
+107     seconds until the VLS can launch again / (8 x vls_per_missile), clipped to 1
         (0 = ready; 1 without a VLS)                              [0, 1]
 108     missile lock available: has a VLS and an enemy is in sight [0, 1]
 109:120 up to MAX_ENEMY_MISSILES (3) enemy missiles within own sight (radar /
@@ -530,7 +530,7 @@ class NavalParallelEnv(ParallelEnv):
             o[b + 1] = (tp.y - s.y) / R
         # missiles: own VLS, enemy missiles in sight (seen like ships), own missiles
         if s.has_vls:
-            o[_VLS_BASE] = min(1.0, s.vls_left / max(cfg.vls_interval, 1e-6))
+            o[_VLS_BASE] = min(1.0, s.vls_left / max(8.0 * cfg.vls_per_missile, 1e-6))
             o[_VLS_BASE + 1] = 1.0 if (not s.dead and w.lock_target(a) is not None) else 0.0
         else:
             o[_VLS_BASE] = 1.0

@@ -14,7 +14,7 @@ from typing import Dict, List, Optional, Set, Tuple
 import numpy as np
 
 from .config import (PART_CHANCE, PART_DURATION, PARTS, RANGE_LEVELS, MatchConfig,
-                     SHELL_RADIUS)
+                     SHELL_RADIUS, SALVO_OPTIONS)
 from .loadout import Loadout
 from .ships import ShipClass, get_class
 
@@ -127,7 +127,7 @@ class Ship:
         "effect_scale", "rapid_fire", "radar_range", "detonation_mult",
         "heal_radius", "heal_rate", "cargo", "cargo_max", "thrust_full", "thrust_empty",
         "healed", "torpedo_tubes", "tube_left", "satellite",
-        "vls_cells", "vls_left", "intercept_left", "salvo_left", "salvo_t", "salvo_target",
+        "vls_cells", "vls_left", "intercept_left", "salvo_left", "salvo_t", "salvo_target", "salvo_n",
         "interceptors_left",
     )
 
@@ -199,6 +199,7 @@ class Ship:
         self.salvo_left = 0          # missiles of the current salvo still to fire
         self.salvo_t = 0.0           # s until the next one
         self.salvo_target = None
+        self.salvo_n = 0
         self.interceptors_left = 0   # set by World from cfg.interceptor_stock
 
     @property
@@ -368,13 +369,15 @@ class World:
                 s.vls_left = left if left > 1e-6 else 0.0
                 left = s.intercept_left - dt
                 s.intercept_left = left if left > 1e-6 else 0.0
-                if fire_msl == 1 and s.vls_left <= 0.0 and s.salvo_left == 0:
+                if fire_msl >= 1 and s.vls_left <= 0.0 and s.salvo_left == 0:
                     tgt = self.lock_target(a)
-                    if tgt is not None:     # start a rippled salvo
-                        s.salvo_left = max(1, int(cfg.missile_salvo))
+                    if tgt is not None:     # start a rippled salvo of the chosen size
+                        n_salvo = int(cfg.salvo_options[min(fire_msl, len(cfg.salvo_options)) - 1])
+                        s.salvo_left = max(1, n_salvo)
+                        s.salvo_n = s.salvo_left
                         s.salvo_t = 0.0
                         s.salvo_target = tgt
-                        s.vls_left = cfg.vls_interval
+                        s.vls_left = cfg.vls_per_missile * s.salvo_left
                 if s.salvo_left > 0:
                     s.salvo_t -= dt
                     tgt = s.salvo_target
@@ -383,7 +386,7 @@ class World:
                         s.salvo_left = 0             # target gone / lock lost
                     elif s.salvo_t <= 1e-9:
                         ts = self.ships[tgt]
-                        n = max(1, int(cfg.missile_salvo))
+                        n = max(1, s.salvo_n)
                         j = n - s.salvo_left
                         off = 0.0 if n == 1 else cfg.salvo_spread * (j / (n - 1) - 0.5) * 2
                         self._missile_id += 1
@@ -866,4 +869,4 @@ def _norm_action(act) -> Tuple[int, int, int, int, int, int, int]:
     msl = v[6] if len(v) > 6 else 0
     return (min(max(v[0], 0), 2), min(max(v[1], 0), 2), min(max(v[2], 0), 2),
             min(max(v[3], 0), RANGE_LEVELS - 1), min(max(v[4], 0), 1),
-            min(max(launch, 0), 1), min(max(msl, 0), 1))
+            min(max(launch, 0), 1), min(max(msl, 0), len(SALVO_OPTIONS)))

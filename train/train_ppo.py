@@ -130,6 +130,17 @@ def adapt_state_dict(src: dict, dst: dict):
             w[:, :v.shape[1]] = v
             out[k] = w
             notes.append(f"padded {k} {tuple(v.shape)} -> {tuple(w.shape)}")
+        elif (k.startswith("policy_heads.") and d.shape[0] > v.shape[0]
+              and d.shape[1:] == v.shape[1:]):
+            # a head gained options (e.g. missile launch 2 -> 5 salvo sizes):
+            # keep the old rows; new options get zero weights and a bias one
+            # below the old last option, so behaviour barely changes at first
+            w = torch.zeros_like(d)
+            w[:v.shape[0]] = v
+            if v.dim() == 1:
+                w[v.shape[0]:] = v[-1] - 1.0
+            out[k] = w
+            notes.append(f"grew head {k} {tuple(v.shape)} -> {tuple(w.shape)}")
         else:
             raise ValueError(f"shape mismatch for {k}: {tuple(v.shape)} vs {tuple(d.shape)}")
     head = re.compile(r"policy_heads\.(\d+)\.(weight|bias)$")
@@ -145,6 +156,9 @@ def adapt_state_dict(src: dict, dst: dict):
         else:
             b = torch.full_like(d, -2.0)
             b[0] = 2.0
+            if d.shape[0] > 2:   # keep P(hold) ~0.98 however many launch options
+                import math as _m
+                b[1:] = -2.0 - _m.log(d.shape[0] - 1)
             if d.shape[0] == len(NEW_HEAD_BIAS):
                 b = torch.tensor(NEW_HEAD_BIAS, dtype=d.dtype)
             out[k] = b

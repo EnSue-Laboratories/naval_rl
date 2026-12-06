@@ -122,9 +122,10 @@ MISSILE_HIT_PAD = 4.0          # hits the target's hull capsule within hull_beam
 MISSILE_EFFECT = 1.5           # x fire / part / detonation chances (big warhead)
 MISSILE_DET_CAP = 0.06         # cap on the per-hit magazine-detonation chance
 MISSILE_MAX_FLIGHT = 12.0      # s (2280 px: the whole map, with room to turn)
-MISSILE_SALVO = 4              # missiles per launch, rippled one by one (wpd: 1 2 3 4)
+SALVO_OPTIONS = (1, 4, 8, 90)  # salvo sizes the policy can choose (90 = empty the VLS)
 SALVO_RIPPLE = 0.8             # s between the missiles of one salvo (wpd: 0.8 + 0.8)
-VLS_INTERVAL = 10.0            # s from salvo start to the next salvo (4 x 2.5 s)
+VLS_PER_MISSILE = 2.5          # VLS cooldown per missile: a salvo of n blocks the VLS
+                               # for n x 2.5 s from its start (same average rate)
 SALVO_SPREAD = 0.0             # rad fan (rippled missiles already arrive apart)
 INTERCEPT_RANGE = 400.0        # px: an enemy missile this close gets an interceptor
 INTERCEPT_COOLDOWN = 0.8       # s between interceptor launches: fires the moment a missile
@@ -226,8 +227,8 @@ class MatchConfig:
     missile_effect: float = MISSILE_EFFECT
     missile_det_cap: float = MISSILE_DET_CAP
     missile_max_flight: float = MISSILE_MAX_FLIGHT
-    vls_interval: float = VLS_INTERVAL
-    missile_salvo: int = MISSILE_SALVO
+    vls_per_missile: float = VLS_PER_MISSILE
+    salvo_options: Tuple[int, ...] = SALVO_OPTIONS
     salvo_ripple: float = SALVO_RIPPLE
     interceptor_stock: int = INTERCEPTOR_STOCK
     salvo_spread: float = SALVO_SPREAD
