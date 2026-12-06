@@ -45,6 +45,7 @@ if str(ROOT) not in sys.path:
 
 from naval.config import MatchConfig
 from naval.env import ACTION_SHAPE, OBS_DIM, NavalParallelEnv
+from naval.world import HOLD_ACTION
 
 N_ACT = len(ACTION_SHAPE)
 AGENT_IDS = ("ship_0", "ship_1")
@@ -103,10 +104,12 @@ class ActorCritic(nn.Module):
 # ---------------------------------------------------------------------------
 # rollout
 # ---------------------------------------------------------------------------
-def collect(envs, seed_base, policy, opponent, steps, gamma, lam):
+def collect(envs, seed_base, policy, opponent, steps, gamma, lam, static_opp=False):
     """Roll out ``steps`` env-steps on each env.
 
-    ship_0 is driven by ``policy``, ship_1 by the frozen ``opponent``.
+    ship_0 is driven by ``policy``, ship_1 by the frozen ``opponent`` — or,
+    with ``static_opp``, ship_1 is a target ship that never moves or fires
+    (its transitions are then left out of the PPO batch).
     Returns (pooled PPO arrays, rollout stats).
     """
     n_envs = len(envs)
@@ -127,6 +130,8 @@ def collect(envs, seed_base, policy, opponent, steps, gamma, lam):
     ep_len = np.zeros((n_envs, 2))
     ep_win = np.zeros((n_envs, 2), dtype=int)
     ep_count = np.zeros((n_envs, 2), dtype=int)
+    shots = np.zeros(2, dtype=int)
+    hits = np.zeros(2, dtype=int)
 
     for t in range(steps):
         obs0 = np.stack([obs_prev[e][0] for e in range(n_envs)])
@@ -137,7 +142,10 @@ def collect(envs, seed_base, policy, opponent, steps, gamma, lam):
             a0, lp0 = policy.sample(tobs[:n_envs])          # ship_0 (live)
             a1, lp1 = opponent.sample(tobs[n_envs:])       # ship_1 (frozen)
             vals = policy.value(tobs).cpu().numpy()
-        actions = np.stack([a0.cpu().numpy(), a1.cpu().numpy()], axis=1)  # (E,2,5)
+        a1 = a1.cpu().numpy()
+        if static_opp:
+            a1[:] = HOLD_ACTION
+        actions = np.stack([a0.cpu().numpy(), a1], axis=1)  # (E,2,5)
         for e, env in enumerate(envs):
             obs_buf[e, 0, t] = obs0[e]
             obs_buf[e, 1, t] = obs1[e]
@@ -162,6 +170,11 @@ def collect(envs, seed_base, policy, opponent, steps, gamma, lam):
                     ep_len[e, ai] += env._step_count
                     ep_count[e, ai] += 1
                     ep_win[e, ai] += int(winner == a)
+                for ev in env._world.event_log:
+                    if ev["type"] == "fire":
+                        shots[AGENT_IDS.index(ev["agent"])] += 1
+                    elif ev["type"] == "hit":
+                        hits[AGENT_IDS.index(ev["by"])] += 1
                 o, _ = env.reset(seed=seed_base + e + ep_seed[e] + 1)
                 ep_seed[e] += 1
             obs_prev[e] = np.stack([o[a] for a in AGENT_IDS]).astype(np.float32)
@@ -192,14 +205,16 @@ def collect(envs, seed_base, policy, opponent, steps, gamma, lam):
                                + gamma * lam * running)
                 adv[e, ai, t2] = running
                 ret[e, ai, t2] = running + v[t2]
+    k = 1 if static_opp else 2   # agents whose transitions train the policy
+    adv = adv[:, :k]
     adv = (adv - adv.mean()) / (adv.std() + 1e-8)
 
     pool = {
-        "obs": obs_buf.reshape(-1, OBS_DIM),
-        "act": act_buf.reshape(-1, N_ACT),
-        "lp": lp_buf.reshape(-1),
+        "obs": obs_buf[:, :k].reshape(-1, OBS_DIM),
+        "act": act_buf[:, :k].reshape(-1, N_ACT),
+        "lp": lp_buf[:, :k].reshape(-1),
         "adv": adv.reshape(-1),
-        "ret": ret.reshape(-1),
+        "ret": ret[:, :k].reshape(-1),
     }
 
     pol_eps = [x for e in range(n_envs) for x in ep_rew_list[e][0]]
@@ -210,6 +225,8 @@ def collect(envs, seed_base, policy, opponent, steps, gamma, lam):
         "mean_ep_reward_opp": float(np.mean(opp_eps)) if opp_eps else 0.0,
         "policy_win_rate": float(ep_win[:, 0].sum()) / max(1, int(ep_count[:, 0].sum())),
         "opp_win_rate": float(ep_win[:, 1].sum()) / max(1, int(ep_count[:, 1].sum())),
+        "shots_per_ep_policy": float(shots[0]) / max(1, int(ep_count[:, 0].sum())),
+        "hits_per_ep_policy": float(hits[0]) / max(1, int(ep_count[:, 0].sum())),
         "mean_ep_len": float(ep_len[:, 0].mean()) if ep_count[:, 0].sum() else float(steps),
     }
     return pool, stats
@@ -218,7 +235,9 @@ def collect(envs, seed_base, policy, opponent, steps, gamma, lam):
 # ---------------------------------------------------------------------------
 # evaluation vs uniform-random policy
 # ---------------------------------------------------------------------------
-def evaluate_vs_random(policy, cfg, n_matches, seed_base):
+def evaluate_vs_random(policy, cfg, n_matches, seed_base, static=False):
+    """Win rate vs the uniform-random policy (or, with ``static``, vs a
+    target ship that never moves or fires)."""
     policy.eval()
     wins, ep_rews = 0, []
     for i in range(n_matches):
@@ -233,7 +252,8 @@ def evaluate_vs_random(policy, cfg, n_matches, seed_base):
                                 dtype=torch.float32, device=DEVICE)
             with torch.no_grad():
                 a0, _ = policy.sample(tobs[:1])
-            a1 = rng.integers(0, ACTION_SHAPE, size=N_ACT, dtype=np.int64)
+            a1 = (np.array(HOLD_ACTION, dtype=np.int64) if static
+                  else rng.integers(0, ACTION_SHAPE, size=N_ACT, dtype=np.int64))
             _, r, _, _, info = env.step({AGENT_IDS[0]: a0.cpu().numpy()[0],
                                          AGENT_IDS[1]: a1})
             total += r[AGENT_IDS[0]]
@@ -284,13 +304,33 @@ def main():
     ap.add_argument("--action-repeat", type=int, default=5,
                     help="ticks per decision (5 = 2 decisions/s); fewer, coarser "
                          "decisions make credit assignment much easier")
-    ap.add_argument("--win-reward", type=float, default=5.0,
+    ap.add_argument("--win-reward", type=float, default=10.0,
                     help="terminal ± reward. Keep it small while shaping is on: a big "
                          "win/lose reward decided by one lucky hit is pure noise that "
                          "drowns the aiming signal. Raise it (e.g. 50) with --no-shaping")
     ap.add_argument("--aim-reward", type=float, default=0.02,
-                    help="per-tick aiming shaping (0 to disable); ignored with --no-shaping")
-    ap.add_argument("--advance-at", type=float, default=0.6,
+                    help="per-tick aiming shaping at the start (0 to disable); "
+                         "ignored with --no-shaping")
+    ap.add_argument("--aim-anneal-iters", type=int, default=150,
+                    help="linearly fade the aim reward to 0 over this many iterations "
+                         "(0 = never fade). Left on, the policy farms it: it keeps the "
+                         "turret on the enemy and stops caring whether shells land")
+    ap.add_argument("--hit-reward", type=float, default=0.2,
+                    help="reward per damage point dealt (minus per point taken); "
+                         "0.2 = +6 per 30-damage hit, the signal that has to win "
+                         "once the aim reward is gone")
+    ap.add_argument("--approach-reward", type=float, default=1.0,
+                    help="potential-based reward per 100 px of closing in while the "
+                         "enemy is farther than engage distance (searching); 0 disables")
+    ap.add_argument("--static-until", type=float, default=0.7,
+                    help="target-practice phase: start against a target ship that "
+                         "never moves or fires (at the first curriculum distance) and "
+                         "switch to self-play once the policy sinks it at this rate. "
+                         "0 = skip the phase")
+    ap.add_argument("--static-max-iters", type=int, default=300,
+                    help="leave the target-practice phase after this many iterations "
+                         "even if --static-until was not reached")
+    ap.add_argument("--advance-at", type=float, default=0.3,
                     help="vs-random win rate needed to leave a curriculum stage")
     ap.add_argument("--min-stage-iters", type=int, default=5,
                     help="minimum iterations spent in each curriculum stage")
@@ -304,6 +344,8 @@ def main():
                            reward_win=args.win_reward,
                            reward_lose=-args.win_reward,
                            aim_reward=args.aim_reward,
+                           hit_reward_per_damage=args.hit_reward,
+                           approach_reward=args.approach_reward,
                            islands=((500.0, 500.0, 90.0),) if args.islands else ())
     if args.curriculum:
         stages = [float(x) for x in args.curriculum.split(",") if x.strip()]
@@ -315,8 +357,14 @@ def main():
     stage = 0
     stage_start = 1
 
-    def stage_cfg(i: int) -> MatchConfig:
-        return dataclasses.replace(base_cfg, spawn_margin=stages[i])
+    def aim_at(it: int) -> float:
+        if args.aim_anneal_iters <= 0:
+            return args.aim_reward
+        return args.aim_reward * max(0.0, 1.0 - (it - 1) / args.aim_anneal_iters)
+
+    def stage_cfg(i: int, it: int = 1) -> MatchConfig:
+        return dataclasses.replace(base_cfg, spawn_margin=stages[i],
+                                   aim_reward=aim_at(it))
 
     cfg = stage_cfg(stage)
     torch.manual_seed(args.seed)
@@ -350,11 +398,17 @@ def main():
          "stages": stages, "stage": stage, "spawn_gap": gap(cfg)})
 
     opt = torch.optim.Adam(policy.parameters(), lr=args.lr)
+    static_phase = args.static_until > 0
 
     for it in range(1, args.iters + 1):
         t0 = time.time()
+        if args.aim_anneal_iters > 0 and it <= args.aim_anneal_iters + 1:
+            cfg = stage_cfg(stage, it)
+            for env in envs:
+                env.cfg = cfg   # takes effect at the next reset
         pool, rstats = collect(envs, seed_base, policy, opponent,
-                               args.steps_per_env, args.gamma, args.lam)
+                               args.steps_per_env, args.gamma, args.lam,
+                               static_opp=static_phase)
         seed_base += args.n_envs * 1000
 
         obs_t = torch.tensor(pool["obs"], dtype=torch.float32)
@@ -400,20 +454,30 @@ def main():
             "ratio_mean": float(np.mean(ratios)),
             **{k: v for k, v in rstats.items()},
         }
+        entry["phase"] = "target" if static_phase else "selfplay"
         entry["stage"] = stage
+        entry["aim_reward"] = round(cfg.aim_reward, 5)
         entry["spawn_gap"] = gap(cfg)
-        if it % args.eval_every == 0:
+        if static_phase and it % args.eval_every == 0:
+            wr, mep = evaluate_vs_random(policy, cfg, args.eval_matches, 90_000, static=True)
+            entry["vs_target_win_rate"] = wr
+            entry["vs_target_mean_ep_reward"] = mep
+            if wr >= args.static_until or it >= args.static_max_iters:
+                static_phase = False
+                opponent.load_state_dict(policy.state_dict())
+                entry["event"] = "targets_done"
+        elif it % args.eval_every == 0:
             wr, mep = evaluate_vs_random(policy, cfg, args.eval_matches, 90_000)
             entry["vs_random_win_rate"] = wr
             entry["vs_random_mean_ep_reward"] = mep
-            if len(stages) > 1 and cfg != full_cfg:
+            if len(stages) > 1 and cfg.spawn_margin != full_cfg.spawn_margin:
                 fwr, _ = evaluate_vs_random(policy, full_cfg, args.eval_matches, 90_000)
                 entry["vs_random_win_rate_full_game"] = fwr
             if (stage + 1 < len(stages) and wr >= args.advance_at
                     and it - stage_start + 1 >= args.min_stage_iters):
                 stage += 1
                 stage_start = it + 1
-                cfg = stage_cfg(stage)
+                cfg = stage_cfg(stage, it + 1)
                 for env in envs:
                     env.cfg = cfg   # takes effect at the next reset
                 entry["event"] = "advance"

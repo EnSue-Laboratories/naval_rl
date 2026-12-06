@@ -203,6 +203,7 @@ class NavalParallelEnv(ParallelEnv):
                 if actions.get(a) is not None else hold)
             for a in self.possible_agents
         }
+        pot_before = {a: self._approach_potential(a) for a in self.possible_agents}
         res = self._world.step(acts)
         cfg = self.cfg
         rewards: Dict[str, float] = {}
@@ -218,6 +219,9 @@ class NavalParallelEnv(ParallelEnv):
                         rewards[a] += cfg.near_miss_reward * (1.0 - md / cfg.near_miss_radius)
                 if cfg.aim_reward:
                     rewards[a] += cfg.aim_reward * self._aim_quality(a)
+                if cfg.approach_reward:
+                    rewards[a] += cfg.approach_reward * (
+                        self._approach_potential(a) - pot_before[a])
             else:
                 rewards[a] = 0.0
         self._step_count += 1
@@ -275,6 +279,17 @@ class NavalParallelEnv(ParallelEnv):
         if ratios[best] - ratios[worst] < 1e-9:
             return None, "draw_timeout"
         return best, "timeout"
+
+    def _approach_potential(self, a: str) -> float:
+        """Potential for approach shaping: -(px beyond engage_dist) / 100.
+        Flat inside ``engage_dist``, so it rewards finding / closing in on the
+        enemy (even outside radar) but not ramming. Being a potential
+        difference, it sums to (final - initial) and cannot be farmed."""
+        w = self._world
+        s = w.ships[a]
+        e = next(t for k, t in w.ships.items() if k != a)
+        d = math.hypot(e.x - s.x, e.y - s.y)
+        return -max(0.0, d - self.cfg.engage_dist) / 100.0
 
     def _aim_quality(self, a: str) -> float:
         """0..1: how well ``a``'s turret bearing and range level match the

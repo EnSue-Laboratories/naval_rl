@@ -1,5 +1,10 @@
 """Match configuration and physical constants for naval combat.
 
+Scale: 1 world unit (px) ~ 1.3 m, so the 1000 px map is ~1.3 km square.
+Speeds follow a real 76 mm gun vs a patrol boat: shells average ~650 m/s
+(500 px/s), boats make 30-45 kn (12-18 px/s) -> shells are ~35x faster,
+so dodging does little and fights are decided by accuracy and armor.
+
 All lengths are in "world units" on a square sea of size ``map_size``
 (bounds [0, map_size]^2); all times are in seconds; one tick = ``dt`` seconds.
 """
@@ -18,8 +23,8 @@ TIMEOUT_S = 120.0        # match clock; timeout decides by remaining-HP ratio
 SHIP_RADIUS = 18.0      # collision radius (world units)
 SHIP_TURN_RATE = 1.5    # rad/s bow turning (independent of loadout)
 DRAG = 1.0              # 1/s linear drag on velocity (inertia)
-BASE_THRUST = 120.0
-THRUST_PER_SPEED_PT = 4.0
+BASE_THRUST = 9.0       # top speed = thrust / drag: 9 + 0.3 x (10..30) = 12..18 px/s
+THRUST_PER_SPEED_PT = 0.3
 
 # ---- turret / shells ----------------------------------------------------
 # Range level = aimed landing distance, as a fraction of the ship's max range.
@@ -30,12 +35,12 @@ RANGE_LEVELS = 5
 RANGE_LEVEL_FACTORS: Tuple[float, ...] = (0.5, 0.625, 0.75, 0.875, 1.0)
 BASE_MAX_RANGE = 250.0         # px, max landing distance at 0 range points
 MAX_RANGE_PER_PT = 10.0        # +px per range point (10..30 pts -> 350..550)
-SHELL_SPEED = 180.0            # px/s, flight time = distance / speed
+SHELL_SPEED = 500.0            # px/s (~650 m/s, 76 mm average); flight time = distance / speed
 BASE_SPREAD = 0.015            # rad, bearing error at zero distance
 SPREAD_PER_PX = 0.00005        # added rad of bearing error per px of aimed distance
 RANGE_SPREAD_FRAC = 0.04       # std of distance error, as a fraction of aimed distance
 TURN_SPREAD_PENALTY = 0.035    # extra rad when firing while rotating the turret
-SPLASH_RADIUS = 20.0           # a ship is hit if its hull is within this of the impact
+SPLASH_RADIUS = 25.0           # a ship is hit if its hull is within this of the impact
 SHELL_DAMAGE = 30.0
 SHELL_RADIUS = 3.0
 
@@ -58,10 +63,13 @@ NEAR_MISS_REWARD = 0.5         # shaping: up to + this for a shell landing close
 NEAR_MISS_RADIUS = 120.0       # px from the enemy hull centre; linear falloff to 0
 AIM_REWARD = 0.01              # shaping, per tick: up to + this while the turret points at a
                                # radar-visible enemy AND the selected range matches its distance
+APPROACH_REWARD = 0.0          # shaping: potential-based reward for closing the distance to the
+                               # enemy while it is farther than ENGAGE_DIST (search / close in)
+ENGAGE_DIST = 300.0            # px; inside this the approach potential is flat
 
 # ---- observation normalization -------------------------------------------
-VEL_NORM = 250.0        # px/s
-FLIGHT_NORM = 4.0       # s, time-to-impact normalization
+VEL_NORM = 20.0         # px/s (~ship top speed)
+FLIGHT_NORM = 1.5       # s, time-to-impact normalization (max flight ~550/500 s)
 MAX_SHELL_SLOTS = 6     # in-flight shells tracked per side (own / enemy) per observation
 
 
@@ -104,6 +112,8 @@ class MatchConfig:
     near_miss_reward: float = NEAR_MISS_REWARD
     near_miss_radius: float = NEAR_MISS_RADIUS
     aim_reward: float = AIM_REWARD
+    approach_reward: float = APPROACH_REWARD
+    engage_dist: float = ENGAGE_DIST
     shaping: bool = True  # False = pure win/lose terminal reward only
     timeout_hp_win: bool = False  # False: only a sink wins, timeout = draw.
                                   # True: on timeout the higher HP ratio wins.
