@@ -178,10 +178,14 @@ Flags: `--no-shaping` (pure win/lose terminal rewards), `--islands`
   it self-destructs; after 12 s of flight it falls into the sea.
 - **Interception**: only missiles stop missiles, and it is **automatic** (not a
   policy action): a ship with a VLS fires an interceptor at the nearest enemy
-  missile that comes within **400 px** and has no interceptor on it yet, at most
-  one every **1.5 s** (separate from the missile cooldown). The interceptor
-  (300 px/s, homing) kills the missile with **70 %** (match RNG) when it reaches
-  it; on a miss the next one can go after the cooldown. Ships without a VLS
+  missile that comes within **400 px** and has no interceptor on it yet, the
+  moment it is in range, then waits **0.8 s** (separate from the missile
+  cooldown; optional `interceptor_stock` limits the number per match). The
+  interceptor (300 px/s, homing) kills the missile with **70 %** (match RNG)
+  when it reaches it; on a miss the missile can be chased again after the
+  cooldown. **Salvos**: the policy picks hold / 1 / 2 / 4 / 8 / 16 / 32 / 90
+  missiles; they ripple out every 0.8 s and the VLS is blocked for 2.5 s per
+  missile from the salvo start. Ships without a VLS
   (patrol, supply) cannot intercept, so against a patrol boat every missile
   hits: one sinks a light boat, two sink any. Missiles are **visible** to radar /
   satellite / eyes (unlike torpedoes).
