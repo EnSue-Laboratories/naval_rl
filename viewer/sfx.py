@@ -6,8 +6,10 @@ license. Used by the viewer (live, via pygame.mixer) and by the mp4 export
 """
 from __future__ import annotations
 
+import math
 import wave
-from typing import Dict, List
+from pathlib import Path
+from typing import Dict, List, Tuple
 
 import numpy as np
 
@@ -97,7 +99,7 @@ def tick_sounds(tick: dict) -> List[str]:
     return names
 
 
-def track(replay: dict, speed: float, extra_s: float = 0.0) -> np.ndarray:
+def track(replay: dict, speed: float, extra_s: float = 0.0, voice: bool = True) -> np.ndarray:
     """Mono audio for a replay played back at ``speed`` (video time of tick
     i is i*dt/speed), plus ``extra_s`` seconds of tail."""
     dt = float(replay["config"].get("dt") or 0.1)
@@ -110,6 +112,10 @@ def track(replay: dict, speed: float, extra_s: float = 0.0) -> np.ndarray:
             a = int(i * dt / speed * SR)
             b = min(len(out), a + len(snd))
             out[a:b] += snd[:b - a]
+    if voice and VOICE_DIR.is_dir():
+        v = voice_track(replay, speed, extra_s=extra_s)
+        n = min(len(out), len(v))
+        out[:n] = 0.6 * out[:n] + v[:n]   # duck effects under the crew
     return out
 
 
@@ -121,3 +127,107 @@ def write_wav(path: str, x: np.ndarray) -> None:
         w.setsampwidth(2)
         w.setframerate(SR)
         w.writeframes(pcm.tobytes())
+
+
+# ---------------------------------------------------------------------------
+# crew voice lines (pre-generated with Kokoro TTS, Apache-2.0; see voice/README)
+# blue = ship_0 (US voice), red = ship_1 (UK voice)
+VOICE_DIR = Path(__file__).resolve().parent / "voice"
+SIDE = {"ship_0": "blue", "ship_1": "red"}
+# higher = more important; a side says at most one line per VOICE_GAP seconds
+PRIORITY = {"abandon": 9, "enemy_sunk": 9, "magazine": 9, "on_fire": 6, "flooding": 6,
+            "engine": 5, "rudder": 5, "turret": 5, "radar": 5, "critical": 6,
+            "hit_taken": 4, "hit_enemy": 4, "spotted": 3, "fire": 1}
+VOICE_GAP = 3.0   # game seconds between lines of one side
+LINE_TEXT = {
+    "spotted": "Enemy contact!", "fire": "Fire!", "hit_enemy": "Direct hit!",
+    "hit_taken": "We're hit!", "on_fire": "Fire on board! Damage control!",
+    "engine": "Engine damaged!", "rudder": "Rudder stuck!", "turret": "Turret stuck!",
+    "radar": "Radar down!", "flooding": "We're taking on water!",
+    "critical": "Hull critical!", "enemy_sunk": "Enemy ship sunk!",
+    "abandon": "Abandon ship!", "magazine": "Enemy magazine detonated!",
+}
+
+
+def _read_wav(path: Path) -> np.ndarray:
+    with wave.open(str(path)) as w:
+        x = np.frombuffer(w.readframes(w.getnframes()), dtype=np.int16)
+    return x.astype(np.float32) / 32767.0
+
+
+def load_voices() -> Dict[Tuple[str, str], np.ndarray]:
+    out = {}
+    for side in ("blue", "red"):
+        for f in sorted((VOICE_DIR / side).glob("*.wav")):
+            out[(side, f.stem)] = _read_wav(f)
+    return out
+
+
+def voice_schedule(replay: dict) -> List[Tuple[int, str, str]]:
+    """[(tick, side, line)] for a replay: events -> candidate lines, then per
+    side keep the most important line and respect VOICE_GAP."""
+    dt = float(replay["config"].get("dt") or 0.1)
+    radar = float(replay["config"].get("radar_range", 450.0))
+    agents = replay.get("agents", {})
+    cands: Dict[int, Dict[str, List[str]]] = {}
+
+    def add(i, agent, key):
+        cands.setdefault(i, {}).setdefault(SIDE.get(agent, "blue"), []).append(key)
+
+    seen_prev, low = False, set()
+    for i, tk in enumerate(replay["ticks"]):
+        ships = {s["agent"]: s for s in tk["ships"]}
+        if len(ships) == 2:
+            a, b = ships["ship_0"], ships["ship_1"]
+            seen = (not a["dead"] and not b["dead"]
+                    and math.hypot(a["x"] - b["x"], a["y"] - b["y"]) <= radar)
+            if seen and not seen_prev:
+                add(i, "ship_0", "spotted")
+                add(i, "ship_1", "spotted")
+            seen_prev = seen
+        for ag, s in ships.items():
+            mx = float(agents.get(ag, {}).get("stats", {}).get("max_hp", 1.0)) or 1.0
+            if not s["dead"] and s["hp"] / mx < 0.25 and ag not in low:
+                low.add(ag)
+                add(i, ag, "critical")
+        for e in tk.get("events", []):
+            t = e["type"]
+            if t == "fire":
+                add(i, e["agent"], "fire")
+            elif t == "hit":
+                add(i, e["by"], "hit_enemy")
+                add(i, e["on"], "hit_taken")
+            elif t == "ignite":
+                add(i, e["agent"], "on_fire")
+            elif t == "part_damage":
+                add(i, e["agent"], e["part"])
+            elif t == "detonation":
+                add(i, e["by"], "magazine")
+            elif t == "sink":
+                add(i, e["agent"], "abandon")
+                other = "ship_1" if e["agent"] == "ship_0" else "ship_0"
+                add(i, other, "enemy_sunk")
+    out, last = [], {"blue": -1e9, "red": -1e9}
+    for i in sorted(cands):
+        for side, keys in cands[i].items():
+            key = max(keys, key=lambda k: PRIORITY.get(k, 0))
+            urgent = PRIORITY.get(key, 0) >= 9
+            if urgent or (i - last[side]) * dt >= VOICE_GAP:
+                out.append((i, side, key))
+                last[side] = i
+    return out
+
+
+def voice_track(replay: dict, speed: float, voices=None, extra_s: float = 0.0) -> np.ndarray:
+    voices = voices or load_voices()
+    dt = float(replay["config"].get("dt") or 0.1)
+    dur = len(replay["ticks"]) * dt / speed + extra_s + 4.0
+    out = np.zeros(int(dur * SR) + 1, dtype=np.float32)
+    for i, side, key in voice_schedule(replay):
+        snd = voices.get((side, key))
+        if snd is None:
+            continue
+        a = int(i * dt / speed * SR)
+        b = min(len(out), a + len(snd))
+        out[a:b] += 1.3 * snd[:b - a]
+    return out

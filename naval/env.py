@@ -250,6 +250,8 @@ class NavalParallelEnv(ParallelEnv):
             }
             for a in self.possible_agents:
                 if winner is None:
+                    if reason == "draw_timeout" and cfg.shaping:
+                        rewards[a] -= cfg.draw_penalty   # both lose a bit on a timeout
                     continue
                 rewards[a] += cfg.reward_win if a == winner else cfg.reward_lose
         obs = {a: self._observe(a) for a in self.possible_agents}

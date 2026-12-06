@@ -105,7 +105,7 @@ class ActorCritic(nn.Module):
 # rollout
 # ---------------------------------------------------------------------------
 def collect(envs, seed_base, policy, opponent, steps, gamma, lam, static_opp=False,
-            reset_opts=None):
+            reset_opts=None, random_envs=0):
     """Roll out ``steps`` env-steps on each env.
 
     ship_0 is driven by ``policy``, ship_1 by the frozen ``opponent`` — or,
@@ -146,6 +146,8 @@ def collect(envs, seed_base, policy, opponent, steps, gamma, lam, static_opp=Fal
         a1 = a1.cpu().numpy()
         if static_opp:
             a1[:] = HOLD_ACTION
+        for e in range(random_envs):     # these envs face a uniform-random opponent
+            a1[e] = np.random.randint(0, ACTION_SHAPE)
         actions = np.stack([a0.cpu().numpy(), a1], axis=1)  # (E,2,5)
         for e, env in enumerate(envs):
             obs_buf[e, 0, t] = obs0[e]
@@ -206,16 +208,21 @@ def collect(envs, seed_base, policy, opponent, steps, gamma, lam, static_opp=Fal
                                + gamma * lam * running)
                 adv[e, ai, t2] = running
                 ret[e, ai, t2] = running + v[t2]
-    k = 1 if static_opp else 2   # agents whose transitions train the policy
-    adv = adv[:, :k]
+    # transitions that train the policy: ship_0 everywhere; ship_1 only where
+    # it was played by the (frozen copy of the) policy itself
+    sel = np.zeros((n_envs, 2), dtype=bool)
+    sel[:, 0] = True
+    if not static_opp:
+        sel[random_envs:, 1] = True
+    adv = adv[sel]
     adv = (adv - adv.mean()) / (adv.std() + 1e-8)
 
     pool = {
-        "obs": obs_buf[:, :k].reshape(-1, OBS_DIM),
-        "act": act_buf[:, :k].reshape(-1, N_ACT),
-        "lp": lp_buf[:, :k].reshape(-1),
+        "obs": obs_buf[sel].reshape(-1, OBS_DIM),
+        "act": act_buf[sel].reshape(-1, N_ACT),
+        "lp": lp_buf[sel].reshape(-1),
         "adv": adv.reshape(-1),
-        "ret": ret[:, :k].reshape(-1),
+        "ret": ret[sel].reshape(-1),
     }
 
     pol_eps = [x for e in range(n_envs) for x in ep_rew_list[e][0]]
@@ -309,6 +316,17 @@ def main():
                     help="terminal ± reward. Keep it small while shaping is on: a big "
                          "win/lose reward decided by one lucky hit is pure noise that "
                          "drowns the aiming signal. Raise it (e.g. 50) with --no-shaping")
+    ap.add_argument("--random-opp", type=float, default=0.5,
+                    help="fraction of envs whose opponent plays uniformly at random "
+                         "instead of self-play. Pure self-play on the full map drifts "
+                         "into both ships avoiding each other; a share of random "
+                         "opponents keeps the policy hunting. 0 = pure self-play")
+    ap.add_argument("--draw-penalty", type=float, default=5.0,
+                    help="both sides lose this on a timeout draw. Without it, self-play "
+                         "on the full map settles into both ships avoiding each other "
+                         "(every match a draw); 0 disables")
+    ap.add_argument("--no-part-damage", action="store_true",
+                    help="turn off engine/rudder/turret/radar/flooding damage")
     ap.add_argument("--blind-fire-penalty", type=float, default=0.5,
                     help="penalty per salvo fired while no enemy is in sight (radar / "
                          "visual): teaches the policy to hold fire until it finds the "
@@ -363,6 +381,8 @@ def main():
                            reward_lose=-args.win_reward,
                            aim_reward=args.aim_reward,
                            blind_fire_penalty=args.blind_fire_penalty,
+                           draw_penalty=args.draw_penalty,
+                           part_damage=not args.no_part_damage,
                            hit_reward_per_damage=args.hit_reward,
                            approach_reward=args.approach_reward,
                            islands=((500.0, 500.0, 90.0),) if args.islands else ())
@@ -391,8 +411,18 @@ def main():
 
     policy = ActorCritic()
     if args.init:
-        policy.load_state_dict(torch.load(args.init, map_location="cpu",
-                                          weights_only=True)["policy"])
+        src = torch.load(args.init, map_location="cpu", weights_only=True)["policy"]
+        dst = policy.state_dict()
+        for k, v in src.items():
+            if k in dst and dst[k].shape != v.shape and v.dim() == 2 \
+                    and dst[k].shape[0] == v.shape[0] and dst[k].shape[1] > v.shape[1]:
+                # observation grew (new inputs appended at the end): keep the old
+                # weights, new inputs start at 0 so behaviour is unchanged
+                w = torch.zeros_like(dst[k])
+                w[:, :v.shape[1]] = v
+                src[k] = w
+                print(f"--init: padded {k} {tuple(v.shape)} -> {tuple(w.shape)}")
+        policy.load_state_dict(src)
     opponent = ActorCritic()
     opponent.load_state_dict(policy.state_dict())
     opponent.eval()
@@ -430,7 +460,8 @@ def main():
                 env.cfg = cfg   # takes effect at the next reset
         pool, rstats = collect(envs, seed_base, policy, opponent,
                                args.steps_per_env, args.gamma, args.lam,
-                               static_opp=static_phase, reset_opts=reset_opts)
+                               static_opp=static_phase, reset_opts=reset_opts,
+                               random_envs=int(round(args.random_opp * args.n_envs)))
         seed_base += args.n_envs * 1000
 
         obs_t = torch.tensor(pool["obs"], dtype=torch.float32)

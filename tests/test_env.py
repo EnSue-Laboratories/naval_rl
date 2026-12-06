@@ -491,3 +491,14 @@ def test_blind_fire_penalty_only_without_a_target():
     near = _world_env(300.0, **kw)         # enemy on radar: no penalty
     _, r, *_ = near.step({"ship_0": fire, "ship_1": hold})
     assert r["ship_0"] == 0.0
+
+
+def test_draw_penalty_on_timeout():
+    env = _world_env(800.0, shaping=True, aim_reward=0.0, approach_reward=0.0,
+                     draw_penalty=5.0, timeout_s=0.3)
+    total = {"ship_0": 0.0, "ship_1": 0.0}
+    while env.agents:
+        _, r, *_ = env.step({})
+        for a in total:
+            total[a] += r[a]
+    assert total == {"ship_0": -5.0, "ship_1": -5.0}

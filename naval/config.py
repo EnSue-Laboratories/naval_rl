@@ -152,6 +152,7 @@ class MatchConfig:
     near_miss_radius: float = NEAR_MISS_RADIUS
     aim_reward: float = AIM_REWARD
     blind_fire_penalty: float = 0.0   # shaping: - this per salvo fired with no enemy in sight
+    draw_penalty: float = 0.0         # shaping: both sides lose this on a timeout draw
     approach_reward: float = APPROACH_REWARD
     engage_dist: float = ENGAGE_DIST
     shaping: bool = True  # False = pure win/lose terminal reward only

@@ -5,7 +5,7 @@
     python viewer/replay_viewer.py replays/naval_7.json
 
 Keys: SPACE play/pause, LEFT/RIGHT step 1 tick (Shift = 10), R restart,
-      O radar circles, A aim markers, 1..5 speed 0.25/0.5/1/2/4x, Q/ESC quit.
+      O radar circles, A aim markers, L crew-line subtitles, 1..5 speed 0.25/0.5/1/2/4x, Q/ESC quit.
 Headless smoke test:
     SDL_VIDEODRIVER=dummy python viewer/replay_viewer.py replays/naval_7.json --auto-quit 60
 Sound effects are synthesized (viewer/sfx.py); --mute turns them off.
@@ -50,6 +50,7 @@ EXPLO_TICKS = 18     # hit / sink explosion
 SINK_TICKS = 40      # ship going down
 SHAKE_TICKS = 6      # screen shake after a hit
 WAKE_TICKS = 60      # wake trail length
+LINE_SECONDS = 2.5   # crew line subtitle stays this many game seconds
 DMG_TICKS = 16       # floating damage numbers
 PART_LABEL = {"engine": "ENGINE", "rudder": "RUDDER", "turret": "TURRET",
               "radar": "RADAR", "flooding": "FLOOD"}
@@ -74,6 +75,14 @@ class Viewer:
         self._fx_surf = None
         self._acc = 0.0
         self.post = 0   # ticks played past the last replay tick (end effects)
+        self.show_lines = True
+        self.lines = {}   # tick -> [(side, key)] crew voice lines (subtitles)
+        if sfx is not None:
+            try:
+                for i, side, key in sfx.voice_schedule(replay):
+                    self.lines.setdefault(i, []).append((side, key))
+            except Exception:
+                self.lines = {}
         self._font = None
 
     # -- playback ---------------------------------------------------------
@@ -150,6 +159,8 @@ class Viewer:
         self._draw_events_over(fx, P, scale)
         world.blit(fx, (0, 0))
         self._draw_damage_numbers(world, P)
+        if self.show_lines:
+            self._draw_lines(world, P)
 
         ox = oy = 0
         if shake > 0:
@@ -472,6 +483,38 @@ class Viewer:
                     _text(surf, self._font, f"+{rate:g}", (x - 30, y - 28 - 20 * f),
                           (110, 230, 130), int(230 * (1 - f)))
 
+    def _draw_lines(self, surf, P):
+        """Crew callouts as speech bubbles next to the speaking ship."""
+        dt_cfg = float(self.cfg.get("dt") or 0.1)
+        life = int(LINE_SECONDS / dt_cfg)
+        ships = {s["agent"]: s for s in self.ticks[self.i]["ships"]}
+        side_agent = {"blue": "ship_0", "red": "ship_1"}
+        latest = {}
+        for j in range(max(0, self._vi - life + 1), self.i + 1):
+            for side, key in self.lines.get(j, []):
+                latest[side] = (j, key)
+        for side, (j, key) in latest.items():
+            s = ships.get(side_agent[side])
+            if s is None:
+                continue
+            age = (self._vi - j) / life
+            x, y = P(s["x"], s["y"])
+            txt = sfx.LINE_TEXT.get(key, key)
+            img = self._font.render(txt, True, (15, 20, 28))
+            w_, h_ = img.get_width() + 12, img.get_height() + 8
+            bx = int(x + 26) if side == "blue" else int(x - 26 - w_)
+            by = int(y - 70)
+            col = AGENT_COLORS[side_agent[side]]
+            bub = pygame.Surface((w_, h_), pygame.SRCALPHA)
+            a = int(235 * (1 - max(0.0, age - 0.7) / 0.3))
+            pygame.draw.rect(bub, (240, 244, 248, a), (0, 0, w_, h_), border_radius=6)
+            pygame.draw.rect(bub, col + (a,), (0, 0, w_, h_), 2, border_radius=6)
+            img.set_alpha(a)
+            bub.blit(img, (6, 4))
+            surf.blit(bub, (bx, by))
+            tail_x = bx if side == "blue" else bx + w_
+            pygame.draw.line(surf, col, (tail_x, by + h_ - 4), (int(x), int(y - 14)), 2)
+
     def _fonts(self):
         if self._font is None:
             self._font = pygame.font.SysFont("Menlo", 14)
@@ -617,8 +660,10 @@ def main() -> None:
     if args.mp4:
         render_mp4(replay, args.mp4, args.speed, mute=args.mute)
         return
-    sounds = {}
+    sounds, voices, schedule = {}, {}, {}
     if sfx is not None and not args.mute:
+        for i, side, key in sfx.voice_schedule(replay):
+            schedule.setdefault(i, []).append((side, key))
         try:   # mono 16-bit at the synth rate
             pygame.mixer.pre_init(sfx.SR, -16, 1, 512)
             pygame.mixer.init()
@@ -626,6 +671,10 @@ def main() -> None:
             for nm, arr in sfx.SOUNDS.items():
                 pcm = (np.tanh(arr * 0.6) * 32000).astype(np.int16)
                 sounds[nm] = pygame.mixer.Sound(buffer=pcm.tobytes())
+                sounds[nm].set_volume(0.6)
+            for (side, key), arr in sfx.load_voices().items():
+                pcm = (np.clip(arr, -1, 1) * 32000).astype(np.int16)
+                voices[(side, key)] = pygame.mixer.Sound(buffer=pcm.tobytes())
         except Exception as e:   # no audio device: play silently
             print(f"(sound off: {e})")
             sounds = {}
@@ -661,6 +710,8 @@ def main() -> None:
                 viewer.show_radar = not viewer.show_radar
             elif k == pygame.K_a:
                 viewer.show_aim = not viewer.show_aim
+            elif k == pygame.K_l:
+                viewer.show_lines = not viewer.show_lines
             elif k in (pygame.K_1, pygame.K_2, pygame.K_3, pygame.K_4, pygame.K_5):
                 viewer.speed = {pygame.K_1: 0.25, pygame.K_2: 0.5, pygame.K_3: 1.0,
                                  pygame.K_4: 2.0, pygame.K_5: 4.0}[k]
@@ -672,6 +723,10 @@ def main() -> None:
                 names.update(sfx.tick_sounds(viewer.ticks[j]))
             for nm in names:     # at most one of each per frame
                 sounds[nm].play()
+            for j in range(before + 1, viewer.i + 1):
+                for side, key in schedule.get(j, []):
+                    if (side, key) in voices:
+                        voices[(side, key)].play()
         viewer.draw(screen, scale)
         pygame.display.flip()
         frames += 1

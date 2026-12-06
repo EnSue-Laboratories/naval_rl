@@ -96,6 +96,11 @@ Flags: `--no-shaping` (pure win/lose terminal rewards), `--islands`
   `fire_duration` (10 s) at `fire_dps` (2 HP/s), credited to the shooter; a
   new fire restarts the clock. **Magazine detonation**: each hit has
   `detonation_chance` (3 %) to sink the target at once.
+- **Part damage**: each hit can knock out the engine (half thrust, 20 s),
+  rudder (can't turn, 15 s), turret (can't rotate, 15 s), radar (sight drops
+  to the 200 px visual range, 20 s) or flood the hull (1.5 HP/s, 20 % less
+  thrust, 15 s); damage control halves the times. Every ship sees 200 px by
+  eye. The observation includes the own part timers (88 dims).
 - **Damage control** (ships with more than 200 max HP, i.e. armor ≥ 34):
   fires burn half as long, half the detonation chance, and after 10 s
   without a hit and not burning the ship repairs 1 HP/s up to 80 % of max.
