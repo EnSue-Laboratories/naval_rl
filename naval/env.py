@@ -19,7 +19,7 @@ Action layout — ``MultiDiscrete([3, 3, 3, 5, 2])``::
 World coordinates are y-up (the viewer flips to screen y-down), so a
 positive heading change is counter-clockwise = a left turn.
 
-Observation layout — ``Box(shape=(83,), dtype=float32)``, see ``OBS_DOC``.
+Observation layout — ``Box(shape=(88,), dtype=float32)``, see ``OBS_DOC``.
 """
 from __future__ import annotations
 
@@ -37,7 +37,8 @@ try:  # pettingzoo >= 1.26 renamed the parallel base class
 except ImportError:  # older pettingzoo (1.2.x)
     from pettingzoo import AParallelEnv as ParallelEnv
 
-from .config import FLIGHT_NORM, MAX_SHELL_SLOTS, RANGE_LEVELS, MatchConfig, VEL_NORM
+from .config import (FLIGHT_NORM, MAX_SHELL_SLOTS, PART_DURATION, PARTS, RANGE_LEVELS,
+                     MatchConfig, VEL_NORM)
 from .loadout import Loadout
 from .world import HOLD_ACTION, World
 
@@ -50,8 +51,9 @@ _DIM_SELF = 8
 _DIM_TURRET = 4
 _DIM_ENEMY = 11
 _DIM_SHELL = 5
+_DIM_PARTS = len(PARTS)
 OBS_DIM = (_DIM_SELF + _DIM_TURRET + _DIM_ENEMY
-           + 2 * MAX_SHELL_SLOTS * _DIM_SHELL)  # = 83
+           + 2 * MAX_SHELL_SLOTS * _DIM_SHELL + _DIM_PARTS)  # = 88
 
 OBS_DOC = """\
 index  dim  meaning (normalized, float32)
@@ -76,6 +78,8 @@ index  dim  meaning (normalized, float32)
                     impact point (dx, dy) / radar_range,
                     time to impact / FLIGHT_NORM            (slots zero-padded,
                     nearest-to-impact first)
+83:87   own damaged parts: engine, rudder, turret, radar, flooding,
+        time until fixed / full repair time                       [0, 1]
 """
 
 OBS_LOW = np.full(OBS_DIM, -3.0, dtype=np.float32)
@@ -102,6 +106,9 @@ for _k in range(2 * MAX_SHELL_SLOTS):
     _b = _SHELL_BASE + _DIM_SHELL * _k
     OBS_LOW[_b + 4] = 0.0
     OBS_HIGH[_b + 4] = 1.0
+_PARTS_BASE = _SHELL_BASE + 2 * MAX_SHELL_SLOTS * _DIM_SHELL
+OBS_LOW[_PARTS_BASE:] = 0.0
+OBS_HIGH[_PARTS_BASE:] = 1.0
 
 
 class NavalParallelEnv(ParallelEnv):
@@ -205,6 +212,7 @@ class NavalParallelEnv(ParallelEnv):
             for a in self.possible_agents
         }
         pot_before = {a: self._approach_potential(a) for a in self.possible_agents}
+        seen_before = {a: self._enemy_in_sight(a) for a in self.possible_agents}
         res = self._world.step(acts)
         cfg = self.cfg
         rewards: Dict[str, float] = {}
@@ -220,6 +228,9 @@ class NavalParallelEnv(ParallelEnv):
                         rewards[a] += cfg.near_miss_reward * (1.0 - md / cfg.near_miss_radius)
                 if cfg.aim_reward:
                     rewards[a] += cfg.aim_reward * self._aim_quality(a)
+                if cfg.blind_fire_penalty and not seen_before[a] and any(
+                        ev["type"] == "fire" and ev["agent"] == a for ev in res["events"]):
+                    rewards[a] -= cfg.blind_fire_penalty   # one per salvo
                 if cfg.approach_reward:
                     rewards[a] += cfg.approach_reward * (
                         self._approach_potential(a) - pot_before[a])
@@ -239,6 +250,8 @@ class NavalParallelEnv(ParallelEnv):
             }
             for a in self.possible_agents:
                 if winner is None:
+                    if reason == "draw_timeout" and cfg.shaping:
+                        rewards[a] -= cfg.draw_penalty   # both lose a bit on a timeout
                     continue
                 rewards[a] += cfg.reward_win if a == winner else cfg.reward_lose
         obs = {a: self._observe(a) for a in self.possible_agents}
@@ -281,6 +294,12 @@ class NavalParallelEnv(ParallelEnv):
             return None, "draw_timeout"
         return best, "timeout"
 
+    def _enemy_in_sight(self, a: str) -> bool:
+        w = self._world
+        s = w.ships[a]
+        e = next(t for k, t in w.ships.items() if k != a)
+        return (not e.dead) and math.hypot(e.x - s.x, e.y - s.y) <= s.sight(self.cfg)
+
     def _approach_potential(self, a: str) -> float:
         """Potential for approach shaping: -(px beyond engage_dist) / 100.
         Flat inside ``engage_dist``, so it rewards finding / closing in on the
@@ -301,7 +320,7 @@ class NavalParallelEnv(ParallelEnv):
         if s.dead or e.dead:
             return 0.0
         d = math.hypot(e.x - s.x, e.y - s.y)
-        if d > self.cfg.radar_range:
+        if d > s.sight(self.cfg):
             return 0.0
         bearing = math.atan2(e.y - s.y, e.x - s.x)
         c = max(0.0, math.cos(bearing - s.turret)) ** 8      # sharp: ~0.5 at 24 deg
@@ -328,7 +347,7 @@ class NavalParallelEnv(ParallelEnv):
         enemy = next(b for b in w.ships if b != a)
         e = w.ships[enemy]
         d = math.hypot(e.x - s.x, e.y - s.y)
-        detected = (not e.dead) and d <= cfg.radar_range
+        detected = (not e.dead) and d <= s.sight(cfg)
         o[12] = 1.0 if detected else 0.0
         if detected:
             o[13] = (e.x - s.x) / cfg.radar_range
@@ -345,7 +364,7 @@ class NavalParallelEnv(ParallelEnv):
         R = cfg.radar_range
         mine = sorted((sh for sh in w.shells if sh.owner == a), key=lambda sh: sh.t_left)
         theirs = sorted((sh for sh in w.shells if sh.owner != a
-                         and math.hypot(sh.x - s.x, sh.y - s.y) <= R),
+                         and math.hypot(sh.x - s.x, sh.y - s.y) <= s.sight(cfg)),
                         key=lambda sh: sh.t_left)
         for k, group in enumerate((mine, theirs)):
             for i, sh in enumerate(group[:MAX_SHELL_SLOTS]):
@@ -355,6 +374,8 @@ class NavalParallelEnv(ParallelEnv):
                 o[b + 2] = (sh.tx - s.x) / R
                 o[b + 3] = (sh.ty - s.y) / R
                 o[b + 4] = min(1.0, sh.t_left / FLIGHT_NORM)
+        for k, part in enumerate(PARTS):
+            o[_PARTS_BASE + k] = s.parts[part] / PART_DURATION[part]
         return np.clip(o, OBS_LOW, OBS_HIGH)
 
     def _info_base(self, a: str) -> dict:
@@ -402,6 +423,7 @@ class NavalParallelEnv(ParallelEnv):
                 "hp": round(s.hp, 3), "dead": s.dead,
                 "burning": s.burn_t > 0.0, "repairing": s.repairing,
                 "reload_left": round(max(0.0, s.reload_time - s.reload_t), 2),
+                "parts": {p: round(t, 1) for p, t in s.parts.items() if t > 0.0},
                 "throttle": s.throttle_in, "turn": s.turn_in,
                 "turret_in": s.turret_in, "level": s.range_level,
             })

@@ -29,6 +29,24 @@ real game). Each eval logs `vs_random_win_rate` at the current stage and
 2. **Self-play + distance curriculum**: lagged self-play; each stage ends at
    `--advance-at` (default 0.3) vs-random win rate.
 
+## Self-play needs random opponents (important)
+
+Pure self-play on the full map (ships start out of each other's radar) drifts
+into both copies avoiding each other: every match a timeout draw, and the
+policy stops looking for any enemy (0/64 vs random, also on `main` before
+this change, and also with a draw penalty). `--random-opp 0.5` (default) gives
+half of the envs a uniform-random opponent instead; those ship_1 transitions
+are left out of the PPO batch. Result after 220 iterations from scratch:
+**60/64 wins vs random on the full map** (0.25: 57/64).
+
+Other defaults: `--draw-penalty 5` (both sides lose 5 on a timeout),
+`--blind-fire-penalty 0.5` per salvo fired with no enemy in sight (blind
+salvos 62 % → 26 %).
+
+`--init CKPT` also works across the 83 → 88 observation change: the first
+layer is padded with zeros for the new inputs (fleet1_best fine-tuned 150
+iterations: 61/64).
+
 ## Rewards
 
 Only a sink wins (`--win-reward 10`). Shaping:

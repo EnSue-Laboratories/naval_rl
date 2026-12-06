@@ -49,6 +49,15 @@ FIRE_CHANCE = 0.25             # per hit: chance the target catches fire
 FIRE_DURATION = 10.0           # s a fire burns (a new fire on a burning ship restarts the clock)
 FIRE_DPS = 2.0                 # HP lost per second while burning (credited to whoever set it)
 DETONATION_CHANCE = 0.03       # per hit: magazine detonation, the ship sinks at once
+# part damage: per hit, each part rolls its own chance; lasts the given seconds
+# (halved with damage control). engine: half thrust; rudder: can't turn;
+# turret: can't rotate (can still fire); radar: sight drops to VISUAL_RANGE;
+# flooding: loses FLOOD_DPS HP/s and 20 % thrust.
+PART_CHANCE = {"engine": 0.08, "rudder": 0.05, "turret": 0.05, "radar": 0.05, "flooding": 0.06}
+PART_DURATION = {"engine": 20.0, "rudder": 15.0, "turret": 15.0, "radar": 20.0, "flooding": 15.0}
+PARTS = ("engine", "rudder", "turret", "radar", "flooding")
+FLOOD_DPS = 1.5
+VISUAL_RANGE = 200.0           # px every ship can see by eye (radar down / no radar)
 # damage control: ships with more than DC_MIN_HP max HP have a damage-control party
 DC_MIN_HP = 200.0
 DC_FIRE_FACTOR = 0.5           # fires burn half as long
@@ -133,12 +142,17 @@ class MatchConfig:
     hp_per_armor_pt: float = HP_PER_ARMOR_PT
 
     radar_range: float = RADAR_RANGE
+    visual_range: float = VISUAL_RANGE
+    part_damage: bool = True
+    flood_dps: float = FLOOD_DPS
     reward_win: float = REWARD_WIN
     reward_lose: float = REWARD_LOSE
     hit_reward_per_damage: float = HIT_REWARD_PER_DAMAGE
     near_miss_reward: float = NEAR_MISS_REWARD
     near_miss_radius: float = NEAR_MISS_RADIUS
     aim_reward: float = AIM_REWARD
+    blind_fire_penalty: float = 0.0   # shaping: - this per salvo fired with no enemy in sight
+    draw_penalty: float = 0.0         # shaping: both sides lose this on a timeout draw
     approach_reward: float = APPROACH_REWARD
     engage_dist: float = ENGAGE_DIST
     shaping: bool = True  # False = pure win/lose terminal reward only

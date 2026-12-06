@@ -425,3 +425,80 @@ def test_damage_control_halves_fire_duration():
     while not any(e["type"] == "ignite" for e in env._world.event_log):
         env.step({})
     assert env._world.ships["ship_1"].burn_t <= 5.0 + 1e-9
+
+
+def test_part_damage_effects_and_repair():
+    from naval.env import OBS_DIM
+    assert OBS_DIM == 88
+    env = _world_env(450.0, fire_chance=0.0, detonation_chance=0.0)
+    s0 = env._world.ships["ship_0"]
+    hold = np.array([1, 1, 1, 0, 0])
+    # rudder + turret jammed: turn inputs are ignored
+    s0.parts["rudder"] = 1.0
+    s0.parts["turret"] = 1.0
+    h, tu = s0.heading, s0.turret
+    obs, *_ = env.step({"ship_0": np.array([1, 0, 0, 0, 0]), "ship_1": hold})
+    assert s0.heading == h and s0.turret == tu
+    assert obs["ship_0"][83 + 1] > 0 and obs["ship_0"][83 + 2] > 0
+    # radar down: enemy at 450 is outside the visual range
+    s0.parts["radar"] = 5.0
+    obs, *_ = env.step({"ship_0": hold, "ship_1": hold})
+    assert obs["ship_0"][12] == 0.0
+    s0.parts["radar"] = 0.0
+    obs, *_ = env.step({"ship_0": hold, "ship_1": hold})
+    assert obs["ship_0"][12] == 1.0
+    # engine: half thrust
+    assert s0.thrust_now() == s0.thrust
+    s0.parts["engine"] = 3.0
+    assert s0.thrust_now() == 0.5 * s0.thrust
+    # flooding drains HP and is fixed after its timer
+    s0.parts["flooding"] = 2.0
+    s0.flood_by = "ship_1"
+    hp = s0.hp
+    for _ in range(30):
+        env.step({"ship_0": hold, "ship_1": hold})
+    assert abs((hp - s0.hp) - 1.5 * 2.0) < 0.2
+    assert all(t == 0.0 for t in s0.parts.values())
+    assert any(e["type"] == "part_fixed" for e in env._world.event_log)
+
+
+def test_hits_can_damage_parts():
+    env = _world_env(450.0, base_spread=0.0, spread_per_px=0.0, range_spread_frac=0.0,
+                     fire_chance=0.0, detonation_chance=0.0)
+    import naval.world as W
+    old = dict(W.PART_CHANCE)
+    try:
+        for k in W.PART_CHANCE:
+            W.PART_CHANCE[k] = 1.0
+        env.step({"ship_0": np.array([1, 1, 1, 4, 1]), "ship_1": np.array([1, 1, 1, 0, 0])})
+        while not any(e["type"] == "hit" for e in env._world.event_log):
+            env.step({})
+        s1 = env._world.ships["ship_1"]
+        assert all(t > 0 for t in s1.parts.values())
+        assert sum(e["type"] == "part_damage" for e in env._world.event_log) == 5
+    finally:
+        W.PART_CHANCE.update(old)
+
+
+def test_blind_fire_penalty_only_without_a_target():
+    kw = dict(shaping=True, aim_reward=0.0, near_miss_reward=0.0, hit_reward_per_damage=0.0,
+              approach_reward=0.0, blind_fire_penalty=0.5, part_damage=False,
+              fire_chance=0.0, detonation_chance=0.0)
+    fire, hold = np.array([1, 1, 1, 0, 1]), np.array([1, 1, 1, 0, 0])
+    far = _world_env(800.0, **kw)          # enemy beyond radar
+    _, r, *_ = far.step({"ship_0": fire, "ship_1": hold})
+    assert r["ship_0"] == -0.5 and r["ship_1"] == 0.0
+    near = _world_env(300.0, **kw)         # enemy on radar: no penalty
+    _, r, *_ = near.step({"ship_0": fire, "ship_1": hold})
+    assert r["ship_0"] == 0.0
+
+
+def test_draw_penalty_on_timeout():
+    env = _world_env(800.0, shaping=True, aim_reward=0.0, approach_reward=0.0,
+                     draw_penalty=5.0, timeout_s=0.3)
+    total = {"ship_0": 0.0, "ship_1": 0.0}
+    while env.agents:
+        _, r, *_ = env.step({})
+        for a in total:
+            total[a] += r[a]
+    assert total == {"ship_0": -5.0, "ship_1": -5.0}
