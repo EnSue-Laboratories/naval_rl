@@ -1,0 +1,123 @@
+#!/usr/bin/env python3
+"""Evaluate a trained checkpoint.
+
+Plays ``--matches`` matches with the checkpoint policy as ship_0 against:
+  * the uniform-random policy (``--against random``), or
+  * a second checkpoint (``--against <other.ckpt>``)
+
+Fixed match seeds => reproducible evaluation. One JSON replay per match
+(default directory ``replays/eval``), so progress can be watched in the
+viewer as training advances.
+
+Usage (from project root):
+    .venv/bin/python scripts/eval_policy.py --ckpt train/checkpoints/ppo/final.pt
+    .venv/bin/python scripts/eval_policy.py --ckpt A/final.pt --against B/final.pt --matches 64
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+import numpy as np
+import torch
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from naval.config import MatchConfig
+from naval.env import ACTION_SHAPE, NavalParallelEnv
+
+
+def load_policy(ckpt_path: str) -> torch.nn.Module:
+    from train.train_ppo import ActorCritic
+
+    ckpt = torch.load(ckpt_path, map_location="cpu", weights_only=True)
+    pol = ActorCritic()
+    pol.load_state_dict(ckpt["policy"])
+    pol.eval()
+    return pol
+
+
+def random_actions(rng: np.random.Generator) -> np.ndarray:
+    return rng.integers(0, ACTION_SHAPE, size=len(ACTION_SHAPE), dtype=np.int64)
+
+
+def play_match(policy, opponent_kind, opponent, cfg, seed, record, replays_dir):
+    env = NavalParallelEnv(cfg, record_replays=record,
+                           replays_dir=replays_dir if record else "replays")
+    env.reset(seed=seed)
+    rng = np.random.default_rng(seed ^ 0x517CC1B7)
+    steps = 0
+    total = 0.0
+    while env.agents:
+        obs = {a: env._obs_cache[a] for a in env.possible_agents}
+        tobs = torch.tensor(np.stack([obs[a] for a in env.possible_agents]),
+                            dtype=torch.float32)
+        with torch.no_grad():
+            a0, _ = policy.sample(tobs[:1])
+        a_pol = a0.cpu().numpy()[0]
+        if opponent_kind == "random":
+            a_opp = random_actions(rng)
+        else:
+            with torch.no_grad():
+                a1, _ = opponent.sample(tobs[1:2])
+            a_opp = a1.cpu().numpy()[0]
+        _, r, _, _, info = env.step({"ship_0": a_pol, "ship_1": a_opp})
+        total += r["ship_0"]
+        steps += 1
+    return {
+        "seed": seed,
+        "winner": info["ship_0"].get("winner"),
+        "reason": info["ship_0"].get("reason"),
+        "steps": steps,
+        "policy_reward": total,
+        "replay": env.last_replay_path,
+    }
+
+
+def main():
+    ap = argparse.ArgumentParser(description="evaluate a naval PPO checkpoint")
+    ap.add_argument("--ckpt", required=True, help="checkpoint .pt of the policy")
+    ap.add_argument("--against", default="random",
+                    help="'random' or a second checkpoint .pt")
+    ap.add_argument("--matches", type=int, default=32)
+    ap.add_argument("--seed-base", type=int, default=50_000)
+    ap.add_argument("--no-shaping", action="store_true",
+                    help="evaluate under pure win/lose rewards")
+    ap.add_argument("--record", action="store_true",
+                    help="save one JSON replay per match")
+    ap.add_argument("--replays-dir", default=str(ROOT / "replays" / "eval"))
+    args = ap.parse_args()
+
+    cfg = MatchConfig(shaping=not args.no_shaping)
+    policy = load_policy(args.ckpt)
+    opponent = None
+    if args.against != "random":
+        opponent = load_policy(args.against)
+
+    rows = [
+        play_match(policy, args.against if args.against != "random" else "random",
+                   opponent, cfg, args.seed_base + i, args.record, args.replays_dir)
+        for i in range(args.matches)
+    ]
+    pol_wins = sum(1 for r in rows if r["winner"] == "ship_0")
+    opp_wins = sum(1 for r in rows if r["winner"] == "ship_1")
+    draws = sum(1 for r in rows if r["winner"] is None)
+    by_reason = {}
+    for r in rows:
+        by_reason[r["reason"]] = by_reason.get(r["reason"], 0) + 1
+    print(f"policy: {args.ckpt}  vs  {args.against}  ({args.matches} matches)")
+    print(f"policy wins {pol_wins}, opponent wins {opp_wins}, draws {draws} "
+          f"| win rate {pol_wins / max(1, args.matches):.2f} | reasons: {by_reason}")
+    print(f"avg steps: {np.mean([r['steps'] for r in rows]):.0f}, "
+          f"avg policy reward: {np.mean([r['policy_reward'] for r in rows]):+.1f}")
+    if args.record:
+        print(f"replays: {args.replays_dir}/ (view: .venv/bin/python "
+              f"viewer/replay_viewer.py <file>)")
+
+
+if __name__ == "__main__":
+    main()

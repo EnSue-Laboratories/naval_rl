@@ -1,0 +1,337 @@
+"""PettingZoo parallel (multi-agent) environment: 1v1 top-down naval combat.
+
+- One ``reset(seed=...)`` = one match; the fixed seed drives the single RNG
+  used for loadout draws and every shell-spread draw, so an identical
+  seed + identical action stream reproduces the match exactly.
+- Partially observable: enemy ships enter the observation only while
+  inside radar range.
+- Every match (with ``record_replays=True``) is saved as a JSON replay,
+  playable in ``viewer/replay_viewer.py``.
+
+Action layout — ``MultiDiscrete([3, 3, 3, 4, 2])``::
+
+    0  throttle    0=decel/brake, 1=hold, 2=accelerate (force along bow)
+    1  turn        0=turn left, 1=hold, 2=turn right (bow)
+    2  turret      0=turn left, 1=hold, 2=turn right (turret at loadout rate)
+    3  range_level 0..3  (shell-speed setting; impact spread grows with range)
+    4  fire        0=hold, 1=fire (fires if reload cooldown is complete)
+
+Observation layout — ``Box(shape=(50,), dtype=float32)``, see ``OBS_DOC``.
+"""
+from __future__ import annotations
+
+import json
+import math
+from dataclasses import asdict
+from pathlib import Path
+from typing import Dict, List, Optional, Tuple
+
+import numpy as np
+from gymnasium.spaces import Box, MultiDiscrete
+
+try:  # pettingzoo >= 1.26 renamed the parallel base class
+    from pettingzoo import ParallelEnv
+except ImportError:  # older pettingzoo (1.2.x)
+    from pettingzoo import AParallelEnv as ParallelEnv
+
+from .config import MAX_SHELL_SLOTS, MatchConfig, SHELL_VEL_NORM, VEL_NORM
+from .loadout import Loadout
+from .world import HOLD_ACTION, World
+
+# --------------------------------------------------------------------------
+# action / observation layout
+# --------------------------------------------------------------------------
+ACTION_SHAPE: Tuple[int, ...] = (3, 3, 3, 4, 2)
+
+_DIM_SELF = 8
+_DIM_TURRET = 3
+_DIM_ENEMY = 7
+OBS_DIM = _DIM_SELF + _DIM_TURRET + _DIM_ENEMY + MAX_SHELL_SLOTS * 4  # = 50
+
+OBS_DOC = """\
+index  dim  meaning (normalized, float32)
+ 0:1    self position (x, y) / map_size                          [0, 1]
+ 2:3    self velocity (vx, vy) / VEL_NORM
+ 4:5    sin / cos of own bow heading
+ 6      hull HP fraction (0..1)
+ 7      reload-ready fraction (0..1)
+ 8:9    sin / cos of (turret heading - bow heading)
+10      selected range level / 3                                  [0, 1]
+11      enemy detected flag (radar)                               [0, 1]
+12:13   enemy relative position (dx, dy) / radar_range (0 if undetected)
+14:15   enemy relative velocity (dvx, dvy) / VEL_NORM
+16:17   sin / cos of enemy bow heading
+18:49   up to MAX_SHELL_SLOTS own shells in flight, 4 dims each:
+        relative position (dx, dy) / radar_range,
+        relative velocity (dvx, dvy) / SHELL_VEL_NORM   (slots zero-padded)
+"""
+
+OBS_LOW = np.full(OBS_DIM, -3.0, dtype=np.float32)
+OBS_HIGH = np.full(OBS_DIM, 3.0, dtype=np.float32)
+OBS_LOW[0:2] = 0.0
+OBS_HIGH[0:2] = 1.0
+OBS_LOW[6:8] = 0.0
+OBS_HIGH[6:8] = 1.0
+OBS_LOW[8:10] = -1.0
+OBS_HIGH[8:10] = 1.0
+OBS_LOW[10] = 0.0
+OBS_HIGH[10] = 1.0
+OBS_LOW[11] = 0.0
+OBS_HIGH[11] = 1.0
+OBS_LOW[12:14] = -1.0
+OBS_HIGH[12:14] = 1.0
+OBS_LOW[16:18] = -1.0
+OBS_HIGH[16:18] = 1.0
+
+
+class NavalParallelEnv(ParallelEnv):
+    """1v1 naval combat with loadouts, turrets, radar and JSON replays."""
+
+    metadata = {"name": "naval_1v1", "is_parallel": True}
+
+    def __init__(self, cfg: Optional[MatchConfig] = None,
+                 record_replays: bool = True,
+                 replays_dir: str = "replays"):
+        super().__init__()
+        self.cfg = cfg or MatchConfig()
+        self._record = record_replays
+        self._replays_dir = Path(replays_dir)
+        # PettingZoo parallel API attributes
+        self.possible_agents = ["ship_0", "ship_1"]
+        self.agents: List[str] = []
+        self.observation_spaces = {
+            a: Box(OBS_LOW, OBS_HIGH, dtype=np.float32)
+            for a in self.possible_agents
+        }
+        self.action_spaces = {
+            a: MultiDiscrete(ACTION_SHAPE) for a in self.possible_agents
+        }
+        self.rng: Optional[np.random.Generator] = None
+        self._world: Optional[World] = None
+        self._loadouts: Dict[str, Loadout] = {}
+        self._obs_cache: Dict[str, np.ndarray] = {}
+        self._replay: Optional[dict] = None
+        self._last_replay_path: Optional[str] = None
+        self._match_seed: int = 0
+        self._step_count: int = 0
+
+    # ------------------------- PettingZoo parallel API ----------------------
+    def observation_space(self, agent: str) -> Box:
+        return self.observation_spaces[agent]
+
+    def action_space(self, agent: str) -> MultiDiscrete:
+        return self.action_spaces[agent]
+
+    def state_space(self) -> Box:
+        """Global-state space (both agents' observations concatenated)."""
+        return Box(np.concatenate([OBS_LOW, OBS_LOW]),
+                   np.concatenate([OBS_HIGH, OBS_HIGH]),
+                   dtype=np.float32)
+
+    def state(self) -> np.ndarray:
+        if not self._obs_cache:
+            raise RuntimeError("call reset() before state()")
+        return np.concatenate([self._obs_cache[a] for a in self.possible_agents])
+
+    def reset(self, seed: Optional[int] = None, options: Optional[dict] = None,
+              return_options=None):
+        """Start a match. ``options={'loadouts': {agent: {5 points...}}}`` pins
+        loadouts; otherwise random valid loadouts are drawn from the match RNG."""
+        if seed is None:
+            seed = int(np.random.default_rng().integers(0, 2**31))
+        self._match_seed = int(seed)
+        self.rng = np.random.default_rng(self._match_seed)
+        cfg = self.cfg
+        options = options or {}
+        spec = options.get("loadouts") or {}
+        self._loadouts = {}
+        for a in self.possible_agents:
+            if a in spec:
+                self._loadouts[a] = Loadout.validate(**spec[a])
+            else:
+                self._loadouts[a] = Loadout.random(self.rng)
+        self._world = World(cfg, self._loadouts, self.rng, cfg.spawns())
+        self._step_count = 0
+        self._last_replay_path = None
+        self.agents = list(self.possible_agents)
+        self._obs_cache = {a: self._observe(a) for a in self.possible_agents}
+        info = {a: self._info_base(a) for a in self.possible_agents}
+        self._replay = self._new_replay() if self._record else None
+        return self._obs_cache, info
+
+    def step(self, actions: Dict[str, np.ndarray]):
+        """Advance one tick. ``actions``: agent -> 5-int action (may omit
+        agents; missing ones hold position)."""
+        if self._world is None:
+            raise RuntimeError("call reset() before step()")
+        hold = np.array(HOLD_ACTION, dtype=np.int64)
+        acts = {
+            a: (np.asarray(actions.get(a), dtype=np.int64)
+                if actions.get(a) is not None else hold)
+            for a in self.possible_agents
+        }
+        res = self._world.step(acts)
+        cfg = self.cfg
+        rewards: Dict[str, float] = {}
+        for a in self.possible_agents:
+            if cfg.shaping:
+                rewards[a] = cfg.hit_reward_per_damage * (
+                    res["damage_dealt"][a] - res["damage_taken"][a]
+                )
+            else:
+                rewards[a] = 0.0
+        self._step_count += 1
+        timed_out = self._world.t >= cfg.timeout_s - 1e-9
+        ended = bool(res["newly_dead"]) or timed_out
+        if ended:
+            winner, reason = self._decide_winner()
+            self._result = {
+                "winner": winner,
+                "reason": reason,
+                "steps": self._step_count,
+                "final_hp": {a: float(self._world.ships[a].hp)
+                             for a in self.possible_agents},
+            }
+            for a in self.possible_agents:
+                if winner is None:
+                    continue
+                rewards[a] += cfg.reward_win if a == winner else cfg.reward_lose
+        obs = {a: self._observe(a) for a in self.possible_agents}
+        self._obs_cache = obs
+        info = {a: self._info_base(a) for a in self.possible_agents}
+        self._record_tick(res["events"])
+        if ended:
+            self._result["rewards"] = {a: float(rewards[a]) for a in rewards}
+            for a in self.possible_agents:
+                info[a]["winner"] = self._result["winner"]
+                info[a]["reason"] = self._result["reason"]
+                info[a]["steps"] = self._step_count
+                info[a]["terminal_reward"] = float(rewards[a])
+            if self._record:
+                self._save_replay()
+            self.agents = []
+        terms = {a: ended for a in self.possible_agents}
+        truns = {a: False for a in self.possible_agents}
+        return obs, rewards, terms, truns, info
+
+    @property
+    def last_replay_path(self) -> Optional[str]:
+        return self._last_replay_path
+
+    # ------------------------- internals ------------------------------------
+    def _decide_winner(self):
+        """Single rule: sink decides; on timeout, remaining-HP ratio decides."""
+        ships = self._world.ships
+        dead = {a for a, s in ships.items() if s.dead}
+        if len(dead) == len(ships):
+            return None, "draw_sunk"
+        if len(dead) == 1:
+            return next(a for a in ships if a not in dead), "sink"
+        ratios = {a: ships[a].hp / ships[a].max_hp for a in ships}
+        best, worst = max(ratios, key=ratios.get), min(ratios, key=ratios.get)
+        if ratios[best] - ratios[worst] < 1e-9:
+            return None, "draw_timeout"
+        return best, "timeout"
+
+    def _observe(self, a: str) -> np.ndarray:
+        w = self._world
+        s = w.ships[a]
+        cfg = self.cfg
+        o = np.zeros(OBS_DIM, dtype=np.float32)
+        o[0] = s.x / cfg.map_size
+        o[1] = s.y / cfg.map_size
+        o[2] = s.vx / VEL_NORM
+        o[3] = s.vy / VEL_NORM
+        o[4] = math.sin(s.heading)
+        o[5] = math.cos(s.heading)
+        o[6] = max(s.hp, 0.0) / s.max_hp
+        o[7] = 0.0 if s.dead else min(1.0, s.reload_t / s.reload_time)
+        o[8] = math.sin(s.turret - s.heading)
+        o[9] = math.cos(s.turret - s.heading)
+        o[10] = s.range_level / (len(s.shell_speeds) - 1)
+        enemy = next(b for b in w.ships if b != a)
+        e = w.ships[enemy]
+        d = math.hypot(e.x - s.x, e.y - s.y)
+        detected = (not e.dead) and d <= cfg.radar_range
+        o[11] = 1.0 if detected else 0.0
+        if detected:
+            o[12] = (e.x - s.x) / cfg.radar_range
+            o[13] = (e.y - s.y) / cfg.radar_range
+            o[14] = e.vx / VEL_NORM
+            o[15] = e.vy / VEL_NORM
+            o[16] = math.sin(e.heading)
+            o[17] = math.cos(e.heading)
+        mine = [sh for sh in w.shells if sh.owner == a][:MAX_SHELL_SLOTS]
+        base = _DIM_SELF + _DIM_TURRET + _DIM_ENEMY
+        for i, sh in enumerate(mine):
+            b = base + 4 * i
+            o[b] = (sh.x - s.x) / cfg.radar_range
+            o[b + 1] = (sh.y - s.y) / cfg.radar_range
+            o[b + 2] = sh.vx / SHELL_VEL_NORM
+            o[b + 3] = sh.vy / SHELL_VEL_NORM
+        return o
+
+    def _info_base(self, a: str) -> dict:
+        return {
+            "agent": a,
+            "step": self._step_count,
+            "seed": self._match_seed,
+            "loadout": self._loadouts[a].as_dict(),
+            "hp": float(self._world.ships[a].hp),
+        }
+
+    # ------------------------- replay recording -----------------------------
+    def _new_replay(self) -> dict:
+        cfg = self.cfg
+        agents = {}
+        for a in self.possible_agents:
+            st = self._loadouts[a].stats(cfg)
+            (sx, sy), sh = cfg.spawns()[a]
+            agents[a] = {
+                "loadout": self._loadouts[a].as_dict(),
+                "stats": {k: (list(v) if isinstance(v, tuple) else v)
+                          for k, v in st.items()},
+                "spawn": [sx, sy, sh],
+            }
+        return {
+            "version": 1,
+            "seed": self._match_seed,
+            "config": asdict(cfg),
+            "agents": agents,
+            "ticks": [self._tick_payload([], i=0)],
+            "result": None,
+        }
+
+    def _tick_payload(self, events, i: int) -> dict:
+        w = self._world
+        ships = []
+        for a in self.possible_agents:
+            s = w.ships[a]
+            ships.append({
+                "agent": a,
+                "x": round(s.x, 3), "y": round(s.y, 3),
+                "vx": round(s.vx, 3), "vy": round(s.vy, 3),
+                "heading": round(s.heading, 4), "turret": round(s.turret, 4),
+                "hp": s.hp, "dead": s.dead,
+                "throttle": s.throttle_in, "turn": s.turn_in,
+                "turret_in": s.turret_in, "level": s.range_level,
+            })
+        shells = [
+            {"owner": sh.owner, "x": round(sh.x, 2), "y": round(sh.y, 2),
+             "vx": round(sh.vx, 2), "vy": round(sh.vy, 2)}
+            for sh in w.shells
+        ]
+        return {"i": i, "t": round(w.t, 3), "ships": ships,
+                "shells": shells, "events": events}
+
+    def _record_tick(self, events) -> None:
+        if self._record and self._replay is not None:
+            self._replay["ticks"].append(self._tick_payload(events, self._step_count))
+
+    def _save_replay(self) -> Path:
+        self._replay["result"] = self._result
+        self._replays_dir.mkdir(parents=True, exist_ok=True)
+        path = self._replays_dir / f"naval_{self._match_seed}.json"
+        path.write_text(json.dumps(self._replay))
+        self._last_replay_path = str(path)
+        return path

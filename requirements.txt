@@ -1,0 +1,11 @@
+# environment + replay tooling
+numpy>=1.24
+gymnasium>=0.29
+pettingzoo>=1.2.3  # env.py subclasses `pettingzoo.ParallelEnv` (>=1.26) with a
+                    # fallback import of the older `AParallelEnv` name
+pygame-ce>=2.5   # API-compatible drop-in for pygame (`import pygame`), proper wheels for Py3.14
+pytest>=7.0
+
+# training (add when building the PPO self-play stage in train/):
+# stable-baselines3>=2.3
+# torch>=2.0

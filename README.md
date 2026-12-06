@@ -1,0 +1,106 @@
+# naval_rl — top-down 2D naval combat for RL self-play
+
+Deterministic, partially-observable 1v1 ship combat environment with a
+PettingZoo **parallel** API, JSON replays + pygame viewer, and (next)
+PPO self-play training.
+
+## Project layout
+
+```
+naval_rl/
+├── naval/
+│   ├── config.py        # MatchConfig: every tunable constant (map, physics, radar, rewards)
+│   ├── loadout.py       # 100-point loadout (armor/speed/turret/range/reload) + validation
+│   ├── world.py         # deterministic simulation: ships, turrets, shells, islands
+│   └── env.py           # NavalParallelEnv (PettingZoo AParallelEnv) + JSON replay recording
+├── scripts/
+│   └── play_random.py   # random-policy vs random-policy runner (env sanity check)
+├── viewer/
+│   └── replay_viewer.py # pygame replay viewer
+├── tests/
+│   └── test_env.py      # spaces / match / replay / determinism / rules tests
+├── train/
+│   └── README.md        # PPO self-play plan (next stage)
+├── replays/             # generated JSON replays (gitignored)
+├── requirements.txt
+└── .gitignore
+```
+
+## Setup
+
+```bash
+python3 -m venv .venv
+.venv/bin/pip install -r requirements.txt
+```
+
+## Quick start (random vs random)
+
+```bash
+.venv/bin/python scripts/play_random.py --matches 5 --seed 1
+.venv/bin/python viewer/replay_viewer.py        # newest replay
+.venv/bin/python viewer/replay_viewer.py replays/naval_1.json
+.venv/bin/python -m pytest tests/ -q
+```
+
+Flags: `--no-shaping` (pure win/lose terminal rewards), `--islands`
+(one central obstacle), `--timeout` (match clock in s).
+
+## Rules
+
+- Continuous 2D sea, square bounds `map_size` (default 1000²), optional
+  circular island obstacles; tick = `dt` (0.1 s), match clock 120 s.
+- Ships have inertia: thrust along the bow with linear drag; the bow
+  turns at a fixed rate. Movement action: throttle (decel/hold/accel)
+  + turn (left/hold/right).
+- Turret heading is independent of the bow, rotates at a loadout-limited
+  rate (turn/hold/turn action).
+- Firing: a shell launches along the current turret angle at the speed
+  of the selected **range level** (4 levels). Shells travel for real
+  time; impact angular spread = `base_spread + spread_per_px·d`
+  (d = range to target) and gets an extra penalty when the turret is
+  turning at the moment of fire. Reload cooldown between shots.
+- Radar: enemy ships/relative state enter the observation only inside
+  `radar_range` (450) — partially observable.
+- Loadout: 100 points split across armor(10–40) / speed(10–30) /
+  turret(10–30) / range(10–30) / reload(10–30), validated at match
+  start (`Loadout.validate`), random per match or pinned via
+  `reset(options={'loadouts': ...})`.
+- **Single victory rule**: sink the enemy → win. On timeout → win by
+  remaining-HP ratio (equal → draw). Terminal reward ±50 either way
+  (draw 0). Shaping hit rewards (+0.05 per damage point) are optional
+  and meant to be phased out: `MatchConfig(shaping=False)`.
+
+## Interface
+
+**Action** — `MultiDiscrete([3, 3, 3, 4, 2])`:
+
+| dim | meaning | values |
+|---|---|---|
+| 0 | throttle | 0 decel/brake, 1 hold, 2 accelerate |
+| 1 | turn bow | 0 left, 1 hold, 2 right |
+| 2 | turn turret | 0 left, 1 hold, 2 right |
+| 3 | range level | 0..3 (shell speed setting) |
+| 4 | fire | 0 hold, 1 fire (if reload ready) |
+
+**Observation** — `Box((50,), float32)`, all normalized; layout table in
+`naval/env.py` (`OBS_DOC`): own pos/vel/heading/hp/reload (8), turret
+rel-angle + range level (3), radar enemy block (7), up to 8 own shells
+in flight (32).
+
+**State** — `Box((100,))`: concatenation of both agents' observations
+(PPO self-play can train a single policy on `state()` if desired).
+
+**Replays** — `replays/naval_<seed>.json`: config, both loadouts, and
+one record per tick (ship states, shells, fire/hit/splash/sink events)
++ final result. Fixed seed ⇒ fixed file ⇒ fully reproducible matches.
+
+## Reproducibility
+
+A match is fully determined by `(seed, action streams)`: the loadout
+draws and every shell-spread draw come from one `np.random.default_rng(seed)`.
+`tests/test_env.py::test_deterministic_seed` pins this.
+
+## Training (next)
+
+See `train/README.md`: CleanRL PPO self-play, shaping phased out via
+`MatchConfig(shaping=False)`.
