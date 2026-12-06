@@ -8,6 +8,7 @@ Keys: SPACE play/pause, LEFT/RIGHT step 1 tick (Shift = 10), R restart,
       O radar circles, A aim markers, 1..5 speed 0.25/0.5/1/2/4x, Q/ESC quit.
 Headless smoke test:
     SDL_VIDEODRIVER=dummy python viewer/replay_viewer.py replays/naval_7.json --auto-quit 60
+Sound effects are synthesized (viewer/sfx.py); --mute turns them off.
 Export a video (pip install imageio-ffmpeg):
     python viewer/replay_viewer.py replays/naval_7.json --mp4 match.mp4 --speed 3
 """
@@ -21,7 +22,14 @@ import random
 import sys
 from pathlib import Path
 
+import numpy as np
 import pygame
+
+try:   # procedural sound effects (numpy); optional
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import sfx
+except Exception:   # pragma: no cover - numpy missing etc.
+    sfx = None
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
@@ -501,7 +509,8 @@ def _rng(a: int, b: int) -> random.Random:
     return random.Random(a * 1_000_003 + b)
 
 
-def render_mp4(replay: dict, out: str, speed: float = 3.0, fps: int = 30) -> None:
+def render_mp4(replay: dict, out: str, speed: float = 3.0, fps: int = 30,
+               mute: bool = False) -> None:
     """Draw every frame headless and pipe it to ffmpeg (from imageio-ffmpeg)."""
     import os
     import subprocess
@@ -515,10 +524,16 @@ def render_mp4(replay: dict, out: str, speed: float = 3.0, fps: int = 30) -> Non
     v = Viewer(replay)
     scale = min(WIN_W, WIN_H) / float(replay["config"]["map_size"])
     step = speed / (fps * float(replay["config"].get("dt") or 0.1))
+    audio = []
+    if sfx is not None and not mute:
+        import tempfile
+        wav = tempfile.NamedTemporaryFile(suffix=".wav", delete=False).name
+        sfx.write_wav(wav, sfx.track(replay, speed))
+        audio = ["-i", wav, "-c:a", "aac", "-b:a", "96k"]
     ff = subprocess.Popen(
         [imageio_ffmpeg.get_ffmpeg_exe(), "-y", "-loglevel", "error", "-f", "rawvideo",
          "-pix_fmt", "rgb24", "-s", f"{WIN_W}x{WIN_H}", "-r", str(fps), "-i", "-",
-         "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "23", out],
+         *audio, "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "23", out],
         stdin=subprocess.PIPE)
     pos, last = 0.0, v.n - 1
     while True:
@@ -556,13 +571,26 @@ def main() -> None:
                     help="render the replay to an mp4 instead of opening a window "
                          "(needs: pip install imageio-ffmpeg)")
     ap.add_argument("--speed", type=float, default=3.0, help="mp4 playback speed")
+    ap.add_argument("--mute", action="store_true", help="no sound effects")
     args = ap.parse_args()
 
     path = pick_replay(args.replay)
     replay = json.loads(Path(path).read_text())
     if args.mp4:
-        render_mp4(replay, args.mp4, args.speed)
+        render_mp4(replay, args.mp4, args.speed, mute=args.mute)
         return
+    sounds = {}
+    if sfx is not None and not args.mute:
+        try:   # mono 16-bit at the synth rate
+            pygame.mixer.pre_init(sfx.SR, -16, 1, 512)
+            pygame.mixer.init()
+            pygame.mixer.set_num_channels(24)
+            for nm, arr in sfx.SOUNDS.items():
+                pcm = (np.tanh(arr * 0.6) * 32000).astype(np.int16)
+                sounds[nm] = pygame.mixer.Sound(buffer=pcm.tobytes())
+        except Exception as e:   # no audio device: play silently
+            print(f"(sound off: {e})")
+            sounds = {}
     pygame.init()
     screen = pygame.display.set_mode((WIN_W, WIN_H))
     pygame.display.set_caption(f"naval replay — {Path(path).name}")
@@ -598,7 +626,14 @@ def main() -> None:
             elif k in (pygame.K_1, pygame.K_2, pygame.K_3, pygame.K_4, pygame.K_5):
                 viewer.speed = {pygame.K_1: 0.25, pygame.K_2: 0.5, pygame.K_3: 1.0,
                                  pygame.K_4: 2.0, pygame.K_5: 4.0}[k]
+        before = viewer.i
         viewer.advance(dt)
+        if sounds and viewer.i > before:
+            names = set()
+            for j in range(before + 1, viewer.i + 1):
+                names.update(sfx.tick_sounds(viewer.ticks[j]))
+            for nm in names:     # at most one of each per frame
+                sounds[nm].play()
         viewer.draw(screen, scale)
         pygame.display.flip()
         frames += 1
