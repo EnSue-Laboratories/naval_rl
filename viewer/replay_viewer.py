@@ -93,8 +93,8 @@ class Viewer:
         shake = 0.0
         for j in range(max(0, self.i - SHAKE_TICKS), self.i + 1):
             for ev in self.ticks[j]["events"]:
-                if ev["type"] in ("hit", "sink"):
-                    k = (1.0 if ev["type"] == "sink" else 0.45)
+                if ev["type"] in ("hit", "sink", "detonation"):
+                    k = {"hit": 0.45, "sink": 1.0, "detonation": 1.8}[ev["type"]]
                     shake = max(shake, k * (1 - (vi - j) / SHAKE_TICKS))
         world = self._world_surf
         if world is None or world.get_size() != surf.get_size():
@@ -238,7 +238,7 @@ class Viewer:
                 f = age / FLASH_TICKS
                 ship = self.ticks[j]["ships"][0 if ev["agent"] == "ship_0" else 1]
                 tb = ship.get("turret", ship["heading"])
-                mx, my = P(ev["x"] + 22 * math.cos(tb), ev["y"] + 22 * math.sin(tb))
+                mx, my = P(ev["x"] + 12 * math.cos(tb), ev["y"] + 12 * math.sin(tb))
                 if age == 0:
                     pygame.draw.circle(fx, (255, 255, 210, 255), (int(mx), int(my)), 9)
                 pygame.draw.circle(fx, (255, 190, 80, int(200 * (1 - f))),
@@ -249,21 +249,25 @@ class Viewer:
                     sy_ = my + math.sin(-tb) * d * 0.4 + (r.random() - 0.5) * 6
                     pygame.draw.circle(fx, (170, 170, 170, int(110 * (1 - f))),
                                        (int(sx_), int(sy_)), int(3 + 6 * f))
-            elif typ in ("hit", "sink"):
-                big = typ == "sink"
-                life = EXPLO_TICKS if big else EXPLO_TICKS * 2 // 3
+            elif typ in ("hit", "sink", "detonation"):
+                big = typ != "hit"
+                boom = 1.8 if typ == "detonation" else 1.0   # magazine goes up
+                life = int((EXPLO_TICKS if big else EXPLO_TICKS * 2 // 3) * boom)
                 if age >= life:
                     continue
                 f = age / life
-                core = (44 if big else 20) * (0.6 + f)
+                core = (44 if big else 20) * boom * (0.6 + f)
                 pygame.draw.circle(fx, (255, 120, 30, int(200 * (1 - f))),
                                    (int(x), int(y)), int(core))
                 pygame.draw.circle(fx, (255, 230, 150, int(255 * max(0, 1 - 2 * f))),
                                    (int(x), int(y)), int(core * 0.55))
                 pygame.draw.circle(fx, (255, 200, 120, int(160 * (1 - f))),
                                    (int(x), int(y)), int(core * 1.6 + 10 * f), 2)
-                for _ in range(26 if big else 12):   # debris
-                    ang, sp = r.random() * 6.283, 25 + r.random() * (90 if big else 45)
+                if typ == "detonation" and age < 3:   # white flash
+                    pygame.draw.circle(fx, (255, 255, 255, 200 - 60 * age),
+                                       (int(x), int(y)), int(90 - 15 * age))
+                for _ in range(int((26 if big else 12) * boom)):   # debris
+                    ang, sp = r.random() * 6.283, 25 + r.random() * (90 if big else 45) * boom
                     d = sp * f
                     px, py = x + math.cos(ang) * d, y + math.sin(ang) * d
                     col = (255, 200, 90) if r.random() < 0.5 else (60, 50, 45)
@@ -300,7 +304,10 @@ class Viewer:
             ex, ey = x + math.cos(sweep) * rr, y - math.sin(sweep) * rr
             pygame.draw.line(fx, RADAR_COLOR + (70,), (x, y), (ex, ey), 1)
         k = (1.0 - 0.5 * sunk)   # shrink as it goes down
-        local = [(24, 0), (8, 11), (-18, 9), (-18, -9), (8, -11)]
+        L = float(cfg.get("hull_half_len", 24.0))
+        B = float(cfg.get("hull_beam", 9.0)) + 2.0
+        local = [(L + 10, 0), (L - 4, B), (-L + 2, B), (-L - 6, B * 0.6),
+                 (-L - 6, -B * 0.6), (-L + 2, -B), (L - 4, -B)]
         pts = [P(s["x"] + k * (lx * ch - ly * shh), s["y"] + k * (lx * shh + ly * ch))
                for lx, ly in local]
         if s["dead"]:
@@ -316,22 +323,31 @@ class Viewer:
         pygame.draw.polygon(world, color, pts)
         pygame.draw.polygon(world, OUTLINE, pts, 1)
         tb = s.get("turret", h)
-        tx, ty = P(s["x"] + 20 * math.cos(tb), s["y"] + 20 * math.sin(tb))
-        pygame.draw.circle(world, OUTLINE, (int(x), int(y)), 4)
-        pygame.draw.line(world, OUTLINE, (int(x), int(y)), (int(tx), int(ty)), 3)
-        # damage: smoke below 60% HP, fire below 30%
-        if frac < 0.6:
+        # superstructure + fore / aft turrets (both follow the same bearing)
+        bridge = [P(s["x"] + lx * ch - ly * shh, s["y"] + lx * shh + ly * ch)
+                  for lx, ly in ((5, 5), (-5, 5), (-5, -5), (5, -5))]
+        pygame.draw.polygon(world, tuple(int(c * 0.7) for c in color), bridge)
+        off = float(cfg.get("turret_offset", 15.0))
+        for o in (off, -off):
+            cx_, cy_ = s["x"] + o * ch, s["y"] + o * shh
+            c0 = P(cx_, cy_)
+            c1 = P(cx_ + 12 * math.cos(tb), cy_ + 12 * math.sin(tb))
+            pygame.draw.line(world, OUTLINE, c0, c1, 3)
+            pygame.draw.circle(world, OUTLINE, (int(c0[0]), int(c0[1])), 4)
+        # damage: smoke below 60% HP; fire when burning (or below 30%)
+        burning = bool(s.get("burning")) or frac < 0.3
+        if frac < 0.6 or burning:
             r = _rng(0, hash(s["agent"]) & 0xFFFF)
-            n = 8 if frac < 0.3 else 5
+            n = 8 if burning else 5
             for m in range(n):
                 ph = (t_now * 0.9 + m / n) % 1.0
                 drift = 10 + 50 * ph
                 sx_ = x + (r.random() - 0.5) * 8 - drift * 0.6
                 sy_ = y - drift
-                g = 60 if frac < 0.3 else 120
+                g = 60 if burning else 120
                 pygame.draw.circle(fx, (g, g, g, int(150 * (1 - ph))),
                                    (int(sx_), int(sy_)), int(4 + 8 * ph))
-            if frac < 0.3:
+            if burning:
                 fl = 0.5 + 0.5 * math.sin(t_now * 25 + hash(s["agent"]) % 7)
                 pygame.draw.circle(fx, (255, 140, 40, int(160 + 80 * fl)),
                                    (int(x - 4), int(y + 2)), int(4 + 3 * fl))

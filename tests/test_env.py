@@ -190,6 +190,25 @@ def test_shell_lands_at_aimed_distance_not_on_contact():
     assert any(e["type"] == "miss" for e in env._world.event_log)
 
 
+def test_salvo_fires_two_shells_at_one_aim_point():
+    env = _world_env(450.0, base_spread=0.0, spread_per_px=0.0, range_spread_frac=0.0)
+    env.step({"ship_0": np.array([1, 1, 1, 4, 1]), "ship_1": np.array([1, 1, 1, 0, 0])})
+    shells = env._world.shells
+    assert len(shells) == 2
+    assert abs(shells[0].tx - shells[1].tx) < 1e-6 and abs(shells[0].ty - shells[1].ty) < 1e-6
+    assert shells[0].x != shells[1].x   # fired from the fore and aft turrets
+
+
+def test_hull_hitbox_is_long_along_the_bow():
+    from naval.world import _hull_dist
+    env = _world_env(450.0)
+    s = env._world.ships["ship_1"]   # heading pi: bow points to -x
+    cfg = env.cfg
+    reach = cfg.hull_beam + cfg.splash_radius
+    assert _hull_dist(s, s.x - 50.0, s.y, cfg) <= reach        # off the bow: hit
+    assert _hull_dist(s, s.x, s.y + 50.0, cfg) > reach         # same distance abeam: miss
+
+
 def test_shell_hits_when_distance_matches():
     gap = 450.0
     env = _world_env(gap, base_spread=0.0, spread_per_px=0.0, range_spread_frac=0.0)
@@ -316,3 +335,37 @@ def test_approach_reward_is_potential_based_and_flat_when_engaged():
     _, r, *_ = near.step({"ship_0": np.array([2, 1, 1, 0, 0]),
                           "ship_1": np.array([1, 1, 1, 0, 0])})
     assert r["ship_0"] == 0.0
+
+
+def _one_hit(**kw):
+    env = _world_env(450.0, base_spread=0.0, spread_per_px=0.0, range_spread_frac=0.0, **kw)
+    fire = np.array([1, 1, 1, 4, 1], dtype=np.int64)
+    hold = np.array([1, 1, 1, 0, 0], dtype=np.int64)
+    env.step({"ship_0": fire, "ship_1": hold})
+    while not any(e["type"] == "hit" for e in env._world.event_log):
+        env.step({"ship_0": hold, "ship_1": hold})
+    while env.agents and env._world.shells:   # let the rest of the salvo land
+        env.step({"ship_0": hold, "ship_1": hold})
+    return env, hold
+
+
+def test_fire_burns_and_credits_the_shooter():
+    env, hold = _one_hit(fire_chance=1.0, detonation_chance=0.0, fire_duration=5.0,
+                         fire_dps=2.0)
+    s1 = env._world.ships["ship_1"]
+    assert s1.burn_t > 0 and s1.burn_by == "ship_0"
+    assert any(e["type"] == "ignite" for e in env._world.event_log)
+    hp, left = s1.hp, s1.burn_t
+    for _ in range(60):   # 6 s: burns out within 5 s
+        env.step({"ship_0": hold, "ship_1": hold})
+    assert abs((hp - s1.hp) - 2.0 * left) < 0.25
+    assert s1.burn_t == 0.0
+    assert any(e["type"] == "extinguish" for e in env._world.event_log)
+
+
+def test_magazine_detonation_sinks_at_once():
+    env, _ = _one_hit(detonation_chance=1.0)
+    s1 = env._world.ships["ship_1"]
+    assert s1.dead and s1.hp == 0.0
+    assert any(e["type"] == "detonation" for e in env._world.event_log)
+    assert not env.agents   # match over: a sink wins

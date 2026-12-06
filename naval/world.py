@@ -45,7 +45,7 @@ class Ship:
     __slots__ = (
         "agent", "x", "y", "vx", "vy", "heading", "turret",
         "hp", "max_hp", "thrust", "turret_rate", "max_range", "shell_ranges",
-        "reload_time", "reload_t", "dead",
+        "reload_time", "reload_t", "dead", "burn_t", "burn_by",
         "throttle_in", "turn_in", "turret_in", "range_level",
     )
 
@@ -64,6 +64,8 @@ class Ship:
         self.reload_time = stats["reload_s"]
         self.reload_t = 0.0
         self.dead = False
+        self.burn_t = 0.0              # seconds of fire left (0 = not burning)
+        self.burn_by = ""              # agent credited with the fire damage
         # per-tick action inputs (replayed + kept consistent within a tick)
         self.throttle_in = 1
         self.turn_in = 1
@@ -118,22 +120,31 @@ class World:
                 spread = (cfg.base_spread
                           + cfg.spread_per_px * aim
                           + (cfg.turn_spread_penalty if s.turret_in in (0, 2) else 0.0))
-                err = float(self.rng.normal(0.0, spread))
-                derr = float(self.rng.normal(0.0, cfg.range_spread_frac * aim))
-                ang = s.turret + err
-                dist = max(cfg.ship_radius * 1.5, aim + derr)
-                tx = s.x + math.cos(ang) * dist
-                ty = s.y + math.sin(ang) * dist
-                flight = dist / cfg.shell_speed
-                sp = cfg.shell_speed
-                self.shells.append(Shell(a, s.x, s.y, sp * math.cos(ang), sp * math.sin(ang),
-                                         tx, ty, flight))
+                # salvo: fore + aft turret both aim at the same point (turret
+                # bearing x aimed distance from the ship's centre), each shell
+                # with its own spread
+                ax = s.x + math.cos(s.turret) * aim
+                ay = s.y + math.sin(s.turret) * aim
+                ch, sh_ = math.cos(s.heading), math.sin(s.heading)
+                for off in (cfg.turret_offset, -cfg.turret_offset):
+                    px, py = s.x + ch * off, s.y + sh_ * off
+                    err = float(self.rng.normal(0.0, spread))
+                    derr = float(self.rng.normal(0.0, cfg.range_spread_frac * aim))
+                    ang = math.atan2(ay - py, ax - px) + err
+                    dist = max(cfg.ship_radius * 1.5, math.hypot(ax - px, ay - py) + derr)
+                    tx = px + math.cos(ang) * dist
+                    ty = py + math.sin(ang) * dist
+                    flight = dist / cfg.shell_speed
+                    sp = cfg.shell_speed
+                    self.shells.append(Shell(a, px, py, sp * math.cos(ang),
+                                             sp * math.sin(ang), tx, ty, flight))
+                    events.append({"type": "fire", "agent": a, "level": level,
+                                   "x": px, "y": py, "tx": round(tx, 2), "ty": round(ty, 2),
+                                   "spread": round(spread, 5), "err": round(err, 5),
+                                   "derr": round(derr, 3)})
                 s.reload_t = 0.0
-                events.append({"type": "fire", "agent": a, "level": level,
-                               "x": s.x, "y": s.y, "tx": round(tx, 2), "ty": round(ty, 2),
-                               "spread": round(spread, 5), "err": round(err, 5),
-                               "derr": round(derr, 3)})
         self._step_shells(dt, events, dealt, taken, newly_dead)
+        self._step_fires(dt, events, dealt, taken, newly_dead)
         self._step_ships(dt)
         self.t += dt
         self.event_log.extend(events)
@@ -172,13 +183,27 @@ class World:
             for t_a, ts in self.ships.items():
                 if t_a == sh.owner or ts.dead:
                     continue
-                if math.hypot(sh.x - ts.x, sh.y - ts.y) <= cfg.ship_radius + cfg.splash_radius:
+                if _hull_dist(ts, sh.x, sh.y, cfg) <= cfg.hull_beam + cfg.splash_radius:
                     hit_any = True
                     dealt[sh.owner] += cfg.shell_damage
                     taken[t_a] += cfg.shell_damage
                     ts.hp -= cfg.shell_damage
                     events.append({"type": "hit", "by": sh.owner, "on": t_a,
                                    "damage": cfg.shell_damage, "x": sh.x, "y": sh.y})
+                    if ts.hp > 0.0 and cfg.detonation_chance > 0.0 \
+                            and self.rng.random() < cfg.detonation_chance:
+                        dealt[sh.owner] += ts.hp      # the rest of its HP goes up at once
+                        taken[t_a] += ts.hp
+                        ts.hp = 0.0
+                        events.append({"type": "detonation", "agent": t_a,
+                                       "by": sh.owner, "x": ts.x, "y": ts.y})
+                    elif ts.hp > 0.0 and cfg.fire_chance > 0.0 \
+                            and self.rng.random() < cfg.fire_chance:
+                        if ts.burn_t <= 0.0:
+                            events.append({"type": "ignite", "agent": t_a,
+                                           "by": sh.owner, "x": ts.x, "y": ts.y})
+                        ts.burn_t = cfg.fire_duration
+                        ts.burn_by = sh.owner
                     if ts.hp <= 0.0:
                         ts.hp = 0.0
                         ts.dead = True
@@ -192,6 +217,30 @@ class World:
                 events.append({"type": "miss", "agent": sh.owner, "x": sh.x, "y": sh.y,
                                "miss_dist": round(min(near), 2) if near else None})
         self.shells = keep
+
+    def _step_fires(self, dt: float, events: List[dict], dealt: Dict[str, float],
+                    taken: Dict[str, float], newly_dead: Set[str]) -> None:
+        """Burning ships lose ``fire_dps`` HP per second, credited to the
+        shooter who set the fire; a fire can sink a ship on its own."""
+        cfg = self.cfg
+        for a, s in self.ships.items():
+            if s.dead or s.burn_t <= 0.0:
+                continue
+            dmg = min(cfg.fire_dps * min(dt, s.burn_t), s.hp)
+            s.hp -= dmg
+            taken[a] += dmg
+            if s.burn_by in dealt:
+                dealt[s.burn_by] += dmg
+            s.burn_t = max(0.0, s.burn_t - dt)
+            if s.hp <= 1e-9:
+                s.hp = 0.0
+                s.dead = True
+                s.burn_t = 0.0
+                newly_dead.add(a)
+                events.append({"type": "sink", "agent": a, "by": s.burn_by,
+                               "cause": "fire", "x": s.x, "y": s.y})
+            elif s.burn_t <= 0.0:
+                events.append({"type": "extinguish", "agent": a, "x": s.x, "y": s.y})
 
     def _step_ships(self, dt: float) -> None:
         cfg = self.cfg
@@ -272,6 +321,14 @@ class World:
                     a.vy -= closing / 2.0 * ny
                     b.vx += closing / 2.0 * nx
                     b.vy += closing / 2.0 * ny
+
+
+def _hull_dist(s: "Ship", x: float, y: float, cfg: MatchConfig) -> float:
+    """Distance from (x, y) to the ship's centre line (bow-stern segment)."""
+    ch, sh = math.cos(s.heading), math.sin(s.heading)
+    t = (x - s.x) * ch + (y - s.y) * sh
+    t = min(max(t, -cfg.hull_half_len), cfg.hull_half_len)
+    return math.hypot(x - (s.x + ch * t), y - (s.y + sh * t))
 
 
 def _norm_action(act) -> Tuple[int, int, int, int, int]:
