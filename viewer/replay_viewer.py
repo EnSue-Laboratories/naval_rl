@@ -60,6 +60,10 @@ POST_TICKS = 50      # keep animating this long after the last tick (sinking)
 SMALL_GUN_CLASSES = {"supply"}   # 30 mm autocannon: short tracers, light flash / pop
 CARGO_COLOR = (205, 160, 90)
 HEAL_COLOR = (110, 230, 130)
+TORPEDO_BODY = (62, 66, 72)
+TORPEDO_EDGE = (150, 158, 168)
+TORP_WAKE_TICKS = 50   # torpedo wake length (ticks)
+TORP_HIT_TICKS = 34    # water column + explosion of a torpedo hit
 CJK_FONTS = "hiraginosansgb,stheiti,pingfangsc,notosanscjksc,wenquanyizenhei,arialunicodems"
 
 
@@ -95,6 +99,11 @@ class Viewer:
         self._font = None
         agents = replay.get("agents", {})
         self.small_gun = {a for a in agents if ship_class(agents, a) in SMALL_GUN_CLASSES}
+        # torpedo id -> [(tick, x, y)] for the wakes (old replays: none)
+        self.torp_hist = {}
+        for i, tk in enumerate(self.ticks):
+            for tp in tk.get("torpedoes", ()):
+                self.torp_hist.setdefault(tp["id"], []).append((i, tp["x"], tp["y"]))
 
     # -- playback ---------------------------------------------------------
     def advance(self, dt_real: float) -> None:
@@ -128,8 +137,9 @@ class Viewer:
         shake = 0.0
         for j in range(max(0, self.i - SHAKE_TICKS), self.i + 1):
             for ev in self.ticks[j]["events"]:
-                if ev["type"] in ("hit", "sink", "detonation"):
-                    k = {"hit": 0.45, "sink": 1.0, "detonation": 1.8}[ev["type"]]
+                if ev["type"] in ("hit", "sink", "detonation", "torpedo_hit"):
+                    k = {"hit": 0.45, "sink": 1.0, "detonation": 1.8,
+                         "torpedo_hit": 1.4}[ev["type"]]
                     shake = max(shake, k * (1 - (vi - j) / SHAKE_TICKS))
         world = self._world_surf
         if world is None or world.get_size() != surf.get_size():
@@ -148,6 +158,7 @@ class Viewer:
         self._draw_wakes(fx, P, scale)
         self._draw_oil(fx, P, scale)
         self._draw_events_under(fx, P, scale)
+        self._draw_torpedoes(fx, tick, P)
         world.blit(fx, (0, 0))
         fx.fill((0, 0, 0, 0))
 
@@ -243,6 +254,26 @@ class Viewer:
                 pygame.draw.circle(fx, (20, 18, 14, 140), (int(x), int(y)), int(rad))
                 pygame.draw.circle(fx, (80, 60, 110, 60), (int(x), int(y)), int(rad), 2)
 
+    def _draw_torpedoes(self, fx, tick, P):
+        """Torpedoes: a thin white wake line behind a small dark-grey body."""
+        for tp in tick.get("torpedoes", ()):
+            hist = self.torp_hist.get(tp["id"], ())
+            pts = [(i, x, y) for i, x, y in hist if self.i - TORP_WAKE_TICKS <= i <= self.i]
+            for (i0, x0, y0), (i1, x1, y1) in zip(pts[::3], pts[3::3] + pts[-1:]):
+                a = int(170 * (1 - (self.i - i1) / TORP_WAKE_TICKS))
+                if a > 0:
+                    pygame.draw.line(fx, (235, 245, 255, a), P(x0, y0), P(x1, y1), 1)
+            h = tp["heading"]
+            ch, sh = math.cos(h), math.sin(h)
+            x, y = tp["x"], tp["y"]
+            body = [P(x + lx * ch - ly * sh, y + lx * sh + ly * ch)
+                    for lx, ly in ((10, 0), (6, 2.4), (-8, 2.4), (-10, 0), (-8, -2.4), (6, -2.4))]
+            pygame.draw.polygon(fx, TORPEDO_BODY + (255,), body)
+            pygame.draw.polygon(fx, TORPEDO_EDGE + (230,), body, 1)
+            col = AGENT_COLORS.get(tp["owner"], OUTLINE)    # owner tint at the nose
+            nx, ny = P(x + 8 * ch, y + 8 * sh)
+            pygame.draw.circle(fx, col + (230,), (int(nx), int(ny)), 1)
+
     # -- events ---------------------------------------------------------------
     def _recent(self, life):
         for j in range(max(0, self._vi - life + 1), self.i + 1):
@@ -251,11 +282,16 @@ class Viewer:
 
     def _draw_events_under(self, fx, P, scale):
         for j, k, ev, age in self._recent(SPLASH_TICKS):
-            if ev["type"] not in ("miss", "splash") or "x" not in ev:
+            if (ev["type"] not in ("miss", "splash", "torpedo_launch", "torpedo_end")
+                    or "x" not in ev):
                 continue
             f = age / SPLASH_TICKS
             x, y = P(ev["x"], ev["y"])
             z = 0.4 if ev.get("agent") in self.small_gun else 1.0   # 30 mm: small splash
+            if ev["type"] == "torpedo_launch":
+                z = 0.5                                            # drops in at the tube
+            elif ev["type"] == "torpedo_end":
+                z = 0.3                                            # sinks: a few bubbles
             for ring in range(2):
                 rr = z * (8 + 34 * f - ring * 10)
                 if rr > 1:
@@ -300,7 +336,11 @@ class Viewer:
                     sy_ = my + math.sin(-tb) * d * 0.4 + (r.random() - 0.5) * 6
                     pygame.draw.circle(fx, (170, 170, 170, int(110 * (1 - f))),
                                        (int(sx_), int(sy_)), int(3 + 6 * f))
+            elif typ == "torpedo_hit":
+                self._draw_torpedo_hit(fx, x, y, age, r)
             elif typ in ("hit", "sink", "detonation"):
+                if typ == "hit" and ev.get("weapon") == "torpedo":
+                    continue                       # drawn by its torpedo_hit event
                 big = typ != "hit"
                 boom = 1.8 if typ == "detonation" else 1.0   # magazine goes up
                 if typ == "hit" and ev.get("by") in self.small_gun:
@@ -326,6 +366,44 @@ class Viewer:
                     col = (255, 200, 90) if r.random() < 0.5 else (60, 50, 45)
                     pygame.draw.circle(fx, col + (int(255 * (1 - f)),),
                                        (int(px), int(py)), 2 if r.random() < 0.7 else 3)
+
+    def _draw_torpedo_hit(self, fx, x, y, age, r):
+        """A torpedo hit: a tall water column thrown up at the hull, plus an
+        explosion bigger than a shell hit."""
+        if age >= TORP_HIT_TICKS:
+            return
+        f = age / TORP_HIT_TICKS
+        # explosion (larger and longer than a shell hit) ...
+        if f < 0.5:
+            g = f / 0.5
+            core = 30 * (0.6 + g)
+            pygame.draw.circle(fx, (255, 120, 30, int(210 * (1 - g))), (int(x), int(y)),
+                               int(core))
+            pygame.draw.circle(fx, (255, 235, 160, int(255 * max(0, 1 - 1.5 * g))),
+                               (int(x), int(y)), int(core * 0.6))
+        if age < 2:
+            pygame.draw.circle(fx, (255, 255, 255, 200), (int(x), int(y)), 34 - 10 * age)
+        # ... under a tall water column thrown up at the hull: it shoots up,
+        # hangs, then collapses into a spreading ring of foam
+        rise = min(1.0, age / 5.0)
+        fall = max(0.0, f - 0.45) / 0.55
+        top = 95 * rise * (1 - 0.8 * fall)
+        a = int(240 * (1 - fall * 0.9))
+        for n in range(14):
+            q = n / 13
+            rad = 4 + 9 * (1 - q) + 10 * fall
+            cx = x + (r.random() - 0.5) * (4 + 10 * q)
+            pygame.draw.circle(fx, (232, 242, 252, int(a * (1 - 0.35 * q))),
+                               (int(cx), int(y - top * q)), int(rad))
+        pygame.draw.circle(fx, (215, 232, 248, int(220 * (1 - f))), (int(x), int(y)),
+                           int(12 + 70 * f), 3)
+        for _ in range(30):                     # spray + debris
+            ang, sp = r.random() * 6.283, 30 + r.random() * 90
+            d = sp * f
+            px = x + math.cos(ang) * d
+            py = y + math.sin(ang) * d * 0.7 - 30 * math.sin(min(1.0, f * 1.5) * math.pi)
+            col = (235, 245, 255) if r.random() < 0.6 else (70, 60, 50)
+            pygame.draw.circle(fx, col + (int(240 * (1 - f)),), (int(px), int(py)), 2)
 
     # -- ships ----------------------------------------------------------------
     def _sink_age(self, agent):
@@ -353,7 +431,9 @@ class Viewer:
         cls = ship_class(agents, s["agent"])
         radar = float(stats.get("radar_range", cfg.get("radar_range", 450.0)))
         if self.show_radar and not s["dead"]:
-            if radar > 0:
+            if stats.get("satellite"):
+                pass                     # full-map satellite link: no ring (HUD says SAT)
+            elif radar > 0:
                 rr = radar * scale
                 sweep = (t_now * 2.0) % 6.283
                 pygame.draw.circle(fx, RADAR_COLOR + (90,), (int(x), int(y)), int(rr), 1)
@@ -370,7 +450,13 @@ class Viewer:
                 pygame.draw.circle(fx, HEAL_COLOR + (45,), (int(x), int(y)),
                                    int(heal_r * scale), 1)
         k = (1.0 - 0.5 * sunk)   # shrink as it goes down
-        if cls == "supply":   # boxy cargo hull: blunt bow, square stern
+        if cls == "cruiser":   # sleek: long clipper bow, narrow waist, rounded stern
+            L = float(stats.get("draw_half_len") or stats.get("hull_half_len", 30.0))
+            B = float(stats.get("draw_beam") or stats.get("hull_beam", 10.0))
+            local = [(L + 14, 0), (L, B * 0.7), (L - 12, B), (-L + 6, B), (-L - 1, B * 0.75),
+                     (-L - 3, 0), (-L - 1, -B * 0.75), (-L + 6, -B), (L - 12, -B),
+                     (L, -B * 0.7)]
+        elif cls == "supply":   # boxy cargo hull: blunt bow, square stern
             L = float(stats.get("draw_half_len") or stats.get("hull_half_len", 27.0))
             B = float(stats.get("draw_beam") or stats.get("hull_beam", 11.0))
             local = [(L + 5, 0), (L, B * 0.75), (L - 6, B), (-L, B), (-L, -B),
@@ -401,6 +487,8 @@ class Viewer:
 
         if cls == "supply":
             self._draw_supply_deck(world, s, color, W, L, B, tb, P)
+        elif cls == "cruiser":
+            self._draw_cruiser_deck(world, s, color, W, L, B, tb, P, stats)
         else:
             # superstructure + fore / aft turrets (both follow the same bearing)
             bridge = [W(lx, ly) for lx, ly in ((5, 5), (-5, 5), (-5, -5), (5, -5))]
@@ -453,6 +541,11 @@ class Viewer:
             rc = (250, 220, 90) if rf >= 1.0 else (120, 120, 140)
             pygame.draw.rect(world, (40, 40, 40), (bx, by + 7, bw, 3))
             pygame.draw.rect(world, rc, (bx, by + 7, int(bw * rf), 3))
+        tubes = s.get("tubes")
+        if tubes:   # torpedo tubes: one pip each, bright = loaded
+            for n, left in enumerate(tubes):
+                pc = (235, 240, 245) if left <= 0 else (70, 70, 80)
+                pygame.draw.rect(world, pc, (bx + 1 + n * 7, by + 12, 5, 3))
         cmax = float(stats.get("cargo", 0.0) or 0.0)
         if cmax > 0 and s.get("cargo") is not None:   # cargo hold: crate + bar
             cf = max(0.0, s["cargo"] / cmax)
@@ -503,6 +596,34 @@ class Viewer:
             return info.get("class_en") or ship_class(agents, agent)
         return fallback
 
+    def _draw_cruiser_deck(self, world, s, color, W, L, B, tb, P, stats):
+        """小狗子号: long superstructure with a mast, ONE single 76 mm mount
+        forward, and six torpedo tube marks (bright = loaded)."""
+        dark = tuple(int(c * 0.62) for c in color)
+        sup = [W(8, B * 0.55), W(-16, B * 0.55), W(-20, 0), W(-16, -B * 0.55), W(8, -B * 0.55)]
+        pygame.draw.polygon(world, dark, sup)
+        pygame.draw.polygon(world, OUTLINE, sup, 1)
+        pygame.draw.line(world, OUTLINE, W(-2, 0), W(-10, 0), 2)          # mast / funnel
+        pygame.draw.circle(world, OUTLINE, [int(v) for v in W(-4, 0)], 2)
+        mount = float((stats.get("gun_mounts") or [18.0])[0])
+        h = s["heading"]
+        mx = s["x"] + mount * math.cos(h)
+        my = s["y"] + mount * math.sin(h)
+        c0 = P(mx, my)
+        pygame.draw.line(world, OUTLINE, c0, P(mx + 14 * math.cos(tb), my + 14 * math.sin(tb)), 2)
+        pygame.draw.circle(world, OUTLINE, (int(c0[0]), int(c0[1])), 4)
+        pygame.draw.circle(world, dark, (int(c0[0]), int(c0[1])), 2)
+        hl = float(stats.get("hull_half_len", L))
+        hb = float(stats.get("hull_beam", B))
+        tubes = s.get("tubes") or []
+        for n, a_deg in enumerate(stats.get("torpedo_tubes") or ()):
+            a = math.radians(a_deg)
+            lx, ly = math.cos(a) * hl * 0.8, math.sin(a) * hb * 0.8
+            ex, ey = lx + math.cos(a) * 5, ly + math.sin(a) * 5
+            loaded = n >= len(tubes) or tubes[n] <= 0.0
+            col = (235, 240, 245) if loaded else (60, 60, 70)
+            pygame.draw.line(world, col, W(lx, ly), W(ex, ey), 2)
+
     def _draw_supply_deck(self, world, s, color, W, L, B, tb, P):
         """Cargo ship deck: crates amidships, bridge aft, one twin 30 mm
         mount on the foredeck (two short barrels on the turret bearing)."""
@@ -536,11 +657,13 @@ class Viewer:
             for ev in self.ticks[j]["events"]:
                 if ev["type"] in ("hit", "detonation"):
                     on = ev.get("on") or ev.get("agent")
-                    d = per_target.setdefault(on, {"dmg": 0.0, "det": False, "ev": ev})
+                    d = per_target.setdefault(on, {"dmg": 0.0, "det": False, "ev": ev,
+                                                   "torp": False})
                     d["dmg"] += float(ev.get("damage", 0.0))
                     d["det"] = d["det"] or ev["type"] == "detonation"
+                    d["torp"] = d["torp"] or ev.get("weapon") == "torpedo"
             for on, d in per_target.items():
-                life = DMG_TICKS * (2 if d["det"] else 1)
+                life = DMG_TICKS * (2 if d["det"] or d["torp"] else 1)
                 if age >= life:
                     continue
                 f = age / life
@@ -551,6 +674,8 @@ class Viewer:
                 x, y = P(wx, wy)
                 if d["det"]:
                     txt, col = f"MAGAZINE! -{int(round(d['dmg']))}", (255, 240, 120)
+                elif d["torp"]:
+                    txt, col = f"TORPEDO! -{int(round(d['dmg']))}", (140, 210, 255)
                 else:
                     txt, col = f"-{int(round(d['dmg']))}", (255, 120, 80)
                 _text(surf, self._mid, txt, (x, y - 56 - 30 * f), col, int(255 * (1 - f * f)))
@@ -663,6 +788,10 @@ class Viewer:
             gun = ("" if s["dead"] or left is None
                    else "GUN READY" if left <= 0 else f"GUN {left:3.1f}s")
             cargo = (f" CARGO {s['cargo']:.0f}" if s.get("cargo") is not None else "")
+            if s.get("tubes") is not None and not s["dead"]:
+                cargo += f" TORP {sum(t <= 0 for t in s['tubes'])}/{len(s['tubes'])}"
+            if (agents.get(s["agent"], {}).get("stats", {}) or {}).get("satellite"):
+                cargo += " SAT"
             rows.append((AGENT_COLORS.get(s["agent"], (220, 220, 220)), label,
                          f"HP {math.ceil(s['hp']):>3}/{int(maxhp):<3}  "
                          f"{kn:4.1f} kn  {gun:<9}{cargo} {state}"))

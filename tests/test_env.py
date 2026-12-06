@@ -429,7 +429,7 @@ def test_damage_control_halves_fire_duration():
 
 def test_part_damage_effects_and_repair():
     from naval.env import OBS_DIM
-    assert OBS_DIM == 88
+    assert OBS_DIM == 107
     env = _world_env(450.0, fire_chance=0.0, detonation_chance=0.0)
     s0 = env._world.ships["ship_0"]
     hold = np.array([1, 1, 1, 0, 0])
@@ -710,3 +710,343 @@ def test_east_side_sees_a_mirrored_world():
     assert np.allclose(obs["ship_0"], obs["ship_1"], atol=1e-4)
     s0, s1 = env._world.ships["ship_0"], env._world.ships["ship_1"]
     assert abs(s0.y - s1.y) < 1e-6 and abs((s0.x - 500) + (s1.x - 500)) < 1e-6
+
+
+def test_mirror_symmetry_holds_with_torpedoes():
+    """Two cruisers, mirrored-equal actions incl. launches: both see the same
+    observation (own torpedoes, then each other's torpedoes up close)."""
+    cfg = MatchConfig(fire_chance=0.0, detonation_chance=0.0, part_damage=False,
+                      spawn_margin=380.0)    # 240 px apart
+    env = NavalParallelEnv(cfg, record_replays=False)
+    classes = {"ship_0": "cruiser", "ship_1": "cruiser"}
+    obs, _ = env.reset(seed=3, options={"classes": classes})
+    assert np.allclose(obs["ship_0"], obs["ship_1"], atol=1e-5)
+    launch = np.array([1, 0, 0, 0, 0, 1])     # turret left, launch
+    hold = np.array([1, 1, 1, 0, 0, 0])
+    obs, *_ = env.step({"ship_0": launch, "ship_1": launch})
+    assert len(env._world.torpedoes) == 2
+    seen = False
+    for _ in range(80):
+        obs, *_ = env.step({"ship_0": hold, "ship_1": hold})
+        assert np.allclose(obs["ship_0"], obs["ship_1"], atol=1e-4)
+        if not env.agents:
+            break
+        seen = seen or obs["ship_0"][91] != 0.0
+    from naval.env import _ETORP_BASE, _OTORP_BASE
+    assert _ETORP_BASE == 91 and _OTORP_BASE == 103
+    assert seen, "the enemy torpedo should come within detection range"
+
+
+# ---------------------------------------------------------------------------
+# torpedoes + cruiser (小狗子号)
+# ---------------------------------------------------------------------------
+LAUNCH = np.array([1, 1, 1, 0, 0, 1])
+HOLD6 = np.array([1, 1, 1, 0, 0, 0])
+
+
+def _cruiser_env(gap, opp="patrol", **cfg_kw):
+    cfg_kw.setdefault("part_damage", False)
+    cfg_kw.setdefault("fire_chance", 0.0)
+    cfg_kw.setdefault("detonation_chance", 0.0)
+    return _class_env(gap, {"ship_0": "cruiser", "ship_1": opp}, **cfg_kw)
+
+
+def test_action_shape_has_launch_dim():
+    from naval.world import HOLD_ACTION, _norm_action
+    assert ACTION_SHAPE == (3, 3, 3, 5, 2, 2)
+    assert HOLD_ACTION == (1, 1, 1, 0, 0, 0)
+    assert _norm_action([1, 1, 1, 0, 1]) == (1, 1, 1, 0, 1, 0)   # old 5-int actions
+    assert _norm_action([1, 1, 1, 0, 0, 7]) == (1, 1, 1, 0, 0, 1)
+
+
+def test_cruiser_class_stats():
+    from naval.ships import get_class, knots_to_px
+    st = get_class("cruiser").stats(MatchConfig())
+    assert st["max_hp"] == 450.0 and st["thrust"] == pytest.approx(knots_to_px(30.0))
+    assert st["gun_mounts"] == (18.0,) and st["barrels"] == 1
+    assert st["shell_damage"] == 30.0 and st["reload_s"] == pytest.approx(4.4)
+    assert st["max_range"] == 450.0 and st["shell_speed"] == MatchConfig().shell_speed
+    assert sorted(st["torpedo_tubes"]) == [-120.0, -60.0, 0.0, 60.0, 120.0, 180.0]
+    assert st["satellite"] and st["hull_half_len"] == 30.0 and st["hull_beam"] == 10.0
+    assert get_class("cruiser").display_name == "小狗子号"
+    env = _cruiser_env(800.0)
+    s0 = env._world.ships["ship_0"]
+    assert s0.damage_control and s0.detonation_mult == 1.0
+    assert s0.sight(env.cfg) >= math.hypot(1000.0, 1000.0)
+    s0.parts["radar"] = 5.0                     # the satellite link does not need radar
+    obs, *_ = env.step({"ship_0": HOLD6, "ship_1": HOLD6})
+    assert obs["ship_0"][12] == 1.0 and obs["ship_0"][21] == pytest.approx(800 / 450, rel=1e-3)
+    assert obs["ship_1"][12] == 0.0             # the patrol boat's radar: 450 px
+    assert obs["ship_0"][88] == 1.0             # all 6 tubes loaded
+    assert obs["ship_1"][88] == 0.0 and obs["ship_1"][89] == 0.0   # no tubes
+    env.step({"ship_0": np.array([1, 1, 1, 4, 1, 0]), "ship_1": HOLD6})
+    assert len(env._world.shells) == 1          # one single 76 mm mount
+
+
+def test_patrol_ignores_launch():
+    env = _world_env(400.0)
+    env.step({"ship_0": LAUNCH, "ship_1": LAUNCH})
+    assert env._world.torpedoes == []
+
+
+def test_torpedo_kinematics_speed_and_max_run():
+    env = _cruiser_env(800.0)
+    w = env._world
+    env.step({"ship_0": LAUNCH, "ship_1": HOLD6})
+    (tp,) = w.torpedoes
+    s0 = w.ships["ship_0"]
+    assert tp.owner == "ship_0" and tp.heading == pytest.approx(s0.turret)
+    x0 = tp.x
+    for _ in range(10):
+        env.step({"ship_0": HOLD6, "ship_1": HOLD6})
+    assert tp.x - x0 == pytest.approx(env.cfg.torpedo_speed * 1.0)   # 20 px/s, straight
+    assert env.cfg.torpedo_speed == pytest.approx(20.0)
+    # turn ship_1 away so the torpedo misses, then it sinks after 600 px
+    w.ships["ship_1"].y += 200.0
+    n = 0
+    while w.torpedoes:
+        env.step({"ship_0": HOLD6, "ship_1": HOLD6})
+        n += 1
+    end = next(e for e in w.event_log if e["type"] == "torpedo_end")
+    assert end["reason"] == "spent" and end["id"] == tp.id
+    assert tp.run == pytest.approx(600.0)
+    assert 11 + n == pytest.approx(300, abs=1)       # 600 px / 20 px/s = 30 s
+
+
+def test_launch_needs_an_aligned_loaded_tube_and_tubes_reload_alone():
+    env = _cruiser_env(800.0)
+    w = env._world
+    s0 = w.ships["ship_0"]
+    env.step({"ship_0": LAUNCH, "ship_1": HOLD6})
+    assert len(w.torpedoes) == 1 and s0.tube_left[0] > 0      # bow tube fired
+    env.step({"ship_0": LAUNCH, "ship_1": HOLD6})              # bow empty, +-60 too far
+    assert len(w.torpedoes) == 1
+    s0.turret = s0.heading + math.radians(40.0)                # within 35 of the +60 tube
+    env.step({"ship_0": LAUNCH, "ship_1": HOLD6})
+    assert len(w.torpedoes) == 2 and s0.tube_left[1] > 0
+    assert w.torpedoes[1].heading == pytest.approx(s0.turret)  # runs on the turret bearing
+    tl = w.event_log[-1] if w.event_log[-1]["type"] == "torpedo_launch" else next(
+        e for e in reversed(w.event_log) if e["type"] == "torpedo_launch")
+    assert tl["tube"] == 1
+    # a tube far from the bearing never fires: only 4 tubes (+-120, 180, -60)
+    # are left, and 90 deg is 30 deg from +120 -> fires that one
+    s0.turret = s0.heading + math.radians(90.0)
+    env.step({"ship_0": LAUNCH, "ship_1": HOLD6})
+    assert s0.tube_left[3] > 0
+    for k in (2, 4, 5):
+        assert s0.tube_left[k] == 0.0
+    # each tube reloads on its own: the bow tube after 20 s, not before
+    while s0.tube_left[0] > 0.25:
+        env.step({"ship_0": HOLD6, "ship_1": HOLD6})
+    assert s0.tube_left[1] > 0.0 and s0.tube_left[3] > 0.0
+    s0.turret = s0.heading
+    n = len(w.event_log)
+    env.step({"ship_0": LAUNCH, "ship_1": HOLD6})              # 0.1 s left: not yet
+    assert s0.tube_left[0] == pytest.approx(0.1)
+    assert not any(e["type"] == "torpedo_launch" for e in w.event_log[n:])
+    env.step({"ship_0": LAUNCH, "ship_1": HOLD6})
+    assert any(e["type"] == "torpedo_launch" for e in w.event_log[n:])
+    from naval.env import _TORP_BASE
+    o = env._observe("ship_0")
+    assert o[_TORP_BASE] == pytest.approx(3 / 6)
+
+
+def test_launch_only_within_the_arc():
+    """With a single tube (bow only), a bearing 40 deg off does not launch."""
+    env = _cruiser_env(800.0)
+    s0 = env._world.ships["ship_0"]
+    s0.torpedo_tubes = (0.0,)
+    s0.tube_left = [0.0]
+    s0.turret = s0.heading + math.radians(40.0)
+    env.step({"ship_0": LAUNCH, "ship_1": HOLD6})
+    assert env._world.torpedoes == []
+    s0.turret = s0.heading + math.radians(30.0)
+    env.step({"ship_0": LAUNCH, "ship_1": HOLD6})
+    assert len(env._world.torpedoes) == 1
+
+
+def test_torpedo_hits_the_hull_damages_and_credits_the_launcher():
+    env = _cruiser_env(200.0, shaping=True, aim_reward=0.0, near_miss_reward=0.0,
+                       approach_reward=0.0, hit_reward_per_damage=0.05)
+    w = env._world
+    s1 = w.ships["ship_1"]
+    s1.max_hp = s1.hp = 300.0
+    env.step({"ship_0": LAUNCH, "ship_1": HOLD6})
+    total = 0.0
+    for _ in range(150):
+        _, r, *_ = env.step({"ship_0": HOLD6, "ship_1": HOLD6})
+        total += r["ship_0"]
+        if any(e["type"] == "torpedo_hit" for e in w.event_log):
+            break
+    th = next(e for e in w.event_log if e["type"] == "torpedo_hit")
+    assert th["agent"] == "ship_0" and th["on"] == "ship_1"
+    hit = next(e for e in w.event_log if e["type"] == "hit")
+    assert hit["by"] == "ship_0" and hit["damage"] == 120.0 and hit["weapon"] == "torpedo"
+    assert s1.hp == pytest.approx(180.0)
+    assert total == pytest.approx(0.05 * 120.0)               # shaping counts it like a hit
+    assert w.torpedoes == []
+    # it touched the capsule: within hull_beam + pad of the centre line
+    from naval.world import _hull_dist
+    assert _hull_dist(s1, th["x"], th["y"], env.cfg) <= s1.hull_beam + env.cfg.torpedo_hit_pad
+    # the bow of ship_1 is at x = 600 - 24: the hit is right in front of it
+    assert th["x"] < s1.x - s1.hull_half_len + 0.1 and th["x"] > s1.x - 24 - 14
+
+
+def test_torpedo_effects_scale_and_detonation_cap():
+    env = _cruiser_env(200.0, detonation_chance=1.0)
+    w = env._world
+    w.ships["ship_1"].max_hp = w.ships["ship_1"].hp = 300.0
+    import naval.world as W
+    old = W.World._apply_hit
+    seen = {}
+
+    def spy(self, *a, **k):
+        seen.update(effect=a[3], cap=k.get("det_cap"))
+        return old(self, *a, **k)
+    W.World._apply_hit = spy
+    try:
+        env.step({"ship_0": LAUNCH, "ship_1": HOLD6})
+        for _ in range(150):
+            env.step({"ship_0": HOLD6, "ship_1": HOLD6})
+            if seen:
+                break
+    finally:
+        W.World._apply_hit = old
+    assert seen == {"effect": 1.5, "cap": env.cfg.torpedo_det_cap}
+
+
+def test_torpedo_friendly_fire_but_never_the_launcher():
+    env = _cruiser_env(200.0, opp="cruiser")
+    w = env._world
+    s0, s1 = w.ships["ship_0"], w.ships["ship_1"]
+    # ship_1 launches towards ship_0 ... and a torpedo of ship_0's own is
+    # placed right on ship_0's hull: it must not hit its launcher
+    from naval.world import Torpedo
+    w.torpedoes.append(Torpedo(99, "ship_0", s0.x, s0.y, 0.0, 20.0))
+    env.step({"ship_0": HOLD6, "ship_1": HOLD6})
+    assert not any(e["type"] == "torpedo_hit" for e in w.event_log)
+    # a third ship on ship_0's team in the path: friendly fire hits it
+    env2 = _cruiser_env(400.0, opp="cruiser", )
+    w2 = env2._world
+    a, b = w2.ships["ship_0"], w2.ships["ship_1"]
+    b.team = a.team                       # allies now
+    env2.step({"ship_0": LAUNCH, "ship_1": HOLD6})
+    for _ in range(300):
+        env2.step({"ship_0": HOLD6, "ship_1": HOLD6})
+        if any(e["type"] == "torpedo_hit" for e in w2.event_log):
+            break
+    th = next(e for e in w2.event_log if e["type"] == "torpedo_hit")
+    assert th["agent"] == "ship_0" and th["on"] == "ship_1"
+    assert b.hp == pytest.approx(450.0 - 120.0)
+
+
+def test_enemy_torpedo_detection_radius():
+    env = _cruiser_env(800.0, opp="cruiser")
+    w = env._world
+    s0 = w.ships["ship_0"]
+    from naval.world import Torpedo
+    from naval.env import _ETORP_BASE, _OTORP_BASE
+    tp = Torpedo(1, "ship_1", s0.x + 150.0, s0.y, math.pi, 20.0)
+    w.torpedoes.append(tp)
+    o = env._observe("ship_0")
+    assert np.all(o[_ETORP_BASE:_OTORP_BASE] == 0.0)          # 150 px: unseen
+    assert env._observe("ship_1")[_OTORP_BASE] != 0.0          # its owner knows
+    tp.x = s0.x + 80.0
+    o = env._observe("ship_0")
+    assert o[_ETORP_BASE] == pytest.approx(0.8)
+    assert o[_ETORP_BASE + 2] == pytest.approx(-1.0)           # closing at 20 px/s
+    # the satellite does not see torpedoes; radar does not either
+    assert s0.sight(env.cfg) > 150.0
+
+
+def test_blind_launch_is_penalized():
+    kw = dict(shaping=True, aim_reward=0.0, near_miss_reward=0.0, hit_reward_per_damage=0.0,
+              approach_reward=0.0, blind_fire_penalty=0.5)
+    env = _cruiser_env(800.0, **kw)
+    env._world.ships["ship_0"].satellite = False
+    env._world.ships["ship_0"].radar_range = 100.0
+    _, r, *_ = env.step({"ship_0": LAUNCH, "ship_1": HOLD6})
+    assert r["ship_0"] == -0.5
+    seen = _cruiser_env(800.0, **kw)          # satellite: the enemy is always in sight
+    _, r, *_ = seen.step({"ship_0": LAUNCH, "ship_1": HOLD6})
+    assert r["ship_0"] == 0.0
+
+
+def test_torpedoes_reach_the_replay(tmp_path):
+    cfg = MatchConfig(timeout_s=1.0, spawn_margin=380.0)
+    env = NavalParallelEnv(cfg, record_replays=True, replays_dir=str(tmp_path))
+    env.reset(seed=4, options={"classes": {"ship_0": "cruiser", "ship_1": "patrol"}})
+    while env.agents:
+        env.step({"ship_0": LAUNCH, "ship_1": HOLD6})
+    rep = json.loads(open(env.last_replay_path).read())
+    assert rep["agents"]["ship_0"]["class"] == "cruiser"
+    assert rep["agents"]["ship_0"]["class_name"] == "小狗子号"
+    last = rep["ticks"][-1]
+    assert last["torpedoes"] and {"id", "owner", "x", "y", "heading"} <= set(last["torpedoes"][0])
+    assert any(e["type"] == "torpedo_launch" for t in rep["ticks"] for e in t["events"])
+    assert "tubes" in last["ships"][0] and "tubes" not in last["ships"][1]
+
+
+def test_init_adapter_pads_inputs_and_adds_a_hold_biased_launch_head():
+    torch = pytest.importorskip("torch")
+    import torch.nn as nn
+    from train.train_ppo import ActorCritic, adapt_state_dict
+    new = ActorCritic()
+    dst = new.state_dict()
+    # an "old" checkpoint: 88 inputs, 5 heads
+    old = {k: v.clone() for k, v in dst.items() if not k.startswith("policy_heads.5.")}
+    for k in ("trunk.0.weight", "v_trunk.0.weight"):
+        old[k] = torch.randn(256, 88)
+    fitted, notes = adapt_state_dict(old, dst)
+    new.load_state_dict(fitted)
+    assert fitted["trunk.0.weight"].shape == (256, 107)
+    assert torch.equal(fitted["trunk.0.weight"][:, :88], old["trunk.0.weight"])
+    assert torch.all(fitted["trunk.0.weight"][:, 88:] == 0)
+    assert fitted["policy_heads.5.bias"].tolist() == [2.0, -2.0]
+    assert torch.all(fitted["policy_heads.5.weight"] == 0)
+    assert len(notes) == 3
+    obs = torch.zeros(4, 107)
+    probs = torch.softmax(new.policy_heads[5](new.trunk(obs)), -1)
+    assert torch.all(probs[:, 0] > 0.97)
+    # anything else missing is still an error
+    bad = dict(old)
+    del bad["value_head.bias"]
+    with pytest.raises(ValueError):
+        adapt_state_dict(bad, dst)
+
+
+def test_torpedo_sounds_and_crew_lines(tmp_path):
+    import sys
+    from pathlib import Path
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "viewer"))
+    import sfx
+    tick = {"events": [{"type": "torpedo_launch", "agent": "ship_0"}]}
+    assert sfx.tick_sounds(tick) == ["launch"]
+    tick = {"events": [{"type": "torpedo_hit", "agent": "ship_0", "on": "ship_1"},
+                       {"type": "hit", "by": "ship_0", "on": "ship_1", "weapon": "torpedo"}]}
+    assert sfx.tick_sounds(tick) == ["torpedo"]       # the deep boom, not a shell hit
+    assert len(sfx.SOUNDS["torpedo"]) > len(sfx.SOUNDS["hit"])
+    voices = sfx.load_voices()
+    for side in ("blue", "red"):
+        for key in ("torpedo_warn", "torpedo_away"):
+            assert (side, key) in voices and key in sfx.LINE_TEXT
+    # a replay: ship_0 launches; ship_1 calls out the torpedo once it is within 100 px
+    env = NavalParallelEnv(MatchConfig(timeout_s=20.0, spawn_margin=380.0, fire_chance=0.0,
+                                       part_damage=False), record_replays=True,
+                           replays_dir=str(tmp_path))
+    env.reset(seed=4, options={"classes": {"ship_0": "cruiser", "ship_1": "patrol"}})
+    t = 0
+    while env.agents:
+        # launch after "Enemy contact!" (tick 0) and the 3 s gap between lines
+        env.step({"ship_0": LAUNCH if t == 35 else HOLD6, "ship_1": HOLD6})
+        t += 1
+    rep = json.loads(open(env.last_replay_path).read())
+    sched = sfx.voice_schedule(rep)
+    away = [(i, s) for i, s, k in sched if k == "torpedo_away"]
+    warn = [(i, s) for i, s, k in sched if k == "torpedo_warn"]
+    assert away == [(36, "blue")]
+    assert len(warn) == 1 and warn[0][1] == "red"
+    i = warn[0][0]
+    tp = rep["ticks"][i]["torpedoes"][0]
+    s1 = rep["ticks"][i]["ships"][1]
+    assert math.hypot(tp["x"] - s1["x"], tp["y"] - s1["y"]) <= 100.0

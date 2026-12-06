@@ -10,18 +10,23 @@
 - Every match (with ``record_replays=True``) is saved as a JSON replay,
   playable in ``viewer/replay_viewer.py``.
 
-Action layout — ``MultiDiscrete([3, 3, 3, 5, 2])``::
+Action layout — ``MultiDiscrete([3, 3, 3, 5, 2, 2])``::
 
     0  throttle    0=decel/brake, 1=hold, 2=accelerate (force along bow)
     1  turn        0=turn left (CCW), 1=hold, 2=turn right (CW) (bow)
     2  turret      0=turn left (CCW), 1=hold, 2=turn right (CW) (turret at loadout rate)
     3  range_level 0..4  aimed impact distance = factor[level] x ship max range
     4  fire        0=hold, 1=fire (fires if reload cooldown is complete)
+    5  launch      0=hold, 1=launch one torpedo along the turret bearing from
+                   the closest loaded tube within +-35 deg (classes without
+                   tubes ignore it; old 5-int actions mean "no launch")
 
 World coordinates are y-up (the viewer flips to screen y-down), so a
 positive heading change is counter-clockwise = a left turn.
 
-Observation layout — ``Box(shape=(88,), dtype=float32)``, see ``OBS_DOC``.
+Observation layout — ``Box(shape=(107,), dtype=float32)``, see ``OBS_DOC``.
+New fields are only ever appended at the end, so ``train_ppo.py --init`` can
+pad an older checkpoint's first layer with zero weights.
 """
 from __future__ import annotations
 
@@ -39,8 +44,8 @@ try:  # pettingzoo >= 1.26 renamed the parallel base class
 except ImportError:  # older pettingzoo (1.2.x)
     from pettingzoo import AParallelEnv as ParallelEnv
 
-from .config import (FLIGHT_NORM, MAX_SHELL_SLOTS, PART_DURATION, PARTS, RANGE_LEVELS,
-                     MatchConfig, VEL_NORM)
+from .config import (FLIGHT_NORM, MAX_ENEMY_TORPS, MAX_OWN_TORPS, MAX_SHELL_SLOTS,
+                     PART_DURATION, PARTS, RANGE_LEVELS, MatchConfig, VEL_NORM)
 from .loadout import Loadout
 from .ships import get_class
 from .world import HOLD_ACTION, World
@@ -48,15 +53,20 @@ from .world import HOLD_ACTION, World
 # --------------------------------------------------------------------------
 # action / observation layout
 # --------------------------------------------------------------------------
-ACTION_SHAPE: Tuple[int, ...] = (3, 3, 3, RANGE_LEVELS, 2)
+ACTION_SHAPE: Tuple[int, ...] = (3, 3, 3, RANGE_LEVELS, 2, 2)
 
 _DIM_SELF = 8
 _DIM_TURRET = 4
 _DIM_ENEMY = 11
 _DIM_SHELL = 5
 _DIM_PARTS = len(PARTS)
-OBS_DIM = (_DIM_SELF + _DIM_TURRET + _DIM_ENEMY
-           + 2 * MAX_SHELL_SLOTS * _DIM_SHELL + _DIM_PARTS)  # = 88
+_DIM_TORP_OWN = 3
+_DIM_ETORP = 4
+_DIM_OTORP = 2
+OBS_DIM_V1 = (_DIM_SELF + _DIM_TURRET + _DIM_ENEMY
+              + 2 * MAX_SHELL_SLOTS * _DIM_SHELL + _DIM_PARTS)  # = 88 (before torpedoes)
+OBS_DIM = (OBS_DIM_V1 + _DIM_TORP_OWN + MAX_ENEMY_TORPS * _DIM_ETORP
+           + MAX_OWN_TORPS * _DIM_OTORP)  # = 107
 
 OBS_DOC = """\
 index  dim  meaning (normalized, float32)
@@ -69,11 +79,12 @@ index  dim  meaning (normalized, float32)
 10      selected range level / (RANGE_LEVELS - 1)                 [0, 1]
 11      own (class gun) max range / radar_range
 12      enemy detected flag (in own sight: radar or visual)       [0, 1]
-13:14   enemy relative position (dx, dy) / radar_range (0 if undetected)
+13:14   enemy relative position (dx, dy) / radar_range (0 if undetected;
+        a satellite ship sees the whole map, so up to ~2.2)
 15:16   enemy relative velocity (enemy v - own v) / VEL_NORM
 17:18   sin / cos of enemy bow heading
 19:20   sin / cos of (enemy bearing - turret heading)   aim helper: 0 / 1 = on target
-21      enemy distance / radar_range
+21      enemy distance / radar_range                     (> 1 only with a satellite)
 22      (enemy distance - selected aim distance) / radar_range   aim helper: 0 = on range
 23:52   up to MAX_SHELL_SLOTS OWN shells in flight, 5 dims each
 53:82   up to MAX_SHELL_SLOTS ENEMY shells currently within radar, 5 dims each
@@ -83,6 +94,15 @@ index  dim  meaning (normalized, float32)
                     nearest-to-impact first)
 83:87   own damaged parts: engine, rudder, turret, radar, flooding,
         time until fixed / full repair time                       [0, 1]
+88      fraction of own torpedo tubes loaded (0 without tubes)    [0, 1]
+89      cos(angle between turret bearing and the closest LOADED tube)
+        (-1 if none is loaded, 0 without tubes); launch works at >= cos 35 deg
+90      seconds until the next tube is loaded / torpedo_reload_s  [0, 1]
+91:102  up to MAX_ENEMY_TORPS (3) enemy torpedoes within TORPEDO_DETECT (100 px),
+        nearest first, 4 dims each: (dx, dy) / TORPEDO_DETECT,
+        relative velocity (torpedo v - own v) / torpedo_speed     (zero-padded)
+103:106 up to MAX_OWN_TORPS (2) own torpedoes in the water (newest first),
+        (dx, dy) / radar_range                                    (zero-padded)
 """
 
 OBS_LOW = np.full(OBS_DIM, -3.0, dtype=np.float32)
@@ -98,20 +118,31 @@ OBS_HIGH[10] = 1.0
 OBS_LOW[11] = 0.0
 OBS_LOW[12] = 0.0
 OBS_HIGH[12] = 1.0
-OBS_LOW[13:15] = -1.0
-OBS_HIGH[13:15] = 1.0
+OBS_LOW[13:15] = -3.0          # a satellite ship sees farther than radar_range
+OBS_HIGH[13:15] = 3.0
 OBS_LOW[17:21] = -1.0
 OBS_HIGH[17:21] = 1.0
 OBS_LOW[21] = 0.0
-OBS_HIGH[21] = 1.0
+OBS_HIGH[21] = 3.5
 _SHELL_BASE = _DIM_SELF + _DIM_TURRET + _DIM_ENEMY
 for _k in range(2 * MAX_SHELL_SLOTS):
     _b = _SHELL_BASE + _DIM_SHELL * _k
     OBS_LOW[_b + 4] = 0.0
     OBS_HIGH[_b + 4] = 1.0
 _PARTS_BASE = _SHELL_BASE + 2 * MAX_SHELL_SLOTS * _DIM_SHELL
-OBS_LOW[_PARTS_BASE:] = 0.0
-OBS_HIGH[_PARTS_BASE:] = 1.0
+OBS_LOW[_PARTS_BASE:_PARTS_BASE + _DIM_PARTS] = 0.0
+OBS_HIGH[_PARTS_BASE:_PARTS_BASE + _DIM_PARTS] = 1.0
+_TORP_BASE = OBS_DIM_V1                                    # 88: own tube state
+_ETORP_BASE = _TORP_BASE + _DIM_TORP_OWN                   # 91: enemy torpedoes
+_OTORP_BASE = _ETORP_BASE + MAX_ENEMY_TORPS * _DIM_ETORP   # 103: own torpedoes
+OBS_LOW[_TORP_BASE] = 0.0
+OBS_HIGH[_TORP_BASE] = 1.0
+OBS_LOW[_TORP_BASE + 1] = -1.0
+OBS_HIGH[_TORP_BASE + 1] = 1.0
+OBS_LOW[_TORP_BASE + 2] = 0.0
+OBS_HIGH[_TORP_BASE + 2] = 1.0
+OBS_LOW[_ETORP_BASE:_OTORP_BASE] = -3.0
+OBS_HIGH[_ETORP_BASE:_OTORP_BASE] = 3.0
 
 
 def _mirror_obs(o: np.ndarray) -> np.ndarray:
@@ -125,6 +156,13 @@ def _mirror_obs(o: np.ndarray) -> np.ndarray:
         b = _SHELL_BASE + _DIM_SHELL * k
         o[b] = -o[b]                  # shell dx
         o[b + 2] = -o[b + 2]          # impact dx
+    for k in range(MAX_ENEMY_TORPS):
+        b = _ETORP_BASE + _DIM_ETORP * k
+        o[b] = -o[b]                  # enemy torpedo dx
+        o[b + 2] = -o[b + 2]          # enemy torpedo relative vx
+    for k in range(MAX_OWN_TORPS):
+        b = _OTORP_BASE + _DIM_OTORP * k
+        o[b] = -o[b]                  # own torpedo dx
     return o
 
 
@@ -234,7 +272,7 @@ class NavalParallelEnv(ParallelEnv):
     def step(self, actions: Dict[str, np.ndarray]):
         """Apply ``actions`` for ``cfg.action_repeat`` ticks (default 1) and
         return the summed rewards; stops early when the match ends.
-        ``actions``: agent -> 5-int action (missing agents hold position).
+        ``actions``: agent -> 6-int action (missing agents hold position).
         Firing is attempted on every repeated tick (only fires when loaded)."""
         total = {a: 0.0 for a in self.possible_agents}
         for _ in range(max(1, int(self.cfg.action_repeat))):
@@ -278,9 +316,12 @@ class NavalParallelEnv(ParallelEnv):
                         rewards[a] += cfg.near_miss_reward * (1.0 - md / cfg.near_miss_radius)
                 if cfg.aim_reward:
                     rewards[a] += cfg.aim_reward * self._aim_quality(a)
-                if cfg.blind_fire_penalty and not seen_before[a] and any(
-                        ev["type"] == "fire" and ev["agent"] == a for ev in res["events"]):
-                    rewards[a] -= cfg.blind_fire_penalty   # one per salvo
+                if cfg.blind_fire_penalty and not seen_before[a]:
+                    evs = res["events"]
+                    if any(ev["type"] == "fire" and ev["agent"] == a for ev in evs):
+                        rewards[a] -= cfg.blind_fire_penalty   # one per salvo ...
+                    rewards[a] -= cfg.blind_fire_penalty * sum(   # ... and per torpedo
+                        ev["type"] == "torpedo_launch" and ev["agent"] == a for ev in evs)
                 if cfg.approach_reward:
                     rewards[a] += cfg.approach_reward * (
                         self._approach_potential(a) - pot_before[a])
@@ -426,6 +467,28 @@ class NavalParallelEnv(ParallelEnv):
                 o[b + 4] = min(1.0, sh.t_left / FLIGHT_NORM)
         for k, part in enumerate(PARTS):
             o[_PARTS_BASE + k] = s.parts[part] / PART_DURATION[part]
+        # torpedoes: own tubes, enemy torpedoes close by, own torpedoes running
+        if s.torpedo_tubes:
+            n = len(s.tube_left)
+            o[_TORP_BASE] = sum(t <= 0.0 for t in s.tube_left) / n
+            k, off = s.best_tube(cfg)
+            o[_TORP_BASE + 1] = math.cos(off) if k >= 0 else -1.0
+            o[_TORP_BASE + 2] = min(s.tube_left) / cfg.torpedo_reload_s
+        tsp = max(cfg.torpedo_speed, 1e-6)
+        near = sorted(((math.hypot(tp.x - s.x, tp.y - s.y), tp) for tp in w.torpedoes
+                       if tp.owner != a), key=lambda p: (p[0], p[1].id))
+        near = [tp for d_, tp in near if d_ <= cfg.torpedo_detect][:MAX_ENEMY_TORPS]
+        for i, tp in enumerate(near):
+            b = _ETORP_BASE + _DIM_ETORP * i
+            o[b] = (tp.x - s.x) / cfg.torpedo_detect
+            o[b + 1] = (tp.y - s.y) / cfg.torpedo_detect
+            o[b + 2] = (tp.vx - s.vx) / tsp
+            o[b + 3] = (tp.vy - s.vy) / tsp
+        own = sorted((tp for tp in w.torpedoes if tp.owner == a), key=lambda tp: -tp.id)
+        for i, tp in enumerate(own[:MAX_OWN_TORPS]):
+            b = _OTORP_BASE + _DIM_OTORP * i
+            o[b] = (tp.x - s.x) / R
+            o[b + 1] = (tp.y - s.y) / R
         if self._mirror.get(a):
             o = _mirror_obs(o)
         return np.clip(o, OBS_LOW, OBS_HIGH)
@@ -490,14 +553,21 @@ class NavalParallelEnv(ParallelEnv):
             if s.cargo_max > 0.0:   # support ships: cargo left + HP handed out this tick
                 ships[-1]["cargo"] = round(s.cargo, 2)
                 ships[-1]["healed"] = round(s.healed, 3)
+            if s.torpedo_tubes:     # seconds until each tube is loaded (0 = ready)
+                ships[-1]["tubes"] = [round(t, 1) for t in s.tube_left]
         shells = [
             {"owner": sh.owner, "x": round(sh.x, 2), "y": round(sh.y, 2),
              "vx": round(sh.vx, 2), "vy": round(sh.vy, 2),
              "tx": round(sh.tx, 2), "ty": round(sh.ty, 2)}
             for sh in w.shells
         ]
+        torpedoes = [
+            {"id": tp.id, "owner": tp.owner, "x": round(tp.x, 2), "y": round(tp.y, 2),
+             "heading": round(tp.heading, 4)}
+            for tp in w.torpedoes
+        ]
         return {"i": i, "t": round(w.t, 3), "ships": ships,
-                "shells": shells, "events": events}
+                "shells": shells, "torpedoes": torpedoes, "events": events}
 
     def _record_tick(self, events) -> None:
         if self._record and self._replay is not None:

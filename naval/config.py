@@ -95,6 +95,21 @@ VEL_NORM = 20.0         # px/s (~ship top speed)
 FLIGHT_NORM = 1.5       # s, time-to-impact normalization (max flight ~550/500 s)
 MAX_SHELL_SLOTS = 6     # in-flight shells tracked per side (own / enemy) per observation
 
+# ---- torpedoes (v1: surface mode only) -------------------------------------
+# Straight-running, ~50 kn, invisible to radar (and to the satellite: it runs
+# under water); a ship only notices an enemy torpedo within TORPEDO_DETECT.
+TORPEDO_SPEED = 20.0           # px/s (~50 kn)
+TORPEDO_MAX_RUN = 600.0        # px, then it sinks harmlessly (30 s of running)
+TORPEDO_DAMAGE = 120.0
+TORPEDO_HIT_PAD = 4.0          # hits a hull capsule within hull_beam + this
+TORPEDO_EFFECT = 1.5           # x fire / part / detonation chances (big warhead)
+TORPEDO_DET_CAP = 0.06         # cap on the per-hit magazine-detonation chance
+TORPEDO_DETECT = 100.0         # px: an enemy torpedo is seen only this close
+TORPEDO_RELOAD_S = 20.0        # per tube
+TORPEDO_ARC_DEG = 35.0         # a tube launches only within +- this of the turret bearing
+MAX_ENEMY_TORPS = 3            # detected enemy torpedoes per observation
+MAX_OWN_TORPS = 2              # own torpedoes in the water per observation
+
 
 @dataclass(frozen=True)
 class MatchConfig:
@@ -151,7 +166,8 @@ class MatchConfig:
     near_miss_reward: float = NEAR_MISS_REWARD
     near_miss_radius: float = NEAR_MISS_RADIUS
     aim_reward: float = AIM_REWARD
-    blind_fire_penalty: float = 0.0   # shaping: - this per salvo fired with no enemy in sight
+    blind_fire_penalty: float = 0.0   # shaping: - this per salvo (or torpedo) fired with
+                                      # no enemy in sight
     draw_penalty: float = 0.0         # shaping: both sides lose this on a timeout draw
     approach_reward: float = APPROACH_REWARD
     engage_dist: float = ENGAGE_DIST
@@ -159,6 +175,16 @@ class MatchConfig:
     timeout_hp_win: bool = False  # False: only a sink wins, timeout = draw.
                                   # True: on timeout the higher HP ratio wins.
     action_repeat: int = 1  # env.step() repeats an action this many ticks (decision rate)
+
+    torpedo_speed: float = TORPEDO_SPEED
+    torpedo_max_run: float = TORPEDO_MAX_RUN
+    torpedo_damage: float = TORPEDO_DAMAGE
+    torpedo_hit_pad: float = TORPEDO_HIT_PAD
+    torpedo_effect: float = TORPEDO_EFFECT
+    torpedo_det_cap: float = TORPEDO_DET_CAP
+    torpedo_detect: float = TORPEDO_DETECT
+    torpedo_reload_s: float = TORPEDO_RELOAD_S
+    torpedo_arc_deg: float = TORPEDO_ARC_DEG
 
     islands: Tuple[Tuple[float, float, float], ...] = ()  # (x, y, radius)
     spawn_margin: float = 100.0

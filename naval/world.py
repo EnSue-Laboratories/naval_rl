@@ -1,4 +1,4 @@
-"""Deterministic match simulation: ships, turrets, shells, islands, damage.
+"""Deterministic match simulation: ships, turrets, shells, torpedoes, islands, damage.
 
 All randomness (shell spread) is drawn from a single ``numpy.random.Generator``
 passed in at construction, so a fixed seed + fixed action stream fully
@@ -17,8 +17,8 @@ from .config import (PART_CHANCE, PART_DURATION, PARTS, RANGE_LEVELS, MatchConfi
 from .loadout import Loadout
 from .ships import ShipClass, get_class
 
-#: (throttle, turn, turret, range_level, fire) — "hold everything"
-HOLD_ACTION = (1, 1, 1, 0, 0)
+#: (throttle, turn, turret, range_level, fire, launch) — "hold everything"
+HOLD_ACTION = (1, 1, 1, 0, 0, 0)
 
 
 @dataclass
@@ -45,6 +45,32 @@ class Shell:
         return max(0.0, self.flight - self.age)
 
 
+@dataclass
+class Torpedo:
+    """A straight-running torpedo. It hits the first ship (any but its
+    launcher) whose hull capsule it touches; after ``max_run`` px it sinks."""
+    id: int
+    owner: str
+    x: float
+    y: float
+    heading: float
+    speed: float
+    run: float = 0.0          # px travelled so far
+
+    @property
+    def vx(self) -> float:
+        return self.speed * math.cos(self.heading)
+
+    @property
+    def vy(self) -> float:
+        return self.speed * math.sin(self.heading)
+
+
+def _wrap(a: float) -> float:
+    """Angle wrapped to (-pi, pi]."""
+    return (a + math.pi) % (2.0 * math.pi) - math.pi
+
+
 class Ship:
     __slots__ = (
         "agent", "x", "y", "vx", "vy", "heading", "turret",
@@ -57,7 +83,7 @@ class Ship:
         "base_spread", "spread_per_px", "range_spread_frac", "turn_spread_penalty",
         "effect_scale", "rapid_fire", "radar_range", "detonation_mult",
         "heal_radius", "heal_rate", "cargo", "cargo_max", "thrust_full", "thrust_empty",
-        "healed",
+        "healed", "torpedo_tubes", "tube_left", "satellite",
     )
 
     def __init__(self, agent: str, stats: Dict, x: float, y: float, heading: float,
@@ -115,10 +141,19 @@ class Ship:
         self.thrust_full: float = stats["thrust"]   # top-speed thrust at full cargo ...
         self.thrust_empty: float = stats["thrust_empty"]   # ... and with an empty hold
         self.healed = 0.0                           # HP given to allies last tick
+        # torpedo tubes: fixed directions (rad, rel. to the bow); seconds until
+        # each is loaded again (0 = loaded; every tube starts loaded)
+        self.torpedo_tubes: Tuple[float, ...] = tuple(
+            math.radians(a) for a in stats.get("torpedo_tubes", ()))
+        self.tube_left: List[float] = [0.0] * len(self.torpedo_tubes)
+        self.satellite: bool = bool(stats.get("satellite", False))
 
     def sight(self, cfg) -> float:
-        """Detection radius: radar, or only the visual range while it is
-        down (or for a ship without radar)."""
+        """Detection radius for surface ships: the whole map with a satellite
+        link, else radar, or only the visual range while it is down (or for
+        a ship without radar)."""
+        if self.satellite:
+            return math.hypot(cfg.map_size, cfg.map_size)
         if self.parts["radar"] > 0.0 or self.radar_range <= 0.0:
             return cfg.visual_range
         return max(self.radar_range, cfg.visual_range)
@@ -129,6 +164,25 @@ class Ship:
         if self.cargo_max > 0.0:
             used = 1.0 - self.cargo / self.cargo_max
             self.thrust = self.thrust_full + (self.thrust_empty - self.thrust_full) * used
+
+    def tube_point(self, k: int) -> Tuple[float, float]:
+        """World position of tube ``k`` (on the hull outline, in its direction)."""
+        a = self.torpedo_tubes[k]
+        lx, ly = math.cos(a) * self.hull_half_len, math.sin(a) * self.hull_beam
+        ch, sh = math.cos(self.heading), math.sin(self.heading)
+        return self.x + lx * ch - ly * sh, self.y + lx * sh + ly * ch
+
+    def best_tube(self, cfg, loaded_only: bool = True) -> Tuple[int, float]:
+        """(index, |angle| between tube and turret bearing) of the closest
+        (loaded) tube, or (-1, pi) if there is none."""
+        best, best_d = -1, math.pi
+        for k, a in enumerate(self.torpedo_tubes):
+            if loaded_only and self.tube_left[k] > 0.0:
+                continue
+            d = abs(_wrap(self.turret - (self.heading + a)))
+            if d < best_d:
+                best, best_d = k, d
+        return best, best_d
 
     def thrust_now(self) -> float:
         k = 0.5 if self.parts["engine"] > 0.0 else 1.0
@@ -149,6 +203,8 @@ class World:
         self.rng = rng
         self.t = 0.0
         self.shells: List[Shell] = []
+        self.torpedoes: List[Torpedo] = []
+        self._torp_id = 0
         self.event_log: List[dict] = []
         self.ships: Dict[str, Ship] = {}
         classes = classes or {}
@@ -174,7 +230,7 @@ class World:
             if s.dead:
                 continue
             act = _norm_action(actions.get(a))
-            s.throttle_in, s.turn_in, s.turret_in, s.range_level, fire = act
+            s.throttle_in, s.turn_in, s.turret_in, s.range_level, fire, launch = act
             level = min(s.range_level, len(s.shell_ranges) - 1)
             s.range_level = level
             if s.parts["rudder"] > 0.0:      # jammed rudder: bow can't turn
@@ -230,7 +286,24 @@ class World:
                                        "spread": round(spread, 5), "err": round(err, 5),
                                        "derr": round(derr, 3)})
                 s.reload_t = max(0.0, s.reload_t - s.reload_time) if s.rapid_fire else 0.0
+            # torpedo tubes reload on their own; a launch fires one torpedo
+            # along the turret bearing from the closest loaded tube within the arc
+            for k in range(len(s.tube_left)):
+                left = s.tube_left[k] - dt
+                s.tube_left[k] = left if left > 1e-6 else 0.0   # no float residue
+            if launch == 1 and s.torpedo_tubes:
+                k, off = s.best_tube(cfg)
+                if k >= 0 and off <= math.radians(cfg.torpedo_arc_deg) + 1e-9:
+                    tx, ty = s.tube_point(k)
+                    self._torp_id += 1
+                    tp = Torpedo(self._torp_id, a, tx, ty, s.turret, cfg.torpedo_speed)
+                    self.torpedoes.append(tp)
+                    s.tube_left[k] = cfg.torpedo_reload_s
+                    events.append({"type": "torpedo_launch", "agent": a, "id": tp.id,
+                                   "tube": k, "x": round(tx, 2), "y": round(ty, 2),
+                                   "heading": round(tp.heading, 4)})
         self._step_shells(dt, events, dealt, taken, newly_dead)
+        self._step_torpedoes(dt, events, dealt, taken, newly_dead)
         self._step_fires(dt, events, dealt, taken, newly_dead)
         self._step_parts(dt, events, dealt, taken, newly_dead)
         self._step_repairs(dt, events)
@@ -275,51 +348,8 @@ class World:
                     continue
                 if _hull_dist(ts, sh.x, sh.y, cfg) <= ts.hull_beam + cfg.splash_radius:
                     hit_any = True
-                    dmg = sh.damage
-                    dealt[sh.owner] += dmg
-                    taken[t_a] += dmg
-                    ts.hp -= dmg
-                    events.append({"type": "hit", "by": sh.owner, "on": t_a,
-                                   "damage": dmg, "x": sh.x, "y": sh.y})
-                    ts.last_hit_t = self.t
-                    det_p = cfg.detonation_chance * (cfg.dc_detonation_factor
-                                                     if ts.damage_control else 1.0)
-                    det_p *= sh.effect * ts.detonation_mult
-                    if ts.hp > 0.0 and det_p > 0.0 and self.rng.random() < det_p:
-                        rest = ts.hp                  # the rest of its HP goes up at once
-                        dealt[sh.owner] += rest
-                        taken[t_a] += rest
-                        ts.hp = 0.0
-                        events.append({"type": "detonation", "agent": t_a,
-                                       "by": sh.owner, "damage": round(rest, 2),
-                                       "x": ts.x, "y": ts.y})
-                    elif ts.hp > 0.0 and cfg.fire_chance > 0.0 \
-                            and self.rng.random() < cfg.fire_chance * sh.effect:
-                        if ts.burn_t <= 0.0:
-                            events.append({"type": "ignite", "agent": t_a,
-                                           "by": sh.owner, "x": ts.x, "y": ts.y})
-                        ts.burn_t = cfg.fire_duration * (cfg.dc_fire_factor
-                                                         if ts.damage_control else 1.0)
-                        ts.burn_by = sh.owner
-                    if ts.hp > 0.0 and cfg.part_damage:
-                        k = cfg.dc_fire_factor if ts.damage_control else 1.0
-                        for part in PARTS:
-                            if self.rng.random() < PART_CHANCE[part] * sh.effect:
-                                if part == "radar" and ts.radar_range <= 0.0:
-                                    continue          # nothing to knock out
-                                if ts.parts[part] <= 0.0:
-                                    events.append({"type": "part_damage", "agent": t_a,
-                                                   "part": part, "by": sh.owner,
-                                                   "x": ts.x, "y": ts.y})
-                                ts.parts[part] = PART_DURATION[part] * k
-                                if part == "flooding":
-                                    ts.flood_by = sh.owner
-                    if ts.hp <= 0.0:
-                        ts.hp = 0.0
-                        ts.dead = True
-                        newly_dead.add(t_a)
-                        events.append({"type": "sink", "agent": t_a,
-                                       "by": sh.owner, "x": ts.x, "y": ts.y})
+                    self._apply_hit(t_a, sh.owner, sh.damage, sh.effect, sh.x, sh.y,
+                                    events, dealt, taken, newly_dead)
             if not hit_any:
                 near = [math.hypot(sh.x - ts.x, sh.y - ts.y)
                         for t_a, ts in self.ships.items()
@@ -327,6 +357,104 @@ class World:
                 events.append({"type": "miss", "agent": sh.owner, "x": sh.x, "y": sh.y,
                                "miss_dist": round(min(near), 2) if near else None})
         self.shells = keep
+
+    def _apply_hit(self, t_a: str, by: str, dmg: float, effect: float, x: float, y: float,
+                   events: List[dict], dealt: Dict[str, float], taken: Dict[str, float],
+                   newly_dead: Set[str], det_cap: Optional[float] = None,
+                   extra: Optional[dict] = None) -> None:
+        """``by`` deals ``dmg`` to ``t_a`` at (x, y), then rolls magazine
+        detonation / fire / part damage scaled by ``effect`` (the detonation
+        chance capped at ``det_cap``) and sinks it at 0 HP."""
+        cfg = self.cfg
+        ts = self.ships[t_a]
+        dealt[by] += dmg
+        taken[t_a] += dmg
+        ts.hp -= dmg
+        ev = {"type": "hit", "by": by, "on": t_a, "damage": dmg, "x": x, "y": y}
+        if extra:
+            ev.update(extra)
+        events.append(ev)
+        ts.last_hit_t = self.t
+        det_p = cfg.detonation_chance * (cfg.dc_detonation_factor
+                                         if ts.damage_control else 1.0)
+        det_p *= effect * ts.detonation_mult
+        if det_cap is not None:
+            det_p = min(det_p, det_cap)
+        if ts.hp > 0.0 and det_p > 0.0 and self.rng.random() < det_p:
+            rest = ts.hp                  # the rest of its HP goes up at once
+            dealt[by] += rest
+            taken[t_a] += rest
+            ts.hp = 0.0
+            events.append({"type": "detonation", "agent": t_a,
+                           "by": by, "damage": round(rest, 2),
+                           "x": ts.x, "y": ts.y, **(extra or {})})
+        elif ts.hp > 0.0 and cfg.fire_chance > 0.0 \
+                and self.rng.random() < cfg.fire_chance * effect:
+            if ts.burn_t <= 0.0:
+                events.append({"type": "ignite", "agent": t_a,
+                               "by": by, "x": ts.x, "y": ts.y})
+            ts.burn_t = cfg.fire_duration * (cfg.dc_fire_factor
+                                             if ts.damage_control else 1.0)
+            ts.burn_by = by
+        if ts.hp > 0.0 and cfg.part_damage:
+            k = cfg.dc_fire_factor if ts.damage_control else 1.0
+            for part in PARTS:
+                if self.rng.random() < PART_CHANCE[part] * effect:
+                    if part == "radar" and (ts.radar_range <= 0.0 or ts.satellite):
+                        continue          # nothing to knock out / the satellite sees on
+                    if ts.parts[part] <= 0.0:
+                        events.append({"type": "part_damage", "agent": t_a,
+                                       "part": part, "by": by,
+                                       "x": ts.x, "y": ts.y})
+                    ts.parts[part] = PART_DURATION[part] * k
+                    if part == "flooding":
+                        ts.flood_by = by
+        if ts.hp <= 0.0:
+            ts.hp = 0.0
+            ts.dead = True
+            newly_dead.add(t_a)
+            events.append({"type": "sink", "agent": t_a,
+                           "by": by, "x": ts.x, "y": ts.y, **(extra or {})})
+
+    def _step_torpedoes(self, dt: float, events: List[dict], dealt: Dict[str, float],
+                        taken: Dict[str, float], newly_dead: Set[str]) -> None:
+        """Torpedoes run straight; the first hull they touch (any ship but
+        the launcher, friend or foe) takes the warhead. Islands, the map edge
+        and the end of the run stop them harmlessly."""
+        cfg = self.cfg
+        keep: List[Torpedo] = []
+        for tp in self.torpedoes:
+            step = min(tp.speed * dt, cfg.torpedo_max_run - tp.run)
+            tp.x += math.cos(tp.heading) * step
+            tp.y += math.sin(tp.heading) * step
+            tp.run += step
+            target = None
+            for t_a, ts in self.ships.items():
+                if t_a == tp.owner or ts.dead:
+                    continue
+                if _hull_dist(ts, tp.x, tp.y, cfg) <= ts.hull_beam + cfg.torpedo_hit_pad:
+                    target = t_a
+                    break
+            if target is not None:
+                events.append({"type": "torpedo_hit", "agent": tp.owner, "on": target,
+                               "id": tp.id, "x": round(tp.x, 2), "y": round(tp.y, 2)})
+                self._apply_hit(target, tp.owner, cfg.torpedo_damage, cfg.torpedo_effect,
+                                tp.x, tp.y, events, dealt, taken, newly_dead,
+                                det_cap=cfg.torpedo_det_cap, extra={"weapon": "torpedo"})
+                continue
+            reason = None
+            if any(math.hypot(tp.x - ix, tp.y - iy) < ir for ix, iy, ir in cfg.islands):
+                reason = "island"
+            elif not (0.0 <= tp.x <= cfg.map_size and 0.0 <= tp.y <= cfg.map_size):
+                reason = "edge"
+            elif tp.run >= cfg.torpedo_max_run - 1e-9:
+                reason = "spent"
+            if reason:
+                events.append({"type": "torpedo_end", "agent": tp.owner, "id": tp.id,
+                               "reason": reason, "x": round(tp.x, 2), "y": round(tp.y, 2)})
+                continue
+            keep.append(tp)
+        self.torpedoes = keep
 
     def _step_fires(self, dt: float, events: List[dict], dealt: Dict[str, float],
                     taken: Dict[str, float], newly_dead: Set[str]) -> None:
@@ -507,10 +635,13 @@ def _hull_dist(s: "Ship", x: float, y: float, cfg: MatchConfig) -> float:
     return math.hypot(x - (s.x + ch * t), y - (s.y + sh * t))
 
 
-def _norm_action(act) -> Tuple[int, int, int, int, int]:
-    """Coerce a raw action (array-like of 5 ints) into the legal 5-tuple."""
+def _norm_action(act) -> Tuple[int, int, int, int, int, int]:
+    """Coerce a raw action (array-like of 6 ints; an old 5-int action means
+    "no launch") into the legal 6-tuple."""
     if act is None:
         return HOLD_ACTION
     v = [int(x) for x in act]
+    launch = v[5] if len(v) > 5 else 0
     return (min(max(v[0], 0), 2), min(max(v[1], 0), 2), min(max(v[2], 0), 2),
-            min(max(v[3], 0), RANGE_LEVELS - 1), min(max(v[4], 0), 1))
+            min(max(v[3], 0), RANGE_LEVELS - 1), min(max(v[4], 0), 1),
+            min(max(launch, 0), 1))

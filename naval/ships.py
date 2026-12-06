@@ -9,9 +9,10 @@ The default ``patrol`` boat is special: every field left as ``None`` is
 taken from the ``MatchConfig`` / ``Loadout`` exactly as before the class
 system existed, so matches without a class are bit-for-bit unchanged.
 
-Adding a class later (battleship, cruiser, submarine, ...) = one more
-``ShipClass`` entry in ``SHIP_CLASSES``; torpedoes / missiles / sonar will
-need new fields (and new world code), not a new structure.
+Adding a class later (battleship, submarine, ...) = one more ``ShipClass``
+entry in ``SHIP_CLASSES``. Torpedo tubes (``torpedo_tubes``) and the
+satellite link (``satellite``) exist since the cruiser (小狗子号); missiles /
+sonar will need new fields (and new world code), not a new structure.
 
 Units: lengths in px (1 px ~ 1.3 m), speeds in knots where the field name
 says ``_kn`` (1 kn ~ 0.3957 px/s), otherwise px/s; times in seconds.
@@ -85,6 +86,12 @@ class ShipClass:
     heal_rate: float = 0.0                 # HP/s to each ally in range
     cargo: float = 0.0                     # total HP of healing on board
     empty_speed_kn: Optional[float] = None
+    # torpedo tubes: fixed directions relative to the bow (degrees, + = left);
+    # each holds one torpedo and reloads on its own (cfg.torpedo_reload_s)
+    torpedo_tubes: Tuple[float, ...] = ()
+    # satellite data link: sees every surface ship on the map (not torpedoes,
+    # they run under water), even with the radar knocked out
+    satellite: bool = False
 
     def stats(self, cfg: MatchConfig, loadout: Optional[Loadout] = None) -> Dict:
         """Flat stats dict for ``world.Ship`` (``loadout`` needed iff
@@ -143,6 +150,8 @@ class ShipClass:
             # thrust at empty cargo (= thrust when there is no cargo hold)
             "thrust_empty": (knots_to_px(self.empty_speed_kn) * drag
                              if self.empty_speed_kn is not None else st["thrust"]),
+            "torpedo_tubes": tuple(float(a) for a in self.torpedo_tubes),
+            "satellite": bool(self.satellite),
         })
         return st
 
@@ -190,8 +199,34 @@ SUPPLY = ShipClass(
     cargo=2000.0,
 )
 
+CRUISER = ShipClass(
+    name="cruiser",
+    display_name="小狗子号",
+    en_name="Little Goz",
+    max_hp=450.0,                 # > dc_min_hp: damage control; no armor reduction
+    top_speed_kn=30.0,
+    hull_half_len=30.0,           # a bit longer and beamier than the patrol boat
+    hull_beam=10.0,
+    draw_half_len=30.0,
+    draw_beam=10.0,
+    gun=GunSpec(
+        name="76mm",
+        mounts=(18.0,),           # ONE single 76 mm mount on the foredeck
+        barrels=1,
+        shell_damage=30.0,        # same shell / ballistics as the patrol boat's 76 mm
+        reload_s=4.4,             # like a mid (20-point) patrol reload
+        max_range=450.0,          # like 20 range points
+        turret_rate=1.0,          # like 20 turret points
+    ),
+    # 6 tubes: bow, +-60, +-120, stern
+    torpedo_tubes=(0.0, 60.0, -60.0, 120.0, -120.0, 180.0),
+    satellite=True,               # full-map sight for surface ships
+    # TODO(missiles): 90 VLS cells with medium missiles (150 dmg, lock-on
+    # required) come with the missile system; not implemented yet.
+)
+
 #: registry: class name -> ShipClass
-SHIP_CLASSES: Dict[str, ShipClass] = {c.name: c for c in (PATROL, SUPPLY)}
+SHIP_CLASSES: Dict[str, ShipClass] = {c.name: c for c in (PATROL, SUPPLY, CRUISER)}
 DEFAULT_CLASS = "patrol"
 
 

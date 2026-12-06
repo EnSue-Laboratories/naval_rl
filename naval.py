@@ -4,6 +4,7 @@
     python naval.py train fleet2                 # train a general model (~15 min, 16 envs)
     python naval.py train goz --ship goz --from fleet1_best   # ship specialist
     python naval.py train kibble --class supply  # a supply-ship (狗粮袋子号) model
+    python naval.py train cruiser1 --class cruiser   # 小狗子号: 76 mm + 6 torpedo tubes
     python naval.py eval goz                   # 64 matches vs random, full map
     python naval.py duel goz fleet1_best       # model vs model, replays saved
     python naval.py watch goz                  # play one match and open the viewer
@@ -109,7 +110,8 @@ def main():
     sub.add_parser("list", help="models you have")
     for p_ in (t, e, d, w, v):
         p_.add_argument("--class", dest="ship_class", default=None,
-                        help="ship class: patrol (default) or supply (狗粮袋子号)"
+                        help="ship class: patrol (default), supply (狗粮袋子号) "
+                             "or cruiser (小狗子号)"
                              + ("" if p_ is t else "; default: the model's"))
         p_.add_argument("--opp-class", default=None,
                         help="opponent's ship class; default: " +

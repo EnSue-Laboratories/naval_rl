@@ -101,12 +101,83 @@ class ActorCritic(nn.Module):
         return torch.stack(a_list, 1), torch.stack(lp_list, 0).sum(0)
 
 
+#: bias of a newly added launch head: start almost always on "hold" (p ~ 2 %)
+NEW_HEAD_BIAS = (2.0, -2.0)
+
+
+def adapt_state_dict(src: dict, dst: dict):
+    """Make an older checkpoint's ``src`` state dict fit the current network
+    ``dst`` (both plain ``{name: tensor}``). Returns (fitted dict, notes).
+
+    * observation grew (new inputs appended at the end): first-layer weights
+      are padded with zero columns, so the new inputs change nothing at first;
+    * action vector grew (new dims appended, e.g. the torpedo launch): the
+      missing ``policy_heads.<i>`` get zero weights and a bias that starts
+      them on action 0 ("hold") — ``NEW_HEAD_BIAS`` for 2-way heads.
+    Any other missing / unexpected key or shape mismatch raises ValueError.
+    """
+    import re
+    out, notes = dict(src), []
+    for k, v in src.items():
+        if k not in dst:
+            raise ValueError(f"checkpoint has unexpected key {k!r}")
+        d = dst[k]
+        if d.shape == v.shape:
+            continue
+        if (v.dim() == 2 and d.dim() == 2 and d.shape[0] == v.shape[0]
+                and d.shape[1] > v.shape[1]):
+            w = torch.zeros_like(d)
+            w[:, :v.shape[1]] = v
+            out[k] = w
+            notes.append(f"padded {k} {tuple(v.shape)} -> {tuple(w.shape)}")
+        else:
+            raise ValueError(f"shape mismatch for {k}: {tuple(v.shape)} vs {tuple(d.shape)}")
+    head = re.compile(r"policy_heads\.(\d+)\.(weight|bias)$")
+    old_heads = {int(m.group(1)) for k in src for m in [head.match(k)] if m}
+    for k, d in dst.items():
+        if k in out:
+            continue
+        m = head.match(k)
+        if not m or not old_heads or int(m.group(1)) <= max(old_heads):
+            raise ValueError(f"checkpoint is missing {k!r}")
+        if m.group(2) == "weight":
+            out[k] = torch.zeros_like(d)
+        else:
+            b = torch.full_like(d, -2.0)
+            b[0] = 2.0
+            if d.shape[0] == len(NEW_HEAD_BIAS):
+                b = torch.tensor(NEW_HEAD_BIAS, dtype=d.dtype)
+            out[k] = b
+            notes.append(f"new head {k[:-len('.bias')]} ({d.shape[0]} actions): "
+                         f"zero weights, bias {[round(x, 2) for x in b.tolist()]} (hold)")
+    return out, notes
+
+
+def load_compatible(model: nn.Module, src: dict, verbose: bool = True):
+    """``model.load_state_dict`` that accepts checkpoints from before the
+    observation / action vector grew (see ``adapt_state_dict``)."""
+    fitted, notes = adapt_state_dict(src, model.state_dict())
+    model.load_state_dict(fitted)
+    if verbose:
+        for n in notes:
+            print(f"--init: {n}")
+    return notes
+
+
 def side_opts(reset_opts, seed):
     """Alternate spawn sides by seed parity: with ship_0 always in the west the
     policy only learned that side (as ship_1 in the east it circled in place)."""
     opts = dict(reset_opts or {})
     opts["swap_sides"] = bool(seed % 2)
     return opts
+
+
+def torpedo_decided(event_log, winner) -> bool:
+    """True if ``winner`` sank the enemy with a torpedo hit (the warhead
+    itself or the magazine detonation it set off); fire / flooding sinks
+    are credited to whatever caused them, not counted here."""
+    return any(ev["type"] == "sink" and ev.get("by") == winner
+               and ev.get("weapon") == "torpedo" for ev in event_log)
 
 
 # ---------------------------------------------------------------------------
@@ -141,6 +212,9 @@ def collect(envs, seed_base, policy, opponent, steps, gamma, lam, static_opp=Fal
     ep_count = np.zeros((n_envs, 2), dtype=int)
     shots = np.zeros(2, dtype=int)
     hits = np.zeros(2, dtype=int)
+    torps = np.zeros(2, dtype=int)
+    torp_hits = np.zeros(2, dtype=int)
+    torp_wins = np.zeros(2, dtype=int)   # matches won with a torpedo in the final blow
 
     for t in range(steps):
         obs0 = np.stack([obs_prev[e][0] for e in range(n_envs)])
@@ -186,6 +260,12 @@ def collect(envs, seed_base, policy, opponent, steps, gamma, lam, static_opp=Fal
                         shots[AGENT_IDS.index(ev["agent"])] += 1
                     elif ev["type"] == "hit":
                         hits[AGENT_IDS.index(ev["by"])] += 1
+                    elif ev["type"] == "torpedo_launch":
+                        torps[AGENT_IDS.index(ev["agent"])] += 1
+                    elif ev["type"] == "torpedo_hit":
+                        torp_hits[AGENT_IDS.index(ev["agent"])] += 1
+                if winner in AGENT_IDS and torpedo_decided(env._world.event_log, winner):
+                    torp_wins[AGENT_IDS.index(winner)] += 1
                 s_ = seed_base + e + ep_seed[e] + 1
                 o, _ = env.reset(seed=s_, options=side_opts(reset_opts, s_))
                 ep_seed[e] += 1
@@ -244,6 +324,9 @@ def collect(envs, seed_base, policy, opponent, steps, gamma, lam, static_opp=Fal
         "opp_win_rate": float(ep_win[:, 1].sum()) / max(1, int(ep_count[:, 1].sum())),
         "shots_per_ep_policy": float(shots[0]) / max(1, int(ep_count[:, 0].sum())),
         "hits_per_ep_policy": float(hits[0]) / max(1, int(ep_count[:, 0].sum())),
+        "torps_per_ep_policy": float(torps[0]) / max(1, int(ep_count[:, 0].sum())),
+        "torp_hits_per_ep_policy": float(torp_hits[0]) / max(1, int(ep_count[:, 0].sum())),
+        "torp_wins_policy": int(torp_wins[0]),
         "mean_ep_len": float(ep_len[:, 0].mean()) if ep_count[:, 0].sum() else float(steps),
     }
     return pool, stats
@@ -337,9 +420,9 @@ def main():
     ap.add_argument("--no-part-damage", action="store_true",
                     help="turn off engine/rudder/turret/radar/flooding damage")
     ap.add_argument("--blind-fire-penalty", type=float, default=0.5,
-                    help="penalty per salvo fired while no enemy is in sight (radar / "
-                         "visual): teaches the policy to hold fire until it finds the "
-                         "enemy. 0 disables")
+                    help="penalty per salvo (and per torpedo) fired while no enemy is "
+                         "in sight (radar / visual / satellite): teaches the policy "
+                         "to hold fire until it finds the enemy. 0 disables")
     ap.add_argument("--aim-reward", type=float, default=0.02,
                     help="per-tick aiming shaping at the start (0 to disable); "
                          "ignored with --no-shaping")
@@ -371,7 +454,7 @@ def main():
                          "'goz') or 'armor=40,speed=10,turret=10,range=30,reload=10'; "
                          "the opponent stays random. Default: random every match")
     ap.add_argument("--ship-class", default="patrol",
-                    help="ship_0's class (naval/ships.py: patrol, supply)")
+                    help="ship_0's class (naval/ships.py: patrol, supply, cruiser)")
     ap.add_argument("--opp-class", default=None,
                     help="ship_1's class (self-play, random and target opponents); "
                          "default: same as --ship-class (mirror match)")
@@ -441,18 +524,10 @@ def main():
 
     policy = ActorCritic()
     if args.init:
+        # observation / action vector may have grown since that checkpoint:
+        # pad new inputs with zero weights, start new action heads on "hold"
         src = torch.load(args.init, map_location="cpu", weights_only=True)["policy"]
-        dst = policy.state_dict()
-        for k, v in src.items():
-            if k in dst and dst[k].shape != v.shape and v.dim() == 2 \
-                    and dst[k].shape[0] == v.shape[0] and dst[k].shape[1] > v.shape[1]:
-                # observation grew (new inputs appended at the end): keep the old
-                # weights, new inputs start at 0 so behaviour is unchanged
-                w = torch.zeros_like(dst[k])
-                w[:, :v.shape[1]] = v
-                src[k] = w
-                print(f"--init: padded {k} {tuple(v.shape)} -> {tuple(w.shape)}")
-        policy.load_state_dict(src)
+        load_compatible(policy, src)
     opponent = ActorCritic()
     opponent.load_state_dict(policy.state_dict())
     opponent.eval()

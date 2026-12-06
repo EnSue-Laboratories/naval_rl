@@ -79,6 +79,17 @@ def _make() -> Dict[str, np.ndarray]:
     t = np.arange(n) / SR
     s["clank"] = 0.3 * (np.sin(2 * np.pi * 310 * t) + 0.7 * np.sin(2 * np.pi * 523 * t)
                         + 0.4 * np.sin(2 * np.pi * 870 * t)) * _env(n, 0.001, 0.09)
+    # launch: compressed-air thump + a soft splash as the torpedo drops in
+    n = int(SR * 0.6)
+    t = np.arange(n) / SR
+    s["launch"] = (0.5 * np.sin(2 * np.pi * (90 - 40 * t) * t) * _env(n, 0.003, 0.08)
+                   + 0.35 * _lowpass(_noise(n, 9), 10) * _env(n, 0.05, 0.15))
+    # torpedo: deep underwater boom, then the water column coming down
+    n = int(SR * 3.2)
+    t = np.arange(n) / SR
+    s["torpedo"] = (1.0 * np.sin(2 * np.pi * (32 - 6 * t) * t) * _env(n, 0.01, 0.9)
+                    + 0.8 * _lowpass(_noise(n, 10), 40) * _env(n, 0.004, 0.6)
+                    + 0.45 * _lowpass(_noise(n, 11), 6) * _env(n, 0.35, 0.5))
     return {k: v.astype(np.float32) for k, v in s.items()}
 
 
@@ -105,8 +116,12 @@ def tick_sounds(tick: dict, small_gun: Iterable[str] = ()) -> List[str]:
         names.append("gun_small")
     if "miss" in types or "splash" in types:
         names.append("splash")
-    if "hit" in types:
+    if any(e["type"] == "hit" and e.get("weapon") != "torpedo" for e in evs):
         names.append("hit")
+    if "torpedo_launch" in types:
+        names.append("launch")
+    if "torpedo_hit" in types:
+        names.append("torpedo")
     if "detonation" in types or "sink" in types:
         names.append("big")
     if "ignite" in types:
@@ -157,7 +172,8 @@ SIDE = {"ship_0": "blue", "ship_1": "red"}
 # higher = more important; a side says at most one line per VOICE_GAP seconds
 PRIORITY = {"abandon": 9, "enemy_sunk": 9, "magazine": 9, "on_fire": 6, "flooding": 6,
             "engine": 5, "rudder": 5, "turret": 5, "radar": 5, "critical": 6,
-            "hit_taken": 4, "hit_enemy": 4, "spotted": 3, "fire": 1}
+            "hit_taken": 4, "hit_enemy": 4, "spotted": 3, "fire": 1,
+            "torpedo_warn": 7, "torpedo_away": 2}
 VOICE_GAP = 3.0   # game seconds between lines of one side
 LINE_TEXT = {
     "spotted": "Enemy contact!", "fire": "Fire!", "hit_enemy": "Direct hit!",
@@ -166,6 +182,7 @@ LINE_TEXT = {
     "radar": "Radar down!", "flooding": "We're taking on water!",
     "critical": "Hull critical!", "enemy_sunk": "Enemy ship sunk!",
     "abandon": "Abandon ship!", "magazine": "Enemy magazine detonated!",
+    "torpedo_warn": "Torpedo in the water!", "torpedo_away": "Torpedo away!",
 }
 
 
@@ -191,9 +208,13 @@ def voice_schedule(replay: dict) -> List[Tuple[int, str, str]]:
     visual = float(replay["config"].get("visual_range", 200.0))
     agents = replay.get("agents", {})
     sight = {}
-    for ag in ("ship_0", "ship_1"):   # per-class sight: radar, or eyes only
-        r = float((agents.get(ag) or {}).get("stats", {}).get("radar_range", radar))
-        sight[ag] = max(r, visual) if r > 0 else visual
+    for ag in ("ship_0", "ship_1"):   # per-class sight: satellite, radar, or eyes only
+        st = (agents.get(ag) or {}).get("stats", {})
+        r = float(st.get("radar_range", radar))
+        sight[ag] = (math.inf if st.get("satellite")
+                     else max(r, visual) if r > 0 else visual)
+    detect = float(replay["config"].get("torpedo_detect", 100.0))
+    warned = set()   # (torpedo id, ship) pairs already called out
     cands: Dict[int, Dict[str, List[str]]] = {}
 
     def add(i, agent, key):
@@ -210,6 +231,13 @@ def voice_schedule(replay: dict) -> List[Tuple[int, str, str]]:
                 if seen and not seen_prev[ag]:
                     add(i, ag, "spotted")
                 seen_prev[ag] = seen
+        for tp in tk.get("torpedoes", []):   # an enemy torpedo comes into view
+            for ag, s in ships.items():
+                if (ag == tp["owner"] or s["dead"] or (tp["id"], ag) in warned
+                        or math.hypot(tp["x"] - s["x"], tp["y"] - s["y"]) > detect):
+                    continue
+                warned.add((tp["id"], ag))
+                add(i, ag, "torpedo_warn")
         for ag, s in ships.items():
             mx = float(agents.get(ag, {}).get("stats", {}).get("max_hp", 1.0)) or 1.0
             if not s["dead"] and s["hp"] / mx < 0.25 and ag not in low:
@@ -228,6 +256,8 @@ def voice_schedule(replay: dict) -> List[Tuple[int, str, str]]:
                 add(i, e["agent"], e["part"])
             elif t == "detonation":
                 add(i, e["by"], "magazine")
+            elif t == "torpedo_launch":
+                add(i, e["agent"], "torpedo_away")
             elif t == "sink":
                 add(i, e["agent"], "abandon")
                 other = "ship_1" if e["agent"] == "ship_0" else "ship_0"
