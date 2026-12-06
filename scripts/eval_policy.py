@@ -16,6 +16,7 @@ Usage (from project root):
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import json
 import sys
 from pathlib import Path
@@ -89,10 +90,17 @@ def main():
                     help="evaluate under pure win/lose rewards")
     ap.add_argument("--record", action="store_true",
                     help="save one JSON replay per match")
+    ap.add_argument("--spawn-margin", type=float, default=None,
+                    help="spawn margin (gap = 1000 - 2*margin); default = full game (100)")
     ap.add_argument("--replays-dir", default=str(ROOT / "replays" / "eval"))
     args = ap.parse_args()
 
-    cfg = MatchConfig(shaping=not args.no_shaping)
+    ckpt_cfg = torch.load(args.ckpt, map_location="cpu", weights_only=True).get("cfg", {})
+    # the policy was trained deciding every `action_repeat` ticks: evaluate it the same way
+    cfg = MatchConfig(shaping=not args.no_shaping,
+                      action_repeat=int(ckpt_cfg.get("action_repeat", 1)))
+    if args.spawn_margin is not None:
+        cfg = dataclasses.replace(cfg, spawn_margin=args.spawn_margin)
     policy = load_policy(args.ckpt)
     opponent = None
     if args.against != "random":

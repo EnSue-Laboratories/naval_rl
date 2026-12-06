@@ -54,6 +54,10 @@ RADAR_RANGE = 450.0
 REWARD_WIN = 50.0
 REWARD_LOSE = -50.0
 HIT_REWARD_PER_DAMAGE = 0.05   # shaping: + per damage dealt, - per damage taken
+NEAR_MISS_REWARD = 0.5         # shaping: up to + this for a shell landing close to the enemy
+NEAR_MISS_RADIUS = 120.0       # px from the enemy hull centre; linear falloff to 0
+AIM_REWARD = 0.01              # shaping, per tick: up to + this while the turret points at a
+                               # radar-visible enemy AND the selected range matches its distance
 
 # ---- observation normalization -------------------------------------------
 VEL_NORM = 250.0        # px/s
@@ -97,7 +101,13 @@ class MatchConfig:
     reward_win: float = REWARD_WIN
     reward_lose: float = REWARD_LOSE
     hit_reward_per_damage: float = HIT_REWARD_PER_DAMAGE
+    near_miss_reward: float = NEAR_MISS_REWARD
+    near_miss_radius: float = NEAR_MISS_RADIUS
+    aim_reward: float = AIM_REWARD
     shaping: bool = True  # False = pure win/lose terminal reward only
+    timeout_hp_win: bool = False  # False: only a sink wins, timeout = draw.
+                                  # True: on timeout the higher HP ratio wins.
+    action_repeat: int = 1  # env.step() repeats an action this many ticks (decision rate)
 
     islands: Tuple[Tuple[float, float, float], ...] = ()  # (x, y, radius)
     spawn_margin: float = 100.0

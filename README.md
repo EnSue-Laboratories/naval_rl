@@ -72,10 +72,14 @@ Flags: `--no-shaping` (pure win/lose terminal rewards), `--islands`
   turret(10–30) / range(10–30) / reload(10–30), validated at match
   start (`Loadout.validate`), random per match or pinned via
   `reset(options={'loadouts': ...})`.
-- **Single victory rule**: sink the enemy → win. On timeout → win by
-  remaining-HP ratio (equal → draw). Terminal reward ±50 either way
-  (draw 0). Shaping hit rewards (+0.05 per damage point) are optional
-  and meant to be phased out: `MatchConfig(shaping=False)`.
+- **Single victory rule**: sinking the enemy is the only way to win;
+  timeout = draw (`timeout_hp_win=True` restores "higher HP ratio wins").
+  Terminal reward ±`reward_win` (draw 0).
+- Shaping (optional, phased out with `MatchConfig(shaping=False)`):
+  +0.05 per damage point dealt (− taken), up to +0.5 for a near miss within
+  120 px of the enemy, and up to +`aim_reward` per tick while the turret
+  points at a radar-visible enemy with the matching range level.
+- `action_repeat` (default 1; training uses 5): ticks per `env.step()`.
 
 ## Interface
 
@@ -89,13 +93,14 @@ Flags: `--no-shaping` (pure win/lose terminal rewards), `--islands`
 | 3 | range level | 0..4 (aimed impact distance) |
 | 4 | fire | 0 hold, 1 fire (if reload ready) |
 
-**Observation** — `Box((79,), float32)`, all normalized; layout table in
+**Observation** — `Box((83,), float32)`, all normalized; layout table in
 `naval/env.py` (`OBS_DOC`): own pos/vel/heading/hp/reload (8), turret
 rel-angle + range level + max range (4), radar enemy block with
-*relative* velocity (7), up to 6 own shells and up to 6 enemy shells
+*relative* velocity and aim helpers (enemy bearing vs turret, distance,
+distance minus selected aim distance) (11), up to 6 own shells and up to 6 enemy shells
 within radar (5 each: position, impact point, time to impact).
 
-**State** — `Box((158,))`: concatenation of both agents' observations
+**State** — `Box((166,))`: concatenation of both agents' observations
 (PPO self-play can train a single policy on `state()` if desired).
 
 **Replays** — `replays/naval_<seed>.json`: config, both loadouts, and

@@ -186,7 +186,11 @@ class World:
                         events.append({"type": "sink", "agent": t_a,
                                        "by": sh.owner, "x": ts.x, "y": ts.y})
             if not hit_any:
-                events.append({"type": "miss", "agent": sh.owner, "x": sh.x, "y": sh.y})
+                near = [math.hypot(sh.x - ts.x, sh.y - ts.y)
+                        for t_a, ts in self.ships.items()
+                        if t_a != sh.owner and not ts.dead]
+                events.append({"type": "miss", "agent": sh.owner, "x": sh.x, "y": sh.y,
+                               "miss_dist": round(min(near), 2) if near else None})
         self.shells = keep
 
     def _step_ships(self, dt: float) -> None:
