@@ -505,12 +505,16 @@ class Viewer:
             bx = int(x + 26) if side == "blue" else int(x - 26 - w_)
             by = int(y - 70)
             col = AGENT_COLORS[side_agent[side]]
-            bub = pygame.Surface((w_, h_), pygame.SRCALPHA)
-            a = int(235 * (1 - max(0.0, age - 0.7) / 0.3))
-            pygame.draw.rect(bub, (240, 244, 248, a), (0, 0, w_, h_), border_radius=6)
-            pygame.draw.rect(bub, col + (a,), (0, 0, w_, h_), 2, border_radius=6)
-            img.set_alpha(a)
+            a = int(255 * (1 - max(0.0, age - 0.7) / 0.3))
+            # draw the bubble opaque, then fade the whole thing (fading the
+            # text surface separately left an empty grey box)
+            bub = pygame.Surface((w_, h_))
+            bub.fill((0, 0, 0))
+            bub.set_colorkey((0, 0, 0))
+            pygame.draw.rect(bub, (240, 244, 248), (0, 0, w_, h_), border_radius=6)
+            pygame.draw.rect(bub, col, (0, 0, w_, h_), 2, border_radius=6)
             bub.blit(img, (6, 4))
+            bub.set_alpha(a)
             surf.blit(bub, (bx, by))
             tail_x = bx if side == "blue" else bx + w_
             pygame.draw.line(surf, col, (tail_x, by + h_ - 4), (int(x), int(y - 14)), 2)
