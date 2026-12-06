@@ -5,7 +5,7 @@
     python viewer/replay_viewer.py replays/naval_7.json
 
 Keys: SPACE play/pause, LEFT/RIGHT step 1 tick (Shift = 10), R restart,
-      O radar circles, 1..5 speed 0.25/0.5/1/2/4x, Q/ESC quit.
+      O radar circles, A aim markers, 1..5 speed 0.25/0.5/1/2/4x, Q/ESC quit.
 Headless smoke test:
     SDL_VIDEODRIVER=dummy python viewer/replay_viewer.py replays/naval_7.json --auto-quit 60
 """
@@ -15,6 +15,7 @@ import argparse
 import glob
 import json
 import math
+import random
 import sys
 from pathlib import Path
 
@@ -29,16 +30,17 @@ SEA = (11, 30, 45)
 GRID = (18, 44, 66)
 ISLAND = (96, 90, 66)
 SHELL_COLOR = (250, 210, 90)
-SHELL_TRAIL = (140, 120, 60)
 RADAR_COLOR = (40, 90, 120)
 OUTLINE = (230, 235, 240)
 SUNKEN = (70, 70, 70)
 AGENT_COLORS = {"ship_0": (90, 160, 255), "ship_1": (255, 96, 96)}
-EVENT_COLORS = {
-    "hit": (255, 150, 40), "splash": (200, 220, 240),
-    "miss": (120, 140, 160), "sink": (255, 60, 60), "fire": (250, 230, 120),
-}
-EVENT_LIFE = 5  # ticks an event marker stays visible
+FLASH_TICKS = 6      # muzzle flash + smoke
+SPLASH_TICKS = 14    # water splash rings / spray
+EXPLO_TICKS = 18     # hit / sink explosion
+SINK_TICKS = 40      # ship going down
+SHAKE_TICKS = 6      # screen shake after a hit
+WAKE_TICKS = 60      # wake trail length
+POST_TICKS = 50      # keep animating this long after the last tick (sinking)
 
 
 class Viewer:
@@ -52,7 +54,11 @@ class Viewer:
         self.playing = True
         self.speed = 1.0
         self.show_radar = True
+        self.show_aim = True
+        self._world_surf = None
+        self._fx_surf = None
         self._acc = 0.0
+        self.post = 0   # ticks played past the last replay tick (end effects)
         self._font = None
 
     # -- playback ---------------------------------------------------------
@@ -64,82 +70,284 @@ class Viewer:
         steps = int(self._acc)
         if steps > 0:
             self._acc -= steps
+            over = self.i + steps - (self.n - 1)
             self.i = min(self.n - 1, self.i + steps)
-            if self.i >= self.n - 1:
-                self.playing = False
+            if over > 0:
+                self.post = min(POST_TICKS, self.post + over)
+                if self.post >= POST_TICKS:
+                    self.playing = False
 
     # -- drawing ----------------------------------------------------------
     def draw(self, surf: pygame.Surface, scale: float) -> None:
         cfg = self.cfg
         tick = self.ticks[self.i]
-        surf.fill(SEA)
-        for x in range(0, int(cfg["map_size"]) + 1, 100):
-            sx, sy = x * scale, WIN_H - x * scale
-            pygame.draw.line(surf, GRID, (sx, 0), (sx, WIN_H))
-            pygame.draw.line(surf, GRID, (0, sy), (WIN_W, sy))
+        dt_cfg = float(cfg.get("dt") or 0.1)
+        vi = self.i + (self.post if self.i == self.n - 1 else 0)   # effect clock
+        self._vi = vi
+        t_now = vi * dt_cfg
 
         def P(wx: float, wy: float):
             return (wx * scale, WIN_H - wy * scale)  # world y-up -> screen y-down
 
-        for ix, iy, ir in cfg.get("islands", []):
-            pygame.draw.circle(surf, ISLAND, P(float(ix), float(iy)), ir * scale)
+        # screen shake from recent hits / sinks
+        shake = 0.0
+        for j in range(max(0, self.i - SHAKE_TICKS), self.i + 1):
+            for ev in self.ticks[j]["events"]:
+                if ev["type"] in ("hit", "sink"):
+                    k = (1.0 if ev["type"] == "sink" else 0.45)
+                    shake = max(shake, k * (1 - (vi - j) / SHAKE_TICKS))
+        world = self._world_surf
+        if world is None or world.get_size() != surf.get_size():
+            world = self._world_surf = pygame.Surface(surf.get_size())
+        self._draw_sea(world, scale, t_now)
+        fx = self._fx_surf
+        if fx is None or fx.get_size() != surf.get_size():
+            fx = self._fx_surf = pygame.Surface(surf.get_size(), pygame.SRCALPHA)
+        fx.fill((0, 0, 0, 0))
 
-        # shells (behind ships)
+        for ix, iy, ir in cfg.get("islands", []):
+            c = P(float(ix), float(iy))
+            pygame.draw.circle(world, (180, 170, 120), c, ir * scale + 3)
+            pygame.draw.circle(world, ISLAND, c, ir * scale)
+
+        self._draw_wakes(fx, P, scale)
+        self._draw_oil(fx, P, scale)
+        self._draw_events_under(fx, P, scale)
+        world.blit(fx, (0, 0))
+        fx.fill((0, 0, 0, 0))
+
+        # shells: glowing tracers
         for sh in tick["shells"]:
             x, y = P(sh["x"], sh["y"])
-            tx, ty = P(sh["x"] - sh["vx"] * 0.2, sh["y"] - sh["vy"] * 0.2)
-            pygame.draw.line(surf, SHELL_TRAIL, (tx, ty), (x, y), 2)
-            pygame.draw.circle(surf, SHELL_COLOR, (int(x), int(y)), 3)
-            if "tx" in sh:  # v2 replays: aimed impact point
+            tx, ty = P(sh["x"] - sh["vx"] * 0.06, sh["y"] - sh["vy"] * 0.06)
+            pygame.draw.line(fx, (255, 170, 60, 110), (tx, ty), (x, y), 4)
+            pygame.draw.line(fx, (255, 240, 180, 230), (tx, ty), (x, y), 2)
+            pygame.draw.circle(fx, (255, 250, 220, 255), (int(x), int(y)), 2)
+            if self.show_aim and "tx" in sh:  # aimed impact point
                 ix, iy = P(sh["tx"], sh["ty"])
-                c = AGENT_COLORS.get(sh["owner"], SHELL_COLOR)
-                pygame.draw.line(surf, c, (ix - 4, iy - 4), (ix + 4, iy + 4), 1)
-                pygame.draw.line(surf, c, (ix - 4, iy + 4), (ix + 4, iy - 4), 1)
+                c = AGENT_COLORS.get(sh["owner"], SHELL_COLOR) + (150,)
+                pygame.draw.line(fx, c, (ix - 4, iy - 4), (ix + 4, iy + 4), 1)
+                pygame.draw.line(fx, c, (ix - 4, iy + 4), (ix + 4, iy - 4), 1)
 
-        # event markers (recent ticks)
-        for j in range(max(0, self.i - EVENT_LIFE + 1), self.i + 1):
-            for ev in self.ticks[j]["events"]:
-                if "x" not in ev:
-                    continue
-                age = self.i - j
-                col = EVENT_COLORS.get(ev["type"], (255, 255, 255))
-                r = 2 if ev["type"] == "fire" else 4 + 3 * age
-                x, y = P(ev["x"], ev["y"])
-                pygame.draw.circle(surf, col, (int(x), int(y)), int(r))
-
-        # ships
         agents = self.replay.get("agents", {})
         for s in tick["ships"]:
-            color = AGENT_COLORS.get(s["agent"], (200, 200, 200))
-            x, y = P(s["x"], s["y"])
-            if self.show_radar and not s["dead"]:
-                rr = float(cfg.get("radar_range", 450.0)) * scale
-                pygame.draw.circle(surf, RADAR_COLOR, (int(x), int(y)), int(rr), 1)
-            h = s["heading"]
-            ch, shh = math.cos(h), math.sin(h)
-            local = [(24, 0), (8, 11), (-18, 9), (-18, -9), (8, -11)]
-            pts = [P(s["x"] + lx * ch - ly * shh, s["y"] + lx * shh + ly * ch)
-                   for lx, ly in local]
-            if s["dead"]:
-                pygame.draw.polygon(surf, SUNKEN, pts)
-            else:
-                pygame.draw.polygon(surf, color, pts)
-                pygame.draw.polygon(surf, OUTLINE, pts, 1)
-            tb = s.get("turret", h)
-            tx, ty = P(s["x"] + 20 * math.cos(tb), s["y"] + 20 * math.sin(tb))
-            pygame.draw.line(surf, OUTLINE, (int(x), int(y)), (int(tx), int(ty)), 2)
-            # HP bar
-            stats = agents.get(s["agent"], {}).get("stats", {})
-            maxhp = float(stats.get("max_hp", 1.0)) or 1.0
-            frac = max(0.0, s["hp"] / maxhp)
-            bw, bx, by = 44, int(x - 22), int(y - 34)
-            pygame.draw.rect(surf, (40, 40, 40), (bx, by, bw, 5))
-            pygame.draw.rect(surf, color, (bx, by, int(bw * frac), 5))
-            pygame.draw.rect(surf, OUTLINE, (bx, by, bw, 5), 1)
+            self._draw_ship(world, fx, s, agents, P, scale, t_now)
+        self._draw_events_over(fx, P, scale)
+        world.blit(fx, (0, 0))
 
-        # HUD
+        ox = oy = 0
+        if shake > 0:
+            r = _rng(vi, 99)
+            ox, oy = (int(round((r.random() - 0.5) * 10 * shake)),
+                      int(round((r.random() - 0.5) * 10 * shake)))
+        surf.fill(SEA)
+        surf.blit(world, (ox, oy))
+        self._draw_hud(surf, tick)
+
+    # -- sea ------------------------------------------------------------------
+    def _draw_sea(self, surf, scale, t):
+        surf.fill(SEA)
+        size = float(self.cfg["map_size"])
+        for x in range(0, int(size) + 1, 100):
+            sx, sy = x * scale, WIN_H - x * scale
+            pygame.draw.line(surf, GRID, (sx, 0), (sx, WIN_H))
+            pygame.draw.line(surf, GRID, (0, sy), (WIN_W, sy))
+        # drifting wave glints (deterministic, keyed on time)
+        r = _rng(0, 7)
+        for _ in range(140):
+            bx, by, ph = r.random() * WIN_W, r.random() * WIN_H, r.random() * 6.283
+            a = 0.5 + 0.5 * math.sin(t * 1.3 + ph)
+            x = (bx + t * 6.0) % WIN_W
+            c = (int(SEA[0] + 25 * a), int(SEA[1] + 40 * a), int(SEA[2] + 50 * a))
+            pygame.draw.line(surf, c, (x, by), (x + 6 + 4 * a, by), 1)
+
+    # -- wakes / oil ----------------------------------------------------------
+    def _draw_wakes(self, fx, P, scale):
+        n = WAKE_TICKS
+        lo = max(0, self.i - n)
+        for idx in range(2):
+            prev = None
+            for j in range(lo, self.i + 1, 2):
+                s = self.ticks[j]["ships"][idx]
+                if s["dead"]:
+                    prev = None
+                    continue
+                spd = math.hypot(s["vx"], s["vy"])
+                if spd < 1.0:
+                    prev = None
+                    continue
+                age = (self.i - j) / n
+                h = s["heading"]
+                bx, by = s["x"] - 16 * math.cos(h), s["y"] - 16 * math.sin(h)
+                spread = 4 + 22 * age
+                nx, ny = -math.sin(h), math.cos(h)
+                l = P(bx + nx * spread, by + ny * spread)
+                r = P(bx - nx * spread, by - ny * spread)
+                a = int(120 * (1 - age) * min(1.0, spd / 10.0))
+                if prev is not None and a > 0:
+                    pygame.draw.line(fx, (210, 230, 245, a), prev[0], l, 2)
+                    pygame.draw.line(fx, (210, 230, 245, a), prev[1], r, 2)
+                prev = (l, r)
+
+    def _draw_oil(self, fx, P, scale):
+        for j in range(0, self.i + 1):
+            for ev in self.ticks[j]["events"]:
+                if ev["type"] != "sink":
+                    continue
+                age = (self._vi - j)
+                rad = min(70.0, 12 + age * 0.8) * scale
+                x, y = P(ev["x"], ev["y"])
+                pygame.draw.circle(fx, (20, 18, 14, 140), (int(x), int(y)), int(rad))
+                pygame.draw.circle(fx, (80, 60, 110, 60), (int(x), int(y)), int(rad), 2)
+
+    # -- events ---------------------------------------------------------------
+    def _recent(self, life):
+        for j in range(max(0, self._vi - life + 1), self.i + 1):
+            for k, ev in enumerate(self.ticks[j]["events"]):
+                yield j, k, ev, self._vi - j
+
+    def _draw_events_under(self, fx, P, scale):
+        for j, k, ev, age in self._recent(SPLASH_TICKS):
+            if ev["type"] not in ("miss", "splash") or "x" not in ev:
+                continue
+            f = age / SPLASH_TICKS
+            x, y = P(ev["x"], ev["y"])
+            for ring in range(2):
+                rr = 8 + 34 * f - ring * 10
+                if rr > 1:
+                    pygame.draw.circle(fx, (220, 235, 250, int(180 * (1 - f))),
+                                       (int(x), int(y)), int(rr), 2)
+            r = _rng(j, k)
+            for _ in range(10):   # spray droplets arcing out and falling back
+                ang, sp = r.random() * 6.283, 10 + r.random() * 22
+                d = sp * f * 2.2
+                lift = 22 * math.sin(min(1.0, f * 1.6) * math.pi)
+                px = x + math.cos(ang) * d
+                py = y + math.sin(ang) * d * 0.6 - lift * (0.5 + r.random())
+                pygame.draw.circle(fx, (235, 245, 255, int(220 * (1 - f))),
+                                   (int(px), int(py)), 2)
+
+    def _draw_events_over(self, fx, P, scale):
+        for j, k, ev, age in self._recent(EXPLO_TICKS):
+            if "x" not in ev:
+                continue
+            x, y = P(ev["x"], ev["y"])
+            typ = ev["type"]
+            r = _rng(j, k)
+            if typ == "fire" and age < FLASH_TICKS:
+                f = age / FLASH_TICKS
+                ship = self.ticks[j]["ships"][0 if ev["agent"] == "ship_0" else 1]
+                tb = ship.get("turret", ship["heading"])
+                mx, my = P(ev["x"] + 22 * math.cos(tb), ev["y"] + 22 * math.sin(tb))
+                if age == 0:
+                    pygame.draw.circle(fx, (255, 255, 210, 255), (int(mx), int(my)), 9)
+                pygame.draw.circle(fx, (255, 190, 80, int(200 * (1 - f))),
+                                   (int(mx), int(my)), int(5 + 9 * (1 - f)))
+                for n in range(4):   # smoke puffs drifting forward
+                    d = 6 + n * 5 + f * 10
+                    sx_ = mx + math.cos(-tb) * d * 0.4 + (r.random() - 0.5) * 6
+                    sy_ = my + math.sin(-tb) * d * 0.4 + (r.random() - 0.5) * 6
+                    pygame.draw.circle(fx, (170, 170, 170, int(110 * (1 - f))),
+                                       (int(sx_), int(sy_)), int(3 + 6 * f))
+            elif typ in ("hit", "sink"):
+                big = typ == "sink"
+                life = EXPLO_TICKS if big else EXPLO_TICKS * 2 // 3
+                if age >= life:
+                    continue
+                f = age / life
+                core = (44 if big else 20) * (0.6 + f)
+                pygame.draw.circle(fx, (255, 120, 30, int(200 * (1 - f))),
+                                   (int(x), int(y)), int(core))
+                pygame.draw.circle(fx, (255, 230, 150, int(255 * max(0, 1 - 2 * f))),
+                                   (int(x), int(y)), int(core * 0.55))
+                pygame.draw.circle(fx, (255, 200, 120, int(160 * (1 - f))),
+                                   (int(x), int(y)), int(core * 1.6 + 10 * f), 2)
+                for _ in range(26 if big else 12):   # debris
+                    ang, sp = r.random() * 6.283, 25 + r.random() * (90 if big else 45)
+                    d = sp * f
+                    px, py = x + math.cos(ang) * d, y + math.sin(ang) * d
+                    col = (255, 200, 90) if r.random() < 0.5 else (60, 50, 45)
+                    pygame.draw.circle(fx, col + (int(255 * (1 - f)),),
+                                       (int(px), int(py)), 2 if r.random() < 0.7 else 3)
+
+    # -- ships ----------------------------------------------------------------
+    def _sink_age(self, agent):
+        for j in range(self.i, -1, -1):
+            for ev in self.ticks[j]["events"]:
+                if ev["type"] == "sink" and ev["agent"] == agent:
+                    return self._vi - j
+        return None
+
+    def _draw_ship(self, world, fx, s, agents, P, scale, t_now):
+        cfg = self.cfg
+        color = AGENT_COLORS.get(s["agent"], (200, 200, 200))
+        x, y = P(s["x"], s["y"])
+        h = s["heading"]
+        ch, shh = math.cos(h), math.sin(h)
+        stats = agents.get(s["agent"], {}).get("stats", {})
+        maxhp = float(stats.get("max_hp", 1.0)) or 1.0
+        frac = max(0.0, s["hp"] / maxhp)
+        sunk = 0.0
+        if s["dead"]:
+            age = self._sink_age(s["agent"]) or SINK_TICKS
+            sunk = min(1.0, age / SINK_TICKS)
+            if sunk >= 1.0:
+                return
+        if self.show_radar and not s["dead"]:
+            rr = float(cfg.get("radar_range", 450.0)) * scale
+            sweep = (t_now * 2.0) % 6.283
+            pygame.draw.circle(fx, RADAR_COLOR + (90,), (int(x), int(y)), int(rr), 1)
+            ex, ey = x + math.cos(sweep) * rr, y - math.sin(sweep) * rr
+            pygame.draw.line(fx, RADAR_COLOR + (70,), (x, y), (ex, ey), 1)
+        k = (1.0 - 0.5 * sunk)   # shrink as it goes down
+        local = [(24, 0), (8, 11), (-18, 9), (-18, -9), (8, -11)]
+        pts = [P(s["x"] + k * (lx * ch - ly * shh), s["y"] + k * (lx * shh + ly * ch))
+               for lx, ly in local]
+        if s["dead"]:
+            a = int(255 * (1 - sunk))
+            pygame.draw.polygon(fx, SUNKEN + (a,), pts)
+            r = _rng(self._vi, 5)
+            for _ in range(8):   # bubbles
+                bx = x + (r.random() - 0.5) * 30
+                by = y + (r.random() - 0.5) * 30
+                pygame.draw.circle(fx, (220, 235, 250, int(160 * (1 - sunk))),
+                                   (int(bx), int(by)), 2, 1)
+            return
+        pygame.draw.polygon(world, color, pts)
+        pygame.draw.polygon(world, OUTLINE, pts, 1)
+        tb = s.get("turret", h)
+        tx, ty = P(s["x"] + 20 * math.cos(tb), s["y"] + 20 * math.sin(tb))
+        pygame.draw.circle(world, OUTLINE, (int(x), int(y)), 4)
+        pygame.draw.line(world, OUTLINE, (int(x), int(y)), (int(tx), int(ty)), 3)
+        # damage: smoke below 60% HP, fire below 30%
+        if frac < 0.6:
+            r = _rng(0, hash(s["agent"]) & 0xFFFF)
+            n = 8 if frac < 0.3 else 5
+            for m in range(n):
+                ph = (t_now * 0.9 + m / n) % 1.0
+                drift = 10 + 50 * ph
+                sx_ = x + (r.random() - 0.5) * 8 - drift * 0.6
+                sy_ = y - drift
+                g = 60 if frac < 0.3 else 120
+                pygame.draw.circle(fx, (g, g, g, int(150 * (1 - ph))),
+                                   (int(sx_), int(sy_)), int(4 + 8 * ph))
+            if frac < 0.3:
+                fl = 0.5 + 0.5 * math.sin(t_now * 25 + hash(s["agent"]) % 7)
+                pygame.draw.circle(fx, (255, 140, 40, int(160 + 80 * fl)),
+                                   (int(x - 4), int(y + 2)), int(4 + 3 * fl))
+                pygame.draw.circle(fx, (255, 230, 120, 220), (int(x - 4), int(y + 2)), 2)
+        # HP bar
+        bw, bx, by = 44, int(x - 22), int(y - 34)
+        pygame.draw.rect(world, (40, 40, 40), (bx, by, bw, 5))
+        hc = color if frac > 0.3 else (255, 80, 60)
+        pygame.draw.rect(world, hc, (bx, by, int(bw * frac), 5))
+        pygame.draw.rect(world, OUTLINE, (bx, by, bw, 5), 1)
+
+    # -- HUD ------------------------------------------------------------------
+    def _draw_hud(self, surf, tick):
         if self._font is None:
             self._font = pygame.font.SysFont("Menlo", 14)
+            self._big = pygame.font.SysFont("Menlo", 40, bold=True)
         hud = pygame.Surface((WIN_W, 22), flags=pygame.SRCALPHA)
         hud.fill((0, 0, 0, 140))
         surf.blit(hud, (0, 0))
@@ -148,11 +356,20 @@ class Viewer:
                 f"speed {self.speed:g}x  {state}")
         surf.blit(self._font.render(text, True, (220, 230, 240)), (8, 4))
         res = self.result
-        if res and self.i == self.n - 1:
+        if res and self.i == self.n - 1 and self.post >= POST_TICKS // 2:
             winner = res.get("winner")
-            end = f"WINNER: {winner}" if winner else f"DRAW ({res.get('reason')})"
-            s2 = self._font.render(end, True, (250, 220, 120))
-            surf.blit(s2, (WIN_W - s2.get_width() - 8, 4))
+            end = f"{winner} WINS" if winner else f"DRAW ({res.get('reason')})"
+            col = AGENT_COLORS.get(winner, (250, 220, 120))
+            s2 = self._big.render(end, True, col)
+            shadow = self._big.render(end, True, (0, 0, 0))
+            cx, cy = WIN_W // 2 - s2.get_width() // 2, WIN_H // 2 - s2.get_height() // 2
+            surf.blit(shadow, (cx + 2, cy + 2))
+            surf.blit(s2, (cx, cy))
+
+
+def _rng(a: int, b: int) -> random.Random:
+    """Deterministic per-effect RNG so stepping back and forth redraws the same."""
+    return random.Random(a * 1_000_003 + b)
 
 
 def pick_replay(explicit: str | None) -> str:
@@ -194,15 +411,18 @@ def main() -> None:
             elif k == pygame.K_SPACE:
                 viewer.playing = not viewer.playing
             elif k == pygame.K_r:
-                viewer.i, viewer._acc = 0, 0.0
+                viewer.i, viewer._acc, viewer.post = 0, 0.0, 0
                 viewer.playing = True
             elif k == pygame.K_LEFT:
                 viewer.i = max(0, viewer.i - (10 if e.mod & pygame.KMOD_SHIFT else 1))
+                viewer.post = 0
             elif k == pygame.K_RIGHT:
                 viewer.i = min(viewer.n - 1,
                                viewer.i + (10 if e.mod & pygame.KMOD_SHIFT else 1))
             elif k == pygame.K_o:
                 viewer.show_radar = not viewer.show_radar
+            elif k == pygame.K_a:
+                viewer.show_aim = not viewer.show_aim
             elif k in (pygame.K_1, pygame.K_2, pygame.K_3, pygame.K_4, pygame.K_5):
                 viewer.speed = {pygame.K_1: 0.25, pygame.K_2: 0.5, pygame.K_3: 1.0,
                                  pygame.K_4: 2.0, pygame.K_5: 4.0}[k]

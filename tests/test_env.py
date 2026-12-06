@@ -5,7 +5,7 @@ import math
 import numpy as np
 import pytest
 
-from naval.config import MatchConfig
+from naval.config import MatchConfig, VEL_NORM
 from naval.env import ACTION_SHAPE, OBS_DIM, NavalParallelEnv
 from naval.loadout import Loadout
 
@@ -163,7 +163,8 @@ def test_sink_terminates_match(tmp_path):
 
 
 def _world_env(gap, seed=0, **cfg_kw):
-    cfg = MatchConfig(shaping=False, spawn_margin=(1000.0 - gap) / 2.0, **cfg_kw)
+    cfg_kw.setdefault("shaping", False)
+    cfg = MatchConfig(spawn_margin=(1000.0 - gap) / 2.0, **cfg_kw)
     env = NavalParallelEnv(cfg, record_replays=False)
     env.reset(seed=seed, options={"loadouts": PINNED})
     for sh in env._world.ships.values():   # guns loaded at t=0 for these unit tests
@@ -221,14 +222,14 @@ def test_turn_left_is_counter_clockwise():
 
 def test_relative_enemy_velocity_and_enemy_shells_observed():
     env = _world_env(300.0, base_spread=0.0, spread_per_px=0.0, range_spread_frac=0.0)
-    for _ in range(5):   # ship_0 accelerates, ship_1 fires towards ship_0
+    for _ in range(2):   # ship_0 accelerates, ship_1 fires (shell still in flight)
         obs, *_ = env.step({"ship_0": np.array([2, 1, 1, 0, 0]),
                             "ship_1": np.array([1, 1, 1, 0, 1])})
     w = env._world
     s0, s1 = w.ships["ship_0"], w.ships["ship_1"]
     o = obs["ship_0"]
     assert o[12] == 1.0
-    assert abs(o[15] - (s1.vx - s0.vx) / 250.0) < 1e-5
+    assert abs(o[15] - (s1.vx - s0.vx) / VEL_NORM) < 1e-5
     # aim helpers: ship_1 is dead ahead of ship_0's turret (both face each other)
     assert abs(o[19]) < 1e-3 and o[20] > 0.999
     d = math.hypot(s1.x - s0.x, s1.y - s0.y)
@@ -295,3 +296,23 @@ def test_timeout_is_draw_unless_hp_rule_enabled():
             _, _, _, _, info = env.step({a: np.array([1, 1, 1, 0, 0])
                                          for a in env.possible_agents})
         assert info["ship_0"]["winner"] == expect
+
+
+def test_approach_reward_is_potential_based_and_flat_when_engaged():
+    """Closing in from far away pays the potential change; inside engage_dist
+    (or when nothing moves) it pays nothing, so it cannot be farmed."""
+    kw = dict(shaping=True, aim_reward=0.0, near_miss_reward=0.0,
+              hit_reward_per_damage=0.0, approach_reward=1.0, engage_dist=300.0)
+    far = _world_env(800.0, **kw)
+    p0 = far._approach_potential("ship_0")
+    total = 0.0
+    for _ in range(30):   # ship_0 accelerates towards ship_1, which holds
+        _, r, *_ = far.step({"ship_0": np.array([2, 1, 1, 0, 0]),
+                             "ship_1": np.array([1, 1, 1, 0, 0])})
+        total += r["ship_0"]
+    assert total > 0.0
+    assert abs(total - (far._approach_potential("ship_0") - p0)) < 1e-9
+    near = _world_env(200.0, **kw)
+    _, r, *_ = near.step({"ship_0": np.array([2, 1, 1, 0, 0]),
+                          "ship_1": np.array([1, 1, 1, 0, 0])})
+    assert r["ship_0"] == 0.0

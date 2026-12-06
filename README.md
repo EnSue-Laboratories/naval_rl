@@ -39,6 +39,7 @@ python3 -m venv .venv
 .venv/bin/python scripts/play_random.py --matches 5 --seed 1
 .venv/bin/python viewer/replay_viewer.py        # newest replay
 .venv/bin/python viewer/replay_viewer.py replays/naval_1.json
+# viewer keys: SPACE pause, ←/→ step, R restart, 1-5 speed, O radar, A aim ✕, Q quit
 .venv/bin/python -m pytest tests/ -q
 ```
 
@@ -49,6 +50,10 @@ Flags: `--no-shaping` (pure win/lose terminal rewards), `--islands`
 
 - Continuous 2D sea, square bounds `map_size` (default 1000²), optional
   circular island obstacles; tick = `dt` (0.1 s), match clock 120 s.
+- **Real-world scale**: 1 px ≈ 1.3 m (map ≈ 1.3 km). Speeds follow a 76 mm
+  gun vs a patrol boat: shells 500 px/s (≈ 650 m/s average), boats 12–18 px/s
+  top speed (≈ 30–45 kn, set by the speed points). Shells are ~35× faster
+  than ships, so dodging does little; accuracy and armor decide fights.
 - Ships have inertia: thrust along the bow with linear drag; the bow
   turns at a fixed rate. Movement action: throttle (decel/hold/accel)
   + turn (left/hold/right).
@@ -57,8 +62,8 @@ Flags: `--no-shaping` (pure win/lose terminal rewards), `--islands`
 - Firing is **aimed artillery**: the shot goes along the current turret
   angle to an impact point at the selected **range level** (5 levels =
   50/62.5/75/87.5/100 % of the ship's max range, 350–550 px by loadout).
-  The shell flies at a fixed `shell_speed` (180 px/s), so a far target
-  needs lead. It cannot hit anything mid-flight; it explodes at the impact
+  The shell flies at a fixed `shell_speed` (500 px/s, ≤ 1.1 s of flight),
+  so a moving target needs a little lead. It cannot hit anything mid-flight; it explodes at the impact
   point and damages any enemy hull within `splash_radius`. Islands still
   block shells in flight.
 - Error depends only on the shooter's choices: bearing spread =
@@ -76,9 +81,11 @@ Flags: `--no-shaping` (pure win/lose terminal rewards), `--islands`
   timeout = draw (`timeout_hp_win=True` restores "higher HP ratio wins").
   Terminal reward ±`reward_win` (draw 0).
 - Shaping (optional, phased out with `MatchConfig(shaping=False)`):
-  +0.05 per damage point dealt (− taken), up to +0.5 for a near miss within
-  120 px of the enemy, and up to +`aim_reward` per tick while the turret
-  points at a radar-visible enemy with the matching range level.
+  +`hit_reward_per_damage` per damage point dealt (− taken), up to +0.5 for
+  a near miss within 120 px of the enemy, up to +`aim_reward` per tick while
+  the turret points at a radar-visible enemy with the matching range level,
+  and `approach_reward` × (potential change) for closing in while farther
+  than `engage_dist` (potential-based, so it cannot be farmed).
 - `action_repeat` (default 1; training uses 5): ticks per `env.step()`.
 
 ## Interface
