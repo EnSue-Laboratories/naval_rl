@@ -1,4 +1,5 @@
-"""Deterministic match simulation: ships, turrets, shells, torpedoes, islands, damage.
+"""Deterministic match simulation: ships, turrets, shells, torpedoes, missiles,
+islands, damage.
 
 All randomness (shell spread) is drawn from a single ``numpy.random.Generator``
 passed in at construction, so a fixed seed + fixed action stream fully
@@ -17,8 +18,8 @@ from .config import (PART_CHANCE, PART_DURATION, PARTS, RANGE_LEVELS, MatchConfi
 from .loadout import Loadout
 from .ships import ShipClass, get_class
 
-#: (throttle, turn, turret, range_level, fire, launch) — "hold everything"
-HOLD_ACTION = (1, 1, 1, 0, 0, 0)
+#: (throttle, turn, turret, range_level, fire, launch, missile) — "hold everything"
+HOLD_ACTION = (1, 1, 1, 0, 0, 0, 0)
 
 
 @dataclass
@@ -66,6 +67,48 @@ class Torpedo:
         return self.speed * math.sin(self.heading)
 
 
+@dataclass
+class Missile:
+    """A homing missile (``kind`` "missile") or interceptor ("interceptor").
+
+    A missile flies at ``speed`` and turns towards its ``target`` ship
+    (pure pursuit, at most ``turn_rate`` rad/s) until it touches that
+    ship's hull capsule; an interceptor does the same towards the missile
+    with id ``target_id`` and, on reaching it, kills it with a probability.
+    """
+    id: int
+    owner: str
+    kind: str                 # "missile" | "interceptor"
+    x: float
+    y: float
+    heading: float
+    speed: float
+    turn_rate: float
+    max_flight: float
+    target: str = ""          # missile: the locked ship
+    target_id: int = 0        # interceptor: the missile it chases
+    age: float = 0.0
+    chased_by: int = 0        # missile: id of the interceptor assigned to it (0 = none)
+
+    @property
+    def vx(self) -> float:
+        return self.speed * math.cos(self.heading)
+
+    @property
+    def vy(self) -> float:
+        return self.speed * math.sin(self.heading)
+
+    def steer(self, tx: float, ty: float, dt: float) -> None:
+        """Turn towards (tx, ty) by at most turn_rate * dt, then fly dt."""
+        want = math.atan2(ty - self.y, tx - self.x)
+        d = _wrap(want - self.heading)
+        lim = self.turn_rate * dt
+        self.heading = _wrap(self.heading + max(-lim, min(lim, d)))
+        self.x += self.speed * math.cos(self.heading) * dt
+        self.y += self.speed * math.sin(self.heading) * dt
+        self.age += dt
+
+
 def _wrap(a: float) -> float:
     """Angle wrapped to (-pi, pi]."""
     return (a + math.pi) % (2.0 * math.pi) - math.pi
@@ -84,6 +127,7 @@ class Ship:
         "effect_scale", "rapid_fire", "radar_range", "detonation_mult",
         "heal_radius", "heal_rate", "cargo", "cargo_max", "thrust_full", "thrust_empty",
         "healed", "torpedo_tubes", "tube_left", "satellite",
+        "vls_cells", "vls_left", "intercept_left",
     )
 
     def __init__(self, agent: str, stats: Dict, x: float, y: float, heading: float,
@@ -147,6 +191,14 @@ class Ship:
             math.radians(a) for a in stats.get("torpedo_tubes", ()))
         self.tube_left: List[float] = [0.0] * len(self.torpedo_tubes)
         self.satellite: bool = bool(stats.get("satellite", False))
+        # missile VLS: seconds until the next missile / interceptor launch
+        self.vls_cells: int = int(stats.get("vls_cells", 0))
+        self.vls_left = 0.0
+        self.intercept_left = 0.0
+
+    @property
+    def has_vls(self) -> bool:
+        return self.vls_cells > 0
 
     def sight(self, cfg) -> float:
         """Detection radius for surface ships: the whole map with a satellite
@@ -205,6 +257,8 @@ class World:
         self.shells: List[Shell] = []
         self.torpedoes: List[Torpedo] = []
         self._torp_id = 0
+        self.missiles: List[Missile] = []    # anti-ship missiles + interceptors
+        self._missile_id = 0
         self.event_log: List[dict] = []
         self.ships: Dict[str, Ship] = {}
         classes = classes or {}
@@ -230,7 +284,7 @@ class World:
             if s.dead:
                 continue
             act = _norm_action(actions.get(a))
-            s.throttle_in, s.turn_in, s.turret_in, s.range_level, fire, launch = act
+            s.throttle_in, s.turn_in, s.turret_in, s.range_level, fire, launch, fire_msl = act
             level = min(s.range_level, len(s.shell_ranges) - 1)
             s.range_level = level
             if s.parts["rudder"] > 0.0:      # jammed rudder: bow can't turn
@@ -302,8 +356,29 @@ class World:
                     events.append({"type": "torpedo_launch", "agent": a, "id": tp.id,
                                    "tube": k, "x": round(tx, 2), "y": round(ty, 2),
                                    "heading": round(tp.heading, 4)})
+            # VLS: one missile per launch, only at an enemy in sight (lock)
+            if s.has_vls:
+                left = s.vls_left - dt
+                s.vls_left = left if left > 1e-6 else 0.0
+                left = s.intercept_left - dt
+                s.intercept_left = left if left > 1e-6 else 0.0
+                if fire_msl == 1 and s.vls_left <= 0.0:
+                    tgt = self.lock_target(a)
+                    if tgt is not None:
+                        ts = self.ships[tgt]
+                        self._missile_id += 1
+                        m = Missile(self._missile_id, a, "missile", s.x, s.y,
+                                    math.atan2(ts.y - s.y, ts.x - s.x), cfg.missile_speed,
+                                    cfg.missile_turn_rate, cfg.missile_max_flight,
+                                    target=tgt)
+                        self.missiles.append(m)
+                        s.vls_left = cfg.vls_interval
+                        events.append({"type": "missile_launch", "agent": a, "id": m.id,
+                                       "target": tgt, "x": round(s.x, 2), "y": round(s.y, 2),
+                                       "heading": round(m.heading, 4)})
         self._step_shells(dt, events, dealt, taken, newly_dead)
         self._step_torpedoes(dt, events, dealt, taken, newly_dead)
+        self._step_missiles(dt, events, dealt, taken, newly_dead)
         self._step_fires(dt, events, dealt, taken, newly_dead)
         self._step_parts(dt, events, dealt, taken, newly_dead)
         self._step_repairs(dt, events)
@@ -455,6 +530,127 @@ class World:
                 continue
             keep.append(tp)
         self.torpedoes = keep
+
+    def lock_target(self, a: str) -> Optional[str]:
+        """The nearest live enemy ship in ``a``'s sight (a missile lock), or None."""
+        s = self.ships[a]
+        best, best_d = None, math.inf
+        for t_a, ts in self.ships.items():
+            if t_a == a or ts.dead or ts.team == s.team:
+                continue
+            d = math.hypot(ts.x - s.x, ts.y - s.y)
+            if d <= s.sight(self.cfg) and d < best_d:
+                best, best_d = t_a, d
+        return best
+
+    def _step_missiles(self, dt: float, events: List[dict], dealt: Dict[str, float],
+                       taken: Dict[str, float], newly_dead: Set[str]) -> None:
+        """Automatic interceptor launches, then missiles and interceptors fly
+        in small sub-steps (so a 19 px/tick missile cannot skip a 10 px
+        half-beam): a missile hits its target's hull capsule, an interceptor
+        that reaches its missile kills it with probability ``intercept_p``."""
+        cfg = self.cfg
+        # 1) VLS ships fire an interceptor at the nearest enemy missile within
+        #    range that nobody chases yet (one per intercept_cooldown)
+        for a, s in self.ships.items():
+            if s.dead or not s.has_vls or s.intercept_left > 0.0:
+                continue
+            rng_ = min(cfg.intercept_range, s.sight(cfg))
+            cands = sorted(
+                ((math.hypot(m.x - s.x, m.y - s.y), m.id, m) for m in self.missiles
+                 if m.kind == "missile" and not m.chased_by
+                 and self.ships[m.owner].team != s.team),
+                key=lambda p: (p[0], p[1]))
+            cands = [m for d, _, m in cands if d <= rng_]
+            if not cands:
+                continue
+            m = cands[0]
+            self._missile_id += 1
+            it = Missile(self._missile_id, a, "interceptor", s.x, s.y,
+                         math.atan2(m.y - s.y, m.x - s.x), cfg.interceptor_speed,
+                         cfg.interceptor_turn_rate, cfg.interceptor_max_flight,
+                         target_id=m.id)
+            m.chased_by = it.id
+            self.missiles.append(it)
+            s.intercept_left = cfg.intercept_cooldown
+            events.append({"type": "intercept_launch", "agent": a, "id": it.id,
+                           "missile": m.id, "x": round(s.x, 2), "y": round(s.y, 2)})
+        if not self.missiles:
+            return
+        # 2) fly everything in sub-steps of <= 4 px
+        fastest = max(m.speed for m in self.missiles)
+        n = max(1, int(math.ceil(fastest * dt / 4.0)))
+        h = dt / n
+        gone: Set[int] = set()
+        by_id = {m.id: m for m in self.missiles}
+        for _ in range(n):
+            for m in self.missiles:
+                if m.id in gone:
+                    continue
+                if m.kind == "missile":
+                    ts = self.ships.get(m.target)
+                    if ts is None or ts.dead:
+                        gone.add(m.id)
+                        self._missile_end(m, "target_lost", events)
+                        continue
+                    m.steer(ts.x, ts.y, h)
+                    if _hull_dist(ts, m.x, m.y, cfg) <= ts.hull_beam + cfg.missile_hit_pad:
+                        gone.add(m.id)
+                        events.append({"type": "missile_hit", "agent": m.owner,
+                                       "on": m.target, "id": m.id,
+                                       "x": round(m.x, 2), "y": round(m.y, 2)})
+                        self._apply_hit(m.target, m.owner, cfg.missile_damage,
+                                        cfg.missile_effect, m.x, m.y, events, dealt, taken,
+                                        newly_dead, det_cap=cfg.missile_det_cap,
+                                        extra={"weapon": "missile"})
+                        continue
+                    reason = None
+                    if any(math.hypot(m.x - ix, m.y - iy) < ir
+                           for ix, iy, ir in cfg.islands):
+                        reason = "island"
+                    elif m.age >= m.max_flight - 1e-9:
+                        reason = "spent"
+                    if reason:
+                        gone.add(m.id)
+                        self._missile_end(m, reason, events)
+                else:   # interceptor
+                    tm = by_id.get(m.target_id)
+                    if tm is None or tm.id in gone:
+                        gone.add(m.id)
+                        events.append({"type": "intercept_miss", "agent": m.owner,
+                                       "id": m.id, "missile": m.target_id,
+                                       "reason": "lost", "x": round(m.x, 2),
+                                       "y": round(m.y, 2)})
+                        continue
+                    m.steer(tm.x, tm.y, h)
+                    if math.hypot(tm.x - m.x, tm.y - m.y) <= cfg.intercept_radius:
+                        gone.add(m.id)
+                        ev = {"agent": m.owner, "id": m.id, "missile": tm.id,
+                              "missile_owner": tm.owner,
+                              "x": round(tm.x, 2), "y": round(tm.y, 2)}
+                        if self.rng.random() < cfg.intercept_p:
+                            gone.add(tm.id)
+                            events.append({"type": "intercept_kill", **ev})
+                        else:
+                            tm.chased_by = 0          # free for the next interceptor
+                            events.append({"type": "intercept_miss", "reason": "miss", **ev})
+                    elif m.age >= m.max_flight - 1e-9:
+                        gone.add(m.id)
+                        tm.chased_by = 0
+                        events.append({"type": "intercept_miss", "agent": m.owner,
+                                       "id": m.id, "missile": tm.id, "reason": "spent",
+                                       "x": round(m.x, 2), "y": round(m.y, 2)})
+        # a missile whose interceptor is gone without a result is free again
+        live = {m.id for m in self.missiles if m.id not in gone}
+        for m in self.missiles:
+            if m.chased_by and m.chased_by not in live:
+                m.chased_by = 0
+        self.missiles = [m for m in self.missiles if m.id not in gone]
+
+    @staticmethod
+    def _missile_end(m: "Missile", reason: str, events: List[dict]) -> None:
+        events.append({"type": "missile_end", "agent": m.owner, "id": m.id,
+                       "reason": reason, "x": round(m.x, 2), "y": round(m.y, 2)})
 
     def _step_fires(self, dt: float, events: List[dict], dealt: Dict[str, float],
                     taken: Dict[str, float], newly_dead: Set[str]) -> None:
@@ -635,13 +831,14 @@ def _hull_dist(s: "Ship", x: float, y: float, cfg: MatchConfig) -> float:
     return math.hypot(x - (s.x + ch * t), y - (s.y + sh * t))
 
 
-def _norm_action(act) -> Tuple[int, int, int, int, int, int]:
-    """Coerce a raw action (array-like of 6 ints; an old 5-int action means
-    "no launch") into the legal 6-tuple."""
+def _norm_action(act) -> Tuple[int, int, int, int, int, int, int]:
+    """Coerce a raw action (array-like of 7 ints; older 5- / 6-int actions
+    mean "no torpedo" / "no missile") into the legal 7-tuple."""
     if act is None:
         return HOLD_ACTION
     v = [int(x) for x in act]
     launch = v[5] if len(v) > 5 else 0
+    msl = v[6] if len(v) > 6 else 0
     return (min(max(v[0], 0), 2), min(max(v[1], 0), 2), min(max(v[2], 0), 2),
             min(max(v[3], 0), RANGE_LEVELS - 1), min(max(v[4], 0), 1),
-            min(max(launch, 0), 1))
+            min(max(launch, 0), 1), min(max(msl, 0), 1))

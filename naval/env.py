@@ -10,7 +10,7 @@
 - Every match (with ``record_replays=True``) is saved as a JSON replay,
   playable in ``viewer/replay_viewer.py``.
 
-Action layout — ``MultiDiscrete([3, 3, 3, 5, 2, 2])``::
+Action layout — ``MultiDiscrete([3, 3, 3, 5, 2, 2, 2])``::
 
     0  throttle    0=decel/brake, 1=hold, 2=accelerate (force along bow)
     1  turn        0=turn left (CCW), 1=hold, 2=turn right (CW) (bow)
@@ -20,11 +20,14 @@ Action layout — ``MultiDiscrete([3, 3, 3, 5, 2, 2])``::
     5  launch      0=hold, 1=launch one torpedo along the turret bearing from
                    the closest loaded tube within +-35 deg (classes without
                    tubes ignore it; old 5-int actions mean "no launch")
+    6  missile     0=hold, 1=launch one anti-ship missile from the VLS at the
+                   nearest enemy in sight (needs a lock and a ready VLS;
+                   classes without VLS ignore it; old 6-int actions = hold)
 
 World coordinates are y-up (the viewer flips to screen y-down), so a
 positive heading change is counter-clockwise = a left turn.
 
-Observation layout — ``Box(shape=(107,), dtype=float32)``, see ``OBS_DOC``.
+Observation layout — ``Box(shape=(125,), dtype=float32)``, see ``OBS_DOC``.
 New fields are only ever appended at the end, so ``train_ppo.py --init`` can
 pad an older checkpoint's first layer with zero weights.
 """
@@ -44,8 +47,9 @@ try:  # pettingzoo >= 1.26 renamed the parallel base class
 except ImportError:  # older pettingzoo (1.2.x)
     from pettingzoo import AParallelEnv as ParallelEnv
 
-from .config import (FLIGHT_NORM, MAX_ENEMY_TORPS, MAX_OWN_TORPS, MAX_SHELL_SLOTS,
-                     PART_DURATION, PARTS, RANGE_LEVELS, MatchConfig, VEL_NORM)
+from .config import (FLIGHT_NORM, MAX_ENEMY_MISSILES, MAX_ENEMY_TORPS, MAX_OWN_MISSILES,
+                     MAX_OWN_TORPS, MAX_SHELL_SLOTS, PART_DURATION, PARTS, RANGE_LEVELS,
+                     MatchConfig, VEL_NORM)
 from .loadout import Loadout
 from .ships import get_class
 from .world import HOLD_ACTION, World
@@ -53,7 +57,7 @@ from .world import HOLD_ACTION, World
 # --------------------------------------------------------------------------
 # action / observation layout
 # --------------------------------------------------------------------------
-ACTION_SHAPE: Tuple[int, ...] = (3, 3, 3, RANGE_LEVELS, 2, 2)
+ACTION_SHAPE: Tuple[int, ...] = (3, 3, 3, RANGE_LEVELS, 2, 2, 2)
 
 _DIM_SELF = 8
 _DIM_TURRET = 4
@@ -63,10 +67,15 @@ _DIM_PARTS = len(PARTS)
 _DIM_TORP_OWN = 3
 _DIM_ETORP = 4
 _DIM_OTORP = 2
+_DIM_VLS = 2
+_DIM_EMSL = 4
+_DIM_OMSL = 2
 OBS_DIM_V1 = (_DIM_SELF + _DIM_TURRET + _DIM_ENEMY
               + 2 * MAX_SHELL_SLOTS * _DIM_SHELL + _DIM_PARTS)  # = 88 (before torpedoes)
-OBS_DIM = (OBS_DIM_V1 + _DIM_TORP_OWN + MAX_ENEMY_TORPS * _DIM_ETORP
-           + MAX_OWN_TORPS * _DIM_OTORP)  # = 107
+OBS_DIM_V2 = (OBS_DIM_V1 + _DIM_TORP_OWN + MAX_ENEMY_TORPS * _DIM_ETORP
+              + MAX_OWN_TORPS * _DIM_OTORP)  # = 107 (before missiles)
+OBS_DIM = (OBS_DIM_V2 + _DIM_VLS + MAX_ENEMY_MISSILES * _DIM_EMSL
+           + MAX_OWN_MISSILES * _DIM_OMSL)  # = 125
 
 OBS_DOC = """\
 index  dim  meaning (normalized, float32)
@@ -102,6 +111,15 @@ index  dim  meaning (normalized, float32)
         nearest first, 4 dims each: (dx, dy) / TORPEDO_DETECT,
         relative velocity (torpedo v - own v) / torpedo_speed     (zero-padded)
 103:106 up to MAX_OWN_TORPS (2) own torpedoes in the water (newest first),
+        (dx, dy) / radar_range                                    (zero-padded)
+107     seconds until the VLS can launch the next missile / vls_interval
+        (0 = ready; 1 without a VLS)                              [0, 1]
+108     missile lock available: has a VLS and an enemy is in sight [0, 1]
+109:120 up to MAX_ENEMY_MISSILES (3) enemy missiles within own sight (radar /
+        visual / satellite; interceptors not included), nearest first,
+        4 dims each: (dx, dy) / radar_range, velocity (vx, vy) / missile_speed
+                                                                  (zero-padded)
+121:124 up to MAX_OWN_MISSILES (2) own missiles in flight (newest first),
         (dx, dy) / radar_range                                    (zero-padded)
 """
 
@@ -143,6 +161,11 @@ OBS_LOW[_TORP_BASE + 2] = 0.0
 OBS_HIGH[_TORP_BASE + 2] = 1.0
 OBS_LOW[_ETORP_BASE:_OTORP_BASE] = -3.0
 OBS_HIGH[_ETORP_BASE:_OTORP_BASE] = 3.0
+_VLS_BASE = OBS_DIM_V2                                     # 107: own VLS state
+_EMSL_BASE = _VLS_BASE + _DIM_VLS                          # 109: enemy missiles
+_OMSL_BASE = _EMSL_BASE + MAX_ENEMY_MISSILES * _DIM_EMSL   # 121: own missiles
+OBS_LOW[_VLS_BASE:_EMSL_BASE] = 0.0
+OBS_HIGH[_VLS_BASE:_EMSL_BASE] = 1.0
 
 
 def _mirror_obs(o: np.ndarray) -> np.ndarray:
@@ -163,6 +186,13 @@ def _mirror_obs(o: np.ndarray) -> np.ndarray:
     for k in range(MAX_OWN_TORPS):
         b = _OTORP_BASE + _DIM_OTORP * k
         o[b] = -o[b]                  # own torpedo dx
+    for k in range(MAX_ENEMY_MISSILES):
+        b = _EMSL_BASE + _DIM_EMSL * k
+        o[b] = -o[b]                  # enemy missile dx
+        o[b + 2] = -o[b + 2]          # enemy missile vx
+    for k in range(MAX_OWN_MISSILES):
+        b = _OMSL_BASE + _DIM_OMSL * k
+        o[b] = -o[b]                  # own missile dx
     return o
 
 
@@ -272,7 +302,7 @@ class NavalParallelEnv(ParallelEnv):
     def step(self, actions: Dict[str, np.ndarray]):
         """Apply ``actions`` for ``cfg.action_repeat`` ticks (default 1) and
         return the summed rewards; stops early when the match ends.
-        ``actions``: agent -> 6-int action (missing agents hold position).
+        ``actions``: agent -> 7-int action (missing agents hold position).
         Firing is attempted on every repeated tick (only fires when loaded)."""
         total = {a: 0.0 for a in self.possible_agents}
         for _ in range(max(1, int(self.cfg.action_repeat))):
@@ -321,7 +351,16 @@ class NavalParallelEnv(ParallelEnv):
                     if any(ev["type"] == "fire" and ev["agent"] == a for ev in evs):
                         rewards[a] -= cfg.blind_fire_penalty   # one per salvo ...
                     rewards[a] -= cfg.blind_fire_penalty * sum(   # ... and per torpedo
-                        ev["type"] == "torpedo_launch" and ev["agent"] == a for ev in evs)
+                        ev["type"] in ("torpedo_launch", "missile_launch")   # / missile
+                        and ev["agent"] == a for ev in evs)
+                if cfg.torpedo_cost or cfg.missile_cost:   # per-launch cost: no spamming
+                    for ev in res["events"]:
+                        if ev.get("agent") != a:
+                            continue
+                        if ev["type"] == "torpedo_launch":
+                            rewards[a] -= cfg.torpedo_cost
+                        elif ev["type"] == "missile_launch":
+                            rewards[a] -= cfg.missile_cost
                 if cfg.approach_reward:
                     rewards[a] += cfg.approach_reward * (
                         self._approach_potential(a) - pot_before[a])
@@ -489,6 +528,29 @@ class NavalParallelEnv(ParallelEnv):
             b = _OTORP_BASE + _DIM_OTORP * i
             o[b] = (tp.x - s.x) / R
             o[b + 1] = (tp.y - s.y) / R
+        # missiles: own VLS, enemy missiles in sight (seen like ships), own missiles
+        if s.has_vls:
+            o[_VLS_BASE] = min(1.0, s.vls_left / max(cfg.vls_interval, 1e-6))
+            o[_VLS_BASE + 1] = 1.0 if (not s.dead and w.lock_target(a) is not None) else 0.0
+        else:
+            o[_VLS_BASE] = 1.0
+        msp = max(cfg.missile_speed, 1e-6)
+        sight = s.sight(cfg)
+        seen = sorted(((math.hypot(m.x - s.x, m.y - s.y), m.id, m) for m in w.missiles
+                       if m.kind == "missile" and m.owner != a), key=lambda p: (p[0], p[1]))
+        seen = [m for d_, _, m in seen if d_ <= sight][:MAX_ENEMY_MISSILES]
+        for i, m in enumerate(seen):
+            b = _EMSL_BASE + _DIM_EMSL * i
+            o[b] = (m.x - s.x) / R
+            o[b + 1] = (m.y - s.y) / R
+            o[b + 2] = m.vx / msp
+            o[b + 3] = m.vy / msp
+        own_m = sorted((m for m in w.missiles if m.kind == "missile" and m.owner == a),
+                       key=lambda m: -m.id)
+        for i, m in enumerate(own_m[:MAX_OWN_MISSILES]):
+            b = _OMSL_BASE + _DIM_OMSL * i
+            o[b] = (m.x - s.x) / R
+            o[b + 1] = (m.y - s.y) / R
         if self._mirror.get(a):
             o = _mirror_obs(o)
         return np.clip(o, OBS_LOW, OBS_HIGH)
@@ -555,6 +617,9 @@ class NavalParallelEnv(ParallelEnv):
                 ships[-1]["healed"] = round(s.healed, 3)
             if s.torpedo_tubes:     # seconds until each tube is loaded (0 = ready)
                 ships[-1]["tubes"] = [round(t, 1) for t in s.tube_left]
+            if s.has_vls:           # seconds until the next missile / interceptor
+                ships[-1]["vls"] = round(s.vls_left, 2)
+                ships[-1]["intercept"] = round(s.intercept_left, 2)
         shells = [
             {"owner": sh.owner, "x": round(sh.x, 2), "y": round(sh.y, 2),
              "vx": round(sh.vx, 2), "vy": round(sh.vy, 2),
@@ -566,8 +631,13 @@ class NavalParallelEnv(ParallelEnv):
              "heading": round(tp.heading, 4)}
             for tp in w.torpedoes
         ]
-        return {"i": i, "t": round(w.t, 3), "ships": ships,
-                "shells": shells, "torpedoes": torpedoes, "events": events}
+        missiles = [
+            {"id": m.id, "owner": m.owner, "kind": m.kind, "x": round(m.x, 2),
+             "y": round(m.y, 2), "heading": round(m.heading, 4)}
+            for m in w.missiles
+        ]
+        return {"i": i, "t": round(w.t, 3), "ships": ships, "shells": shells,
+                "torpedoes": torpedoes, "missiles": missiles, "events": events}
 
     def _record_tick(self, events) -> None:
         if self._record and self._replay is not None:

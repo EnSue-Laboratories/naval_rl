@@ -64,6 +64,10 @@ TORPEDO_BODY = (62, 66, 72)
 TORPEDO_EDGE = (150, 158, 168)
 TORP_WAKE_TICKS = 50   # torpedo wake length (ticks)
 TORP_HIT_TICKS = 34    # water column + explosion of a torpedo hit
+MISSILE_BODY = (226, 230, 236)
+MSL_TRAIL_TICKS = 22   # missile smoke trail length (ticks)
+INT_TRAIL_TICKS = 10   # interceptor trail length
+INTERCEPT_TICKS = 12   # interception flash + debris
 CJK_FONTS = "hiraginosansgb,stheiti,pingfangsc,notosanscjksc,wenquanyizenhei,arialunicodems"
 
 
@@ -104,6 +108,13 @@ class Viewer:
         for i, tk in enumerate(self.ticks):
             for tp in tk.get("torpedoes", ()):
                 self.torp_hist.setdefault(tp["id"], []).append((i, tp["x"], tp["y"]))
+        # missile / interceptor id -> [(tick, x, y)] for the smoke trails
+        self.msl_hist = {}
+        self.msl_kind = {}
+        for i, tk in enumerate(self.ticks):
+            for m in tk.get("missiles", ()):
+                self.msl_hist.setdefault(m["id"], []).append((i, m["x"], m["y"]))
+                self.msl_kind[m["id"]] = m.get("kind", "missile")
 
     # -- playback ---------------------------------------------------------
     def advance(self, dt_real: float) -> None:
@@ -137,9 +148,9 @@ class Viewer:
         shake = 0.0
         for j in range(max(0, self.i - SHAKE_TICKS), self.i + 1):
             for ev in self.ticks[j]["events"]:
-                if ev["type"] in ("hit", "sink", "detonation", "torpedo_hit"):
+                if ev["type"] in ("hit", "sink", "detonation", "torpedo_hit", "missile_hit"):
                     k = {"hit": 0.45, "sink": 1.0, "detonation": 1.8,
-                         "torpedo_hit": 1.4}[ev["type"]]
+                         "torpedo_hit": 1.4, "missile_hit": 1.3}[ev["type"]]
                     shake = max(shake, k * (1 - (vi - j) / SHAKE_TICKS))
         world = self._world_surf
         if world is None or world.get_size() != surf.get_size():
@@ -161,6 +172,7 @@ class Viewer:
         self._draw_torpedoes(fx, tick, P)
         world.blit(fx, (0, 0))
         fx.fill((0, 0, 0, 0))
+        self._draw_missiles(fx, tick, P)
 
         # shells: glowing tracers
         for sh in tick["shells"]:
@@ -274,6 +286,74 @@ class Viewer:
             nx, ny = P(x + 8 * ch, y + 8 * sh)
             pygame.draw.circle(fx, col + (230,), (int(nx), int(ny)), 1)
 
+    def _draw_missiles(self, fx, tick, P):
+        """Missiles: a small light body with a fading grey smoke trail;
+        interceptors: thinner, white, with a short bright trail."""
+        for m in tick.get("missiles", ()):
+            intc = m.get("kind") == "interceptor"
+            life = INT_TRAIL_TICKS if intc else MSL_TRAIL_TICKS
+            hist = self.msl_hist.get(m["id"], ())
+            pts = [(i, x, y) for i, x, y in hist if self.i - life <= i <= self.i]
+            if intc:
+                for (i0, x0, y0), (i1, x1, y1) in zip(pts, pts[1:]):
+                    a = int(220 * (1 - (self.i - i1) / life))
+                    if a > 0:
+                        pygame.draw.line(fx, (245, 248, 255, a), P(x0, y0), P(x1, y1), 1)
+            else:
+                # smoke: overlapping puffs (3 per tick of flight) that grow,
+                # drift and fade with age, over a thin continuous exhaust line
+                for (i0, x0, y0), (i1, x1, y1) in zip(pts, pts[1:]):
+                    for q in (0.0, 0.33, 0.67):
+                        f = min(1.0, (self.i - i0 - q) / life)
+                        if f <= 0.0:
+                            continue
+                        r_ = _rng(m["id"], i0 * 3 + int(q * 3))
+                        wx = x0 + (x1 - x0) * q + (r_.random() - 0.5) * 6 * f
+                        wy = y0 + (y1 - y0) * q + (r_.random() - 0.5) * 6 * f
+                        px, py = P(wx, wy)
+                        pygame.draw.circle(fx, (168, 172, 178, int(95 * (1 - f) ** 1.5)),
+                                           (int(px), int(py)), int(2 + 6 * f))
+                    a = int(200 * (1 - (self.i - i1) / life))
+                    if a > 0:
+                        pygame.draw.line(fx, (225, 228, 232, a), P(x0, y0), P(x1, y1), 1)
+            h = m["heading"]
+            ch, sh = math.cos(h), math.sin(h)
+            x, y = m["x"], m["y"]
+            L, B = (6.0, 0.9) if intc else (9.0, 1.8)
+            body = [P(x + lx * ch - ly * sh, y + lx * sh + ly * ch)
+                    for lx, ly in ((L, 0), (L - 2.5, B), (-L, B), (-L, -B), (L - 2.5, -B))]
+            col = (255, 255, 255) if intc else MISSILE_BODY
+            pygame.draw.polygon(fx, col + (255,), body)
+            tail = P(x - (L + 2.5) * ch, y - (L + 2.5) * sh)   # motor flame
+            pygame.draw.circle(fx, (255, 200, 110, 230), (int(tail[0]), int(tail[1])),
+                               1 if intc else 2)
+            if not intc:                                     # owner tint at the nose
+                nx, ny = P(x + (L - 1.5) * ch, y + (L - 1.5) * sh)
+                pygame.draw.circle(fx, AGENT_COLORS.get(m["owner"], OUTLINE) + (255,),
+                                   (int(nx), int(ny)), 2)
+
+    def _draw_intercept(self, fx, x, y, age, r, kill):
+        """An interception: a bright white flash and small debris (kill),
+        or a small grey puff (the interceptor missed)."""
+        if age >= INTERCEPT_TICKS:
+            return
+        f = age / INTERCEPT_TICKS
+        if not kill:
+            pygame.draw.circle(fx, (200, 200, 205, int(160 * (1 - f))), (int(x), int(y)),
+                               int(4 + 8 * f))
+            return
+        if age < 3:
+            pygame.draw.circle(fx, (255, 255, 255, 255 - 70 * age), (int(x), int(y)),
+                               int(18 - 4 * age))
+        pygame.draw.circle(fx, (255, 255, 235, int(200 * (1 - f))), (int(x), int(y)),
+                           int(6 + 22 * f), 2)
+        for _ in range(12):
+            ang, sp = r.random() * 6.283, 15 + r.random() * 40
+            d = sp * f
+            col = (255, 255, 255) if r.random() < 0.6 else (255, 190, 90)
+            pygame.draw.circle(fx, col + (int(255 * (1 - f)),),
+                               (int(x + math.cos(ang) * d), int(y + math.sin(ang) * d)), 1)
+
     # -- events ---------------------------------------------------------------
     def _recent(self, life):
         for j in range(max(0, self._vi - life + 1), self.i + 1):
@@ -282,7 +362,8 @@ class Viewer:
 
     def _draw_events_under(self, fx, P, scale):
         for j, k, ev, age in self._recent(SPLASH_TICKS):
-            if (ev["type"] not in ("miss", "splash", "torpedo_launch", "torpedo_end")
+            if (ev["type"] not in ("miss", "splash", "torpedo_launch", "torpedo_end",
+                                   "missile_end")
                     or "x" not in ev):
                 continue
             f = age / SPLASH_TICKS
@@ -292,6 +373,8 @@ class Viewer:
                 z = 0.5                                            # drops in at the tube
             elif ev["type"] == "torpedo_end":
                 z = 0.3                                            # sinks: a few bubbles
+            elif ev["type"] == "missile_end":
+                z = 0.5                                            # ditches in the sea
             for ring in range(2):
                 rr = z * (8 + 34 * f - ring * 10)
                 if rr > 1:
@@ -338,11 +421,25 @@ class Viewer:
                                        (int(sx_), int(sy_)), int(3 + 6 * f))
             elif typ == "torpedo_hit":
                 self._draw_torpedo_hit(fx, x, y, age, r)
+            elif typ in ("intercept_kill", "intercept_miss"):
+                if typ == "intercept_kill" or ev.get("reason") == "miss":
+                    self._draw_intercept(fx, x, y, age, r, typ == "intercept_kill")
+            elif typ in ("missile_launch", "intercept_launch"):
+                if age < 8:                        # VLS hatch: flash + a puff of smoke
+                    f = age / 8
+                    big_ = typ == "missile_launch"
+                    if age < 2:
+                        pygame.draw.circle(fx, (255, 235, 170, 230), (int(x), int(y)),
+                                           6 if big_ else 4)
+                    pygame.draw.circle(fx, (190, 190, 195, int(150 * (1 - f))),
+                                       (int(x), int(y)), int((5 if big_ else 3) + 10 * f))
             elif typ in ("hit", "sink", "detonation"):
                 if typ == "hit" and ev.get("weapon") == "torpedo":
                     continue                       # drawn by its torpedo_hit event
                 big = typ != "hit"
                 boom = 1.8 if typ == "detonation" else 1.0   # magazine goes up
+                if typ == "hit" and ev.get("weapon") == "missile":
+                    big, boom = True, 1.35                    # 150 kg-class warhead
                 if typ == "hit" and ev.get("by") in self.small_gun:
                     boom = 0.45                               # 30 mm: small bursts
                 life = int((EXPLO_TICKS if big else EXPLO_TICKS * 2 // 3) * boom)
@@ -658,12 +755,13 @@ class Viewer:
                 if ev["type"] in ("hit", "detonation"):
                     on = ev.get("on") or ev.get("agent")
                     d = per_target.setdefault(on, {"dmg": 0.0, "det": False, "ev": ev,
-                                                   "torp": False})
+                                                   "torp": False, "msl": False})
                     d["dmg"] += float(ev.get("damage", 0.0))
                     d["det"] = d["det"] or ev["type"] == "detonation"
                     d["torp"] = d["torp"] or ev.get("weapon") == "torpedo"
+                    d["msl"] = d["msl"] or ev.get("weapon") == "missile"
             for on, d in per_target.items():
-                life = DMG_TICKS * (2 if d["det"] or d["torp"] else 1)
+                life = DMG_TICKS * (2 if d["det"] or d["torp"] or d["msl"] else 1)
                 if age >= life:
                     continue
                 f = age / life
@@ -676,6 +774,8 @@ class Viewer:
                     txt, col = f"MAGAZINE! -{int(round(d['dmg']))}", (255, 240, 120)
                 elif d["torp"]:
                     txt, col = f"TORPEDO! -{int(round(d['dmg']))}", (140, 210, 255)
+                elif d["msl"]:
+                    txt, col = f"MISSILE! -{int(round(d['dmg']))}", (255, 175, 90)
                 else:
                     txt, col = f"-{int(round(d['dmg']))}", (255, 120, 80)
                 _text(surf, self._mid, txt, (x, y - 56 - 30 * f), col, int(255 * (1 - f * f)))
@@ -734,7 +834,10 @@ class Viewer:
             img = self._font.render(txt, True, (15, 20, 28))
             w_, h_ = img.get_width() + 12, img.get_height() + 8
             bx = int(x + 26) if side == "blue" else int(x - 26 - w_)
-            by = int(y - 70)
+            if bx < 4 or bx + w_ > WIN_W - 4:      # near the map edge: flip to the other side
+                bx = int(x - 26 - w_) if side == "blue" else int(x + 26)
+            bx = min(max(bx, 4), WIN_W - w_ - 4)
+            by = max(26, int(y - 70))
             col = AGENT_COLORS[side_agent[side]]
             a = int(255 * (1 - max(0.0, age - 0.7) / 0.3))
             # draw the bubble opaque, then fade the whole thing (fading the
@@ -747,7 +850,7 @@ class Viewer:
             bub.blit(img, (6, 4))
             bub.set_alpha(a)
             surf.blit(bub, (bx, by))
-            tail_x = bx if side == "blue" else bx + w_
+            tail_x = bx if bx + w_ / 2 > x else bx + w_
             pygame.draw.line(surf, col, (tail_x, by + h_ - 4), (int(x), int(y - 14)), 2)
 
     def _fonts(self):
@@ -790,6 +893,8 @@ class Viewer:
             cargo = (f" CARGO {s['cargo']:.0f}" if s.get("cargo") is not None else "")
             if s.get("tubes") is not None and not s["dead"]:
                 cargo += f" TORP {sum(t <= 0 for t in s['tubes'])}/{len(s['tubes'])}"
+            if s.get("vls") is not None and not s["dead"]:
+                cargo += " VLS RDY" if s["vls"] <= 0 else f" VLS {s['vls']:.1f}s"
             if (agents.get(s["agent"], {}).get("stats", {}) or {}).get("satellite"):
                 cargo += " SAT"
             rows.append((AGENT_COLORS.get(s["agent"], (220, 220, 220)), label,
@@ -833,6 +938,7 @@ def _text(surf, font, txt, center, color, alpha=255):
         img.set_alpha(max(0, alpha))
         sh.set_alpha(max(0, alpha))
     cx, cy = int(center[0] - img.get_width() / 2), int(center[1] - img.get_height() / 2)
+    cx = min(max(cx, 2), surf.get_width() - img.get_width() - 2)   # keep it on screen
     for ox, oy in ((1, 1), (-1, 1), (1, -1), (-1, -1)):
         surf.blit(sh, (cx + ox, cy + oy))
     surf.blit(img, (cx, cy))

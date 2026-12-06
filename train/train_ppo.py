@@ -215,6 +215,9 @@ def collect(envs, seed_base, policy, opponent, steps, gamma, lam, static_opp=Fal
     torps = np.zeros(2, dtype=int)
     torp_hits = np.zeros(2, dtype=int)
     torp_wins = np.zeros(2, dtype=int)   # matches won with a torpedo in the final blow
+    msls = np.zeros(2, dtype=int)
+    msl_hits = np.zeros(2, dtype=int)
+    kills = np.zeros(2, dtype=int)       # enemy missiles shot down by own interceptors
 
     for t in range(steps):
         obs0 = np.stack([obs_prev[e][0] for e in range(n_envs)])
@@ -264,6 +267,12 @@ def collect(envs, seed_base, policy, opponent, steps, gamma, lam, static_opp=Fal
                         torps[AGENT_IDS.index(ev["agent"])] += 1
                     elif ev["type"] == "torpedo_hit":
                         torp_hits[AGENT_IDS.index(ev["agent"])] += 1
+                    elif ev["type"] == "missile_launch":
+                        msls[AGENT_IDS.index(ev["agent"])] += 1
+                    elif ev["type"] == "missile_hit":
+                        msl_hits[AGENT_IDS.index(ev["agent"])] += 1
+                    elif ev["type"] == "intercept_kill":
+                        kills[AGENT_IDS.index(ev["agent"])] += 1
                 if winner in AGENT_IDS and torpedo_decided(env._world.event_log, winner):
                     torp_wins[AGENT_IDS.index(winner)] += 1
                 s_ = seed_base + e + ep_seed[e] + 1
@@ -327,6 +336,9 @@ def collect(envs, seed_base, policy, opponent, steps, gamma, lam, static_opp=Fal
         "torps_per_ep_policy": float(torps[0]) / max(1, int(ep_count[:, 0].sum())),
         "torp_hits_per_ep_policy": float(torp_hits[0]) / max(1, int(ep_count[:, 0].sum())),
         "torp_wins_policy": int(torp_wins[0]),
+        "missiles_per_ep_policy": float(msls[0]) / max(1, int(ep_count[:, 0].sum())),
+        "missile_hits_per_ep_policy": float(msl_hits[0]) / max(1, int(ep_count[:, 0].sum())),
+        "intercepts_per_ep_policy": float(kills[0]) / max(1, int(ep_count[:, 0].sum())),
         "mean_ep_len": float(ep_len[:, 0].mean()) if ep_count[:, 0].sum() else float(steps),
     }
     return pool, stats
@@ -423,6 +435,12 @@ def main():
                     help="penalty per salvo (and per torpedo) fired while no enemy is "
                          "in sight (radar / visual / satellite): teaches the policy "
                          "to hold fire until it finds the enemy. 0 disables")
+    ap.add_argument("--torpedo-cost", type=float, default=0.3,
+                    help="shaping: cost per torpedo launched (discourages spamming); "
+                         "0 disables")
+    ap.add_argument("--missile-cost", type=float, default=0.5,
+                    help="shaping: cost per missile launched (discourages spamming); "
+                         "0 disables")
     ap.add_argument("--aim-reward", type=float, default=0.02,
                     help="per-tick aiming shaping at the start (0 to disable); "
                          "ignored with --no-shaping")
@@ -491,6 +509,8 @@ def main():
                            reward_lose=-args.win_reward,
                            aim_reward=args.aim_reward,
                            blind_fire_penalty=args.blind_fire_penalty,
+                           torpedo_cost=args.torpedo_cost,
+                           missile_cost=args.missile_cost,
                            draw_penalty=args.draw_penalty,
                            part_damage=not args.no_part_damage,
                            hit_reward_per_damage=args.hit_reward,

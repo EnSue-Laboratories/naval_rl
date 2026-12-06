@@ -429,7 +429,7 @@ def test_damage_control_halves_fire_duration():
 
 def test_part_damage_effects_and_repair():
     from naval.env import OBS_DIM
-    assert OBS_DIM == 107
+    assert OBS_DIM == 125
     env = _world_env(450.0, fire_chance=0.0, detonation_chance=0.0)
     s0 = env._world.ships["ship_0"]
     hold = np.array([1, 1, 1, 0, 0])
@@ -712,19 +712,26 @@ def test_east_side_sees_a_mirrored_world():
     assert abs(s0.y - s1.y) < 1e-6 and abs((s0.x - 500) + (s1.x - 500)) < 1e-6
 
 
-def test_mirror_symmetry_holds_with_torpedoes():
-    """Two cruisers, mirrored-equal actions incl. launches: both see the same
-    observation (own torpedoes, then each other's torpedoes up close)."""
+def test_mirror_symmetry_holds_with_torpedoes_and_missiles():
+    """Two cruisers, mirrored-equal actions incl. torpedo and missile
+    launches: both see the same observation (own torpedoes / missiles,
+    each other's missiles at once, torpedoes up close). Interceptors always
+    kill here (p = 1) so no one-sided random roll breaks the symmetry."""
     cfg = MatchConfig(fire_chance=0.0, detonation_chance=0.0, part_damage=False,
-                      spawn_margin=380.0)    # 240 px apart
+                      spawn_margin=380.0, intercept_p=1.0)    # 240 px apart
     env = NavalParallelEnv(cfg, record_replays=False)
     classes = {"ship_0": "cruiser", "ship_1": "cruiser"}
     obs, _ = env.reset(seed=3, options={"classes": classes})
     assert np.allclose(obs["ship_0"], obs["ship_1"], atol=1e-5)
-    launch = np.array([1, 0, 0, 0, 0, 1])     # turret left, launch
-    hold = np.array([1, 1, 1, 0, 0, 0])
+    launch = np.array([1, 0, 0, 0, 0, 1, 1])     # turret left, torpedo + missile
+    hold = np.array([1, 1, 1, 0, 0, 0, 0])
     obs, *_ = env.step({"ship_0": launch, "ship_1": launch})
     assert len(env._world.torpedoes) == 2
+    from naval.env import _EMSL_BASE, _ETORP_BASE, _OMSL_BASE, _OTORP_BASE, _VLS_BASE
+    assert obs["ship_0"][_EMSL_BASE] != 0.0 and obs["ship_0"][_OMSL_BASE] != 0.0
+    # both frames: "the enemy (missile) is to the east", own missile likewise
+    assert obs["ship_0"][_EMSL_BASE] > 0.0 and obs["ship_1"][_OMSL_BASE] > 0.0
+    assert obs["ship_0"][_VLS_BASE] > 0.0
     seen = False
     for _ in range(80):
         obs, *_ = env.step({"ship_0": hold, "ship_1": hold})
@@ -732,9 +739,11 @@ def test_mirror_symmetry_holds_with_torpedoes():
         if not env.agents:
             break
         seen = seen or obs["ship_0"][91] != 0.0
-    from naval.env import _ETORP_BASE, _OTORP_BASE
     assert _ETORP_BASE == 91 and _OTORP_BASE == 103
+    assert (_VLS_BASE, _EMSL_BASE, _OMSL_BASE) == (107, 109, 121)
     assert seen, "the enemy torpedo should come within detection range"
+    kills = [e for e in env._world.event_log if e["type"] == "intercept_kill"]
+    assert len(kills) == 2 and {e["agent"] for e in kills} == {"ship_0", "ship_1"}
 
 
 # ---------------------------------------------------------------------------
@@ -753,10 +762,11 @@ def _cruiser_env(gap, opp="patrol", **cfg_kw):
 
 def test_action_shape_has_launch_dim():
     from naval.world import HOLD_ACTION, _norm_action
-    assert ACTION_SHAPE == (3, 3, 3, 5, 2, 2)
-    assert HOLD_ACTION == (1, 1, 1, 0, 0, 0)
-    assert _norm_action([1, 1, 1, 0, 1]) == (1, 1, 1, 0, 1, 0)   # old 5-int actions
-    assert _norm_action([1, 1, 1, 0, 0, 7]) == (1, 1, 1, 0, 0, 1)
+    assert ACTION_SHAPE == (3, 3, 3, 5, 2, 2, 2)
+    assert HOLD_ACTION == (1, 1, 1, 0, 0, 0, 0)
+    assert _norm_action([1, 1, 1, 0, 1]) == (1, 1, 1, 0, 1, 0, 0)   # old 5-int actions
+    assert _norm_action([1, 1, 1, 0, 0, 7]) == (1, 1, 1, 0, 0, 1, 0)   # old 6-int actions
+    assert _norm_action([1, 1, 1, 0, 0, 0, 3]) == (1, 1, 1, 0, 0, 0, 1)
 
 
 def test_cruiser_class_stats():
@@ -993,21 +1003,24 @@ def test_init_adapter_pads_inputs_and_adds_a_hold_biased_launch_head():
     from train.train_ppo import ActorCritic, adapt_state_dict
     new = ActorCritic()
     dst = new.state_dict()
-    # an "old" checkpoint: 88 inputs, 5 heads
-    old = {k: v.clone() for k, v in dst.items() if not k.startswith("policy_heads.5.")}
+    # an "old" checkpoint: 88 inputs, 5 heads (before torpedoes and missiles)
+    old = {k: v.clone() for k, v in dst.items()
+           if not k.startswith(("policy_heads.5.", "policy_heads.6."))}
     for k in ("trunk.0.weight", "v_trunk.0.weight"):
         old[k] = torch.randn(256, 88)
     fitted, notes = adapt_state_dict(old, dst)
     new.load_state_dict(fitted)
-    assert fitted["trunk.0.weight"].shape == (256, 107)
+    assert fitted["trunk.0.weight"].shape == (256, 125)
     assert torch.equal(fitted["trunk.0.weight"][:, :88], old["trunk.0.weight"])
     assert torch.all(fitted["trunk.0.weight"][:, 88:] == 0)
-    assert fitted["policy_heads.5.bias"].tolist() == [2.0, -2.0]
-    assert torch.all(fitted["policy_heads.5.weight"] == 0)
-    assert len(notes) == 3
-    obs = torch.zeros(4, 107)
-    probs = torch.softmax(new.policy_heads[5](new.trunk(obs)), -1)
-    assert torch.all(probs[:, 0] > 0.97)
+    for h in (5, 6):
+        assert fitted[f"policy_heads.{h}.bias"].tolist() == [2.0, -2.0]
+        assert torch.all(fitted[f"policy_heads.{h}.weight"] == 0)
+    assert len(notes) == 4
+    obs = torch.zeros(4, 125)
+    for h in (5, 6):
+        probs = torch.softmax(new.policy_heads[h](new.trunk(obs)), -1)
+        assert torch.all(probs[:, 0] > 0.97)
     # anything else missing is still an error
     bad = dict(old)
     del bad["value_head.bias"]
@@ -1050,3 +1063,315 @@ def test_torpedo_sounds_and_crew_lines(tmp_path):
     tp = rep["ticks"][i]["torpedoes"][0]
     s1 = rep["ticks"][i]["ships"][1]
     assert math.hypot(tp["x"] - s1["x"], tp["y"] - s1["y"]) <= 100.0
+
+
+# ---------------------------------------------------------------------------
+# missiles (VLS on the cruiser 小狗子号)
+# ---------------------------------------------------------------------------
+MSL = np.array([1, 1, 1, 0, 0, 0, 1])
+HOLD7 = np.array([1, 1, 1, 0, 0, 0, 0])
+
+
+def test_cruiser_has_a_vls_and_patrol_does_not():
+    from naval.ships import get_class
+    assert get_class("cruiser").stats(MatchConfig())["vls_cells"] == 90
+    for c in ("patrol", "supply"):
+        assert get_class(c).vls_cells == 0
+    cfg = MatchConfig()
+    assert cfg.missile_speed == pytest.approx(190.0) and cfg.missile_damage == 150.0
+    assert cfg.vls_interval == 2.5 and cfg.intercept_range == 400.0
+    assert cfg.intercept_cooldown == 1.5 and cfg.intercept_p == 0.7
+
+
+def test_missile_kinematics_and_homing():
+    env = _cruiser_env(800.0)
+    w = env._world
+    s0, s1 = w.ships["ship_0"], w.ships["ship_1"]
+    env.step({"ship_0": MSL, "ship_1": HOLD7})
+    (m,) = w.missiles
+    assert m.kind == "missile" and m.target == "ship_1" and m.owner == "ship_0"
+    assert m.heading == pytest.approx(0.0, abs=1e-9)          # launched at the target
+    assert m.x - s0.x == pytest.approx(19.0)                  # 190 px/s
+    # the target jumps 300 px north: the missile turns towards it, at most
+    # 1.2 rad/s, and flies at constant speed
+    s1.y += 300.0
+    turns = []
+    for _ in range(10):
+        h, x, y = m.heading, m.x, m.y
+        env.step({"ship_0": HOLD7, "ship_1": HOLD7})
+        turns.append(m.heading - h)
+        assert -1e-9 <= m.heading - h <= 1.2 * 0.1 + 1e-9      # turns left (towards it)
+        assert math.hypot(m.x - x, m.y - y) == pytest.approx(19.0, rel=1e-3)
+    assert turns[0] == pytest.approx(0.12)                    # rate-limited at first ...
+    bearing = math.atan2(s1.y - m.y, s1.x - m.x)
+    assert m.heading == pytest.approx(bearing, abs=0.02)      # ... then on the bearing
+    for _ in range(100):
+        env.step({"ship_0": HOLD7, "ship_1": HOLD7})
+        if not w.missiles:
+            break
+    assert any(e["type"] == "missile_hit" for e in w.event_log), "homing should still hit"
+
+
+def test_missile_launch_needs_lock_and_vls_cooldown():
+    from naval.env import _VLS_BASE
+    env = _cruiser_env(800.0)
+    w = env._world
+    s0 = w.ships["ship_0"]
+    s0.satellite = False                       # radar only (450 px): no lock at 800
+    obs, *_ = env.step({"ship_0": MSL, "ship_1": HOLD7})
+    assert w.missiles == [] and obs["ship_0"][_VLS_BASE + 1] == 0.0
+    assert obs["ship_0"][_VLS_BASE] == 0.0                    # VLS is ready
+    s0.satellite = True                        # lock again
+    obs, *_ = env.step({"ship_0": HOLD7, "ship_1": HOLD7})
+    assert obs["ship_0"][_VLS_BASE + 1] == 1.0
+    obs, *_ = env.step({"ship_0": MSL, "ship_1": HOLD7})
+    assert len(w.missiles) == 1 and obs["ship_0"][_VLS_BASE] == pytest.approx(1.0)
+    n = 1
+    for k in range(30):                        # one launch per 2.5 s while held
+        obs, *_ = env.step({"ship_0": MSL, "ship_1": HOLD7})
+        n_now = sum(e["type"] == "missile_launch" for e in w.event_log)
+        if k < 24:
+            assert n_now == 1, k
+        n = n_now
+    assert n == 2
+    # a dead target gives no lock
+    w.ships["ship_1"].dead = True
+    s0.vls_left = 0.0
+    env.step({"ship_0": MSL, "ship_1": HOLD7})
+    assert sum(e["type"] == "missile_launch" for e in w.event_log) == 2
+
+
+def test_classes_without_vls_ignore_missile_launch():
+    from naval.env import _VLS_BASE
+    env = _world_env(300.0)
+    obs, *_ = env.step({"ship_0": MSL, "ship_1": MSL})
+    assert env._world.missiles == []
+    assert obs["ship_0"][_VLS_BASE] == 1.0 and obs["ship_0"][_VLS_BASE + 1] == 0.0
+    env2 = _class_env(200.0, {"ship_0": "supply", "ship_1": "supply"})
+    env2.step({"ship_0": MSL, "ship_1": MSL})
+    assert env2._world.missiles == []
+
+
+def test_missile_hit_damages_credits_and_scales_effects():
+    env = _cruiser_env(400.0, shaping=True, aim_reward=0.0, near_miss_reward=0.0,
+                       approach_reward=0.0, hit_reward_per_damage=0.05)
+    w = env._world
+    s1 = w.ships["ship_1"]
+    s1.max_hp = s1.hp = 300.0
+    import naval.world as W
+    old = W.World._apply_hit
+    seen = {}
+
+    def spy(self, *a, **k):
+        seen.update(effect=a[3], cap=k.get("det_cap"), dmg=a[2])
+        return old(self, *a, **k)
+    W.World._apply_hit = spy
+    total = 0.0
+    try:
+        _, r, *_ = env.step({"ship_0": MSL, "ship_1": HOLD7})
+        total += r["ship_0"]
+        for _ in range(40):
+            _, r, *_ = env.step({"ship_0": HOLD7, "ship_1": HOLD7})
+            total += r["ship_0"]
+            if not w.missiles:
+                break
+    finally:
+        W.World._apply_hit = old
+    mh = next(e for e in w.event_log if e["type"] == "missile_hit")
+    assert mh["agent"] == "ship_0" and mh["on"] == "ship_1"
+    hit = next(e for e in w.event_log if e["type"] == "hit")
+    assert hit["by"] == "ship_0" and hit["weapon"] == "missile" and hit["damage"] == 150.0
+    assert s1.hp == pytest.approx(150.0)
+    assert total == pytest.approx(0.05 * 150.0)
+    assert seen == {"effect": 1.5, "cap": env.cfg.missile_det_cap, "dmg": 150.0}
+    from naval.world import _hull_dist
+    assert _hull_dist(s1, mh["x"], mh["y"], env.cfg) <= s1.hull_beam + env.cfg.missile_hit_pad
+    # ~2 s of flight for ~370 px
+    i_hit = next(i for i, e in enumerate(w.event_log) if e["type"] == "missile_hit")
+    assert not any(e["type"].startswith("intercept") for e in w.event_log[:i_hit])
+
+
+def _intercept_run(p):
+    env = _cruiser_env(800.0, opp="cruiser", intercept_p=p)
+    w = env._world
+    env.step({"ship_0": HOLD7, "ship_1": MSL})       # ship_1 fires at ship_0
+    for _ in range(80):
+        env.step({"ship_0": HOLD7, "ship_1": HOLD7})
+        if not w.missiles:
+            break
+    return env, w
+
+
+def test_auto_interception_kills_with_p1():
+    env, w = _intercept_run(1.0)
+    log = w.event_log
+    il = [e for e in log if e["type"] == "intercept_launch"]
+    assert len(il) == 1 and il[0]["agent"] == "ship_0"
+    kill = next(e for e in log if e["type"] == "intercept_kill")
+    assert kill["agent"] == "ship_0" and kill["missile_owner"] == "ship_1"
+    assert not any(e["type"] == "missile_hit" for e in log)
+    assert w.ships["ship_0"].hp == w.ships["ship_0"].max_hp
+    assert w.missiles == []
+
+
+def test_interceptor_waits_for_range_and_respects_cooldown():
+    env = _cruiser_env(800.0, opp="cruiser", intercept_p=0.0)
+    w = env._world
+    s0 = w.ships["ship_0"]
+    env.step({"ship_0": HOLD7, "ship_1": MSL})
+    launches = []
+    for t in range(80):
+        env.step({"ship_0": HOLD7, "ship_1": HOLD7})
+        for e in w.event_log:
+            if e["type"] == "intercept_launch" and e not in [x for _, x in launches]:
+                m = next((m for m in w.missiles if m.id == e["missile"]), None)
+                launches.append((t, e))
+                if len(launches) == 1:
+                    # the missile flew this tick after the launch decision: it was
+                    # within 400 px when the interceptor went
+                    assert m is not None
+                    assert math.hypot(m.x - s0.x, m.y - s0.y) <= 400.0
+                    assert math.hypot(m.x - s0.x, m.y - s0.y) > 400.0 - 2 * 19.0 - 1
+        if not w.missiles:
+            break
+    log = w.event_log
+    misses = [e for e in log if e["type"] == "intercept_miss"]
+    assert misses and all(e["reason"] == "miss" for e in misses)
+    assert not any(e["type"] == "intercept_kill" for e in log)
+    assert any(e["type"] == "missile_hit" and e["on"] == "ship_0" for e in log)
+    assert len(launches) >= 2
+    gaps = [b[0] - a[0] for a, b in zip(launches, launches[1:])]
+    assert all(g >= 15 for g in gaps)               # 1.5 s cooldown
+    assert w.ships["ship_0"].hp == pytest.approx(450.0 - 150.0)
+
+
+def test_no_interception_without_vls():
+    env = _cruiser_env(400.0, intercept_p=1.0)      # cruiser -> patrol (no VLS)
+    w = env._world
+    env.step({"ship_0": MSL, "ship_1": HOLD7})
+    for _ in range(40):
+        env.step({"ship_0": HOLD7, "ship_1": HOLD7})
+    assert not any(e["type"].startswith("intercept") for e in w.event_log)
+    assert any(e["type"] == "missile_hit" for e in w.event_log)
+
+
+def test_missiles_visible_in_sight_torpedoes_not():
+    from naval.env import _EMSL_BASE, _ETORP_BASE, _OMSL_BASE, _OTORP_BASE
+    from naval.world import Missile, Torpedo
+    env = _cruiser_env(800.0, opp="cruiser")
+    w = env._world
+    s0, s1 = w.ships["ship_0"], w.ships["ship_1"]
+    w.torpedoes.append(Torpedo(1, "ship_1", s0.x + 300.0, s0.y, math.pi, 20.0))
+    w.missiles.append(Missile(7, "ship_1", "missile", s0.x + 700.0, s0.y + 100.0,
+                              math.pi, 190.0, 1.2, 12.0, target="ship_0"))
+    o = env._observe("ship_0")
+    assert np.all(o[_ETORP_BASE:_OTORP_BASE] == 0.0)         # torpedo at 300: unseen
+    R = env.cfg.radar_range
+    assert o[_EMSL_BASE] == pytest.approx(700.0 / R, rel=1e-5)   # satellite: seen at 700
+    assert o[_EMSL_BASE + 1] == pytest.approx(100.0 / R, rel=1e-5)
+    assert o[_EMSL_BASE + 2] == pytest.approx(-1.0) and o[_EMSL_BASE + 3] == pytest.approx(0.0, abs=1e-6)
+    assert env._observe("ship_1")[_OMSL_BASE] != 0.0          # its owner tracks it
+    # a patrol boat (radar 450 px) sees a missile only inside its radar
+    env2 = _cruiser_env(800.0)
+    w2 = env2._world
+    p1 = w2.ships["ship_1"]
+    m = Missile(3, "ship_0", "missile", p1.x - 600.0, p1.y, 0.0, 190.0, 1.2, 12.0,
+                target="ship_1")
+    w2.missiles.append(m)
+    assert np.all(env2._observe("ship_1")[_EMSL_BASE:_OMSL_BASE] == 0.0)
+    m.x = p1.x - 300.0
+    o1 = env2._observe("ship_1")
+    # ship_1 is on the east side: its observation is mirrored (dx > 0)
+    assert o1[_EMSL_BASE] == pytest.approx(300.0 / R, rel=1e-5)
+    # interceptors are not reported as enemy missiles
+    w2.missiles.append(Missile(4, "ship_0", "interceptor", p1.x - 100.0, p1.y, 0.0,
+                               300.0, 4.0, 3.0, target_id=99))
+    o1 = env2._observe("ship_1")
+    assert o1[_EMSL_BASE + 4] == 0.0
+
+
+def test_per_launch_costs():
+    kw = dict(shaping=True, aim_reward=0.0, near_miss_reward=0.0, hit_reward_per_damage=0.0,
+              approach_reward=0.0, blind_fire_penalty=0.5, torpedo_cost=0.3,
+              missile_cost=0.5)
+    env = _cruiser_env(800.0, **kw)
+    _, r, *_ = env.step({"ship_0": np.array([1, 1, 1, 0, 0, 1, 1]), "ship_1": HOLD7})
+    assert r["ship_0"] == pytest.approx(-0.8)           # in sight: no blind penalty
+    _, r, *_ = env.step({"ship_0": np.array([1, 1, 1, 0, 0, 0, 1]), "ship_1": HOLD7})
+    assert r["ship_0"] == 0.0                           # VLS not ready: no launch, no cost
+    assert MatchConfig().torpedo_cost == 0.0 and MatchConfig().missile_cost == 0.0
+
+
+def test_train_defaults_for_costs_and_cruiser_opponent():
+    import subprocess
+    import sys
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[1]
+    src = (root / "train" / "train_ppo.py").read_text()
+    assert '"--torpedo-cost", type=float, default=0.3' in src
+    assert '"--missile-cost", type=float, default=0.5' in src
+    out = subprocess.run([sys.executable, str(root / "naval.py"), "train", "x",
+                          "--class", "cruiser", "--dry-run"],
+                         capture_output=True, text=True, cwd=root)
+    assert "--opp-class patrol" in out.stdout
+    out = subprocess.run([sys.executable, str(root / "naval.py"), "train", "x",
+                          "--class", "cruiser", "--opp-class", "cruiser", "--dry-run"],
+                         capture_output=True, text=True, cwd=root)
+    assert "--opp-class cruiser" in out.stdout
+
+
+def test_adapter_loads_a_torpedo_era_checkpoint():
+    torch = pytest.importorskip("torch")
+    from train.train_ppo import ActorCritic, adapt_state_dict
+    new = ActorCritic()
+    dst = new.state_dict()
+    old = {k: v.clone() for k, v in dst.items() if not k.startswith("policy_heads.6.")}
+    for k in ("trunk.0.weight", "v_trunk.0.weight"):
+        old[k] = torch.randn(256, 107)
+    fitted, notes = adapt_state_dict(old, dst)
+    new.load_state_dict(fitted)
+    assert len(notes) == 3
+    assert torch.equal(fitted["trunk.0.weight"][:, :107], old["trunk.0.weight"])
+    assert torch.all(fitted["trunk.0.weight"][:, 107:] == 0)
+    assert torch.equal(fitted["policy_heads.5.bias"], old["policy_heads.5.bias"])
+    probs = torch.softmax(new.policy_heads[6](new.trunk(torch.randn(8, 125))), -1)
+    assert torch.all(probs[:, 0] > 0.97)
+
+
+def test_missiles_reach_the_replay_sounds_and_crew_lines(tmp_path):
+    import sys
+    from pathlib import Path
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "viewer"))
+    import sfx
+    cfg = MatchConfig(timeout_s=12.0, spawn_margin=100.0, fire_chance=0.0,
+                      part_damage=False, detonation_chance=0.0, intercept_p=1.0,
+                      intercept_range=200.0)   # splash comes > 3 s after "Vampire"
+    env = NavalParallelEnv(cfg, record_replays=True, replays_dir=str(tmp_path))
+    env.reset(seed=4, options={"classes": {"ship_0": "cruiser", "ship_1": "cruiser"}})
+    t = 0
+    while env.agents:
+        # ship_0 fires one missile after the 'Enemy contact!' gap; ship_1 holds
+        env.step({"ship_0": MSL if t == 35 else HOLD7, "ship_1": HOLD7})
+        t += 1
+    rep = json.loads(open(env.last_replay_path).read())
+    kinds = {m["kind"] for tk in rep["ticks"] for m in tk.get("missiles", [])}
+    assert kinds == {"missile", "interceptor"}
+    m = next(m for tk in rep["ticks"] for m in tk["missiles"])
+    assert {"id", "owner", "kind", "x", "y", "heading"} <= set(m)
+    types = {e["type"] for tk in rep["ticks"] for e in tk["events"]}
+    assert {"missile_launch", "intercept_launch", "intercept_kill"} <= types
+    assert "vls" in rep["ticks"][-1]["ships"][0] and "intercept" in rep["ticks"][-1]["ships"][1]
+    sched = sfx.voice_schedule(rep)
+    keys = [(s, k) for i, s, k in sched]
+    assert ("blue", "missile_away") in keys
+    assert ("red", "vampire") in keys and ("red", "splash_one") in keys
+    assert sum(k == "vampire" for s, k in keys) == 1
+    voices = sfx.load_voices()
+    for side in ("blue", "red"):
+        for key in ("missile_away", "vampire", "splash_one"):
+            assert (side, key) in voices and key in sfx.LINE_TEXT
+    snd = [n for tk in rep["ticks"] for n in sfx.tick_sounds(tk)]
+    assert "missile_launch" in snd and "intercept" in snd
+    assert sfx.tick_sounds({"events": [{"type": "missile_hit", "agent": "ship_0"},
+                                       {"type": "hit", "by": "ship_0", "on": "ship_1",
+                                        "weapon": "missile"}]}) == ["hit", "big"]

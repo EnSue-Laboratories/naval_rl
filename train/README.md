@@ -41,9 +41,11 @@ are left out of the PPO batch. Result after 220 iterations from scratch:
 
 Other defaults: `--draw-penalty 5` (both sides lose 5 on a timeout),
 `--blind-fire-penalty 0.5` per salvo fired with no enemy in sight (blind
-salvos 62 % → 26 %).
+salvos 62 % → 26 %), `--torpedo-cost 0.3` / `--missile-cost 0.5` per torpedo /
+missile launched (against spamming; 0 disables).
 
-`--init CKPT` also works across the 83 → 88 observation change: the first
+`--init CKPT` also works across the 83 → 88 → 107 → 125 observation changes
+(and the new torpedo / missile action heads, which start biased to "hold"): the first
 layer is padded with zeros for the new inputs (fleet1_best fine-tuned 150
 iterations: 61/64).
 
