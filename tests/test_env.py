@@ -693,3 +693,20 @@ def test_swap_sides_spawns():
     s0, s1 = env._world.ships["ship_0"], env._world.ships["ship_1"]
     assert s0.x > s1.x and s0.x != w0
     assert abs(s0.heading - math.pi) < 1e-9
+
+
+def test_east_side_sees_a_mirrored_world():
+    """With identical loadouts the two ships see the same observation at the
+    start and after mirrored-equal actions (both turn 'left' in their own
+    frame), so one policy plays both sides the same way."""
+    lo = dict(armor=20, speed=20, turret=20, range=20, reload=20)
+    env = NavalParallelEnv(MatchConfig(fire_chance=0.0, detonation_chance=0.0),
+                           record_replays=False)
+    obs, _ = env.reset(seed=3, options={"loadouts": {"ship_0": lo, "ship_1": lo}})
+    assert np.allclose(obs["ship_0"], obs["ship_1"], atol=1e-5)
+    act = np.array([2, 0, 0, 2, 0])          # accelerate, turn left, turret left
+    for _ in range(15):
+        obs, *_ = env.step({"ship_0": act, "ship_1": act})
+    assert np.allclose(obs["ship_0"], obs["ship_1"], atol=1e-4)
+    s0, s1 = env._world.ships["ship_0"], env._world.ships["ship_1"]
+    assert abs(s0.y - s1.y) < 1e-6 and abs((s0.x - 500) + (s1.x - 500)) < 1e-6
