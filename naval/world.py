@@ -46,6 +46,7 @@ class Ship:
         "agent", "x", "y", "vx", "vy", "heading", "turret",
         "hp", "max_hp", "thrust", "turret_rate", "max_range", "shell_ranges",
         "reload_time", "reload_t", "dead", "burn_t", "burn_by",
+        "damage_control", "last_hit_t", "repairing",
         "throttle_in", "turn_in", "turret_in", "range_level",
     )
 
@@ -66,6 +67,9 @@ class Ship:
         self.dead = False
         self.burn_t = 0.0              # seconds of fire left (0 = not burning)
         self.burn_by = ""              # agent credited with the fire damage
+        self.damage_control = False    # set by World from cfg.dc_min_hp
+        self.last_hit_t = -1e9
+        self.repairing = False
         # per-tick action inputs (replayed + kept consistent within a tick)
         self.throttle_in = 1
         self.turn_in = 1
@@ -85,6 +89,7 @@ class World:
         for a, lo in loadouts.items():
             (sx, sy), sh = spawns[a]
             self.ships[a] = Ship(a, lo.stats(cfg), sx, sy, sh)
+            self.ships[a].damage_control = self.ships[a].max_hp > cfg.dc_min_hp
 
     # ------------------------------------------------------------------
     def step(self, actions: Dict[str, np.ndarray]) -> Dict:
@@ -145,6 +150,7 @@ class World:
                 s.reload_t = 0.0
         self._step_shells(dt, events, dealt, taken, newly_dead)
         self._step_fires(dt, events, dealt, taken, newly_dead)
+        self._step_repairs(dt, events)
         self._step_ships(dt)
         self.t += dt
         self.event_log.extend(events)
@@ -190,8 +196,10 @@ class World:
                     ts.hp -= cfg.shell_damage
                     events.append({"type": "hit", "by": sh.owner, "on": t_a,
                                    "damage": cfg.shell_damage, "x": sh.x, "y": sh.y})
-                    if ts.hp > 0.0 and cfg.detonation_chance > 0.0 \
-                            and self.rng.random() < cfg.detonation_chance:
+                    ts.last_hit_t = self.t
+                    det_p = cfg.detonation_chance * (cfg.dc_detonation_factor
+                                                     if ts.damage_control else 1.0)
+                    if ts.hp > 0.0 and det_p > 0.0 and self.rng.random() < det_p:
                         rest = ts.hp                  # the rest of its HP goes up at once
                         dealt[sh.owner] += rest
                         taken[t_a] += rest
@@ -204,7 +212,8 @@ class World:
                         if ts.burn_t <= 0.0:
                             events.append({"type": "ignite", "agent": t_a,
                                            "by": sh.owner, "x": ts.x, "y": ts.y})
-                        ts.burn_t = cfg.fire_duration
+                        ts.burn_t = cfg.fire_duration * (cfg.dc_fire_factor
+                                                         if ts.damage_control else 1.0)
                         ts.burn_by = sh.owner
                     if ts.hp <= 0.0:
                         ts.hp = 0.0
@@ -243,6 +252,22 @@ class World:
                                "cause": "fire", "x": s.x, "y": s.y})
             elif s.burn_t <= 0.0:
                 events.append({"type": "extinguish", "agent": a, "x": s.x, "y": s.y})
+
+    def _step_repairs(self, dt: float, events: List[dict]) -> None:
+        """Damage control: after ``dc_repair_delay`` s without a hit and with
+        no fire, repair ``dc_repair_rate`` HP/s up to ``dc_repair_cap``."""
+        cfg = self.cfg
+        for a, s in self.ships.items():
+            was = s.repairing
+            cap = cfg.dc_repair_cap * s.max_hp
+            s.repairing = (s.damage_control and not s.dead and s.burn_t <= 0.0
+                           and self.t - s.last_hit_t >= cfg.dc_repair_delay
+                           and s.hp < cap)
+            if s.repairing:
+                s.hp = min(cap, s.hp + cfg.dc_repair_rate * dt)
+            if s.repairing != was:
+                events.append({"type": "repair_start" if s.repairing else "repair_stop",
+                               "agent": a, "x": s.x, "y": s.y})
 
     def _step_ships(self, dt: float) -> None:
         cfg = self.cfg

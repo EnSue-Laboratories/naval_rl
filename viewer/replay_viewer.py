@@ -410,11 +410,16 @@ class Viewer:
                 continue
             age = self._vi - j
             f = age / DMG_TICKS
+            rate = float(self.cfg.get("dc_repair_rate", 1.0))
             for s in self.ticks[j]["ships"]:
                 if s.get("burning") and not s["dead"]:
                     x, y = P(s["x"], s["y"])
                     _text(surf, self._font, f"-{dps:g}", (x + 30, y - 28 - 20 * f),
                           (255, 170, 60), int(230 * (1 - f)))
+                if s.get("repairing") and not s["dead"]:
+                    x, y = P(s["x"], s["y"])
+                    _text(surf, self._font, f"+{rate:g}", (x - 30, y - 28 - 20 * f),
+                          (110, 230, 130), int(230 * (1 - f)))
 
     def _fonts(self):
         if self._font is None:
@@ -439,7 +444,10 @@ class Viewer:
         for s in tick["ships"]:
             maxhp = float(agents.get(s["agent"], {}).get("stats", {}).get("max_hp", 1.0)) or 1.0
             kn = math.hypot(s["vx"], s["vy"]) * M_PER_PX * KN_PER_MS
-            state = "SUNK" if s["dead"] else ("ON FIRE" if s.get("burning") else "")
+            state = "SUNK" if s["dead"] else ("ON FIRE" if s.get("burning")
+                                              else "REPAIR" if s.get("repairing") else "")
+            if maxhp > float(self.cfg.get("dc_min_hp", 1e9)):
+                state = ("DC " + state).strip()
             label = agents.get(s["agent"], {}).get("name") or s["agent"]
             rows.append((AGENT_COLORS.get(s["agent"], (220, 220, 220)),
                          f"{label:<7} HP {math.ceil(s['hp']):>3}/{int(maxhp):<3}  "
