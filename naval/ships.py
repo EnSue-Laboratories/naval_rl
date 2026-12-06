@@ -1,0 +1,203 @@
+"""Ship classes (舰种): one frozen description per hull type.
+
+A ``ShipClass`` fixes everything about a hull that the 100-point loadout
+does not: hull size, speed, HP, gun, radar, and support gear (a healing
+cargo hold). ``ShipClass.stats(cfg, loadout)`` turns it into the flat stats
+dict that ``world.Ship`` is built from.
+
+The default ``patrol`` boat is special: every field left as ``None`` is
+taken from the ``MatchConfig`` / ``Loadout`` exactly as before the class
+system existed, so matches without a class are bit-for-bit unchanged.
+
+Adding a class later (battleship, cruiser, submarine, ...) = one more
+``ShipClass`` entry in ``SHIP_CLASSES``; torpedoes / missiles / sonar will
+need new fields (and new world code), not a new structure.
+
+Units: lengths in px (1 px ~ 1.3 m), speeds in knots where the field name
+says ``_kn`` (1 kn ~ 0.3957 px/s), otherwise px/s; times in seconds.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Dict, Optional, Tuple
+
+from .config import MatchConfig
+from .loadout import Loadout
+
+#: px/s per knot: 0.5144 m/s per kn / 1.3 m per px
+PX_PER_KN = 0.514444 / 1.3
+
+
+def knots_to_px(kn: float) -> float:
+    """Knots -> world px/s."""
+    return kn * PX_PER_KN
+
+
+@dataclass(frozen=True)
+class GunSpec:
+    """One salvo-firing gun system (all its barrels share one bearing).
+
+    ``mounts`` are positions along the bow (+ = forward, px); every mount
+    fires ``barrels`` shells per salvo, all at the same aim point, each
+    with its own spread. ``None`` fields come from the ``MatchConfig`` /
+    loadout (the default patrol boat's twin 76 mm, fore + aft).
+    """
+
+    name: str = "76mm"
+    mounts: Optional[Tuple[float, ...]] = None     # None: (+turret_offset, -turret_offset)
+    barrels: int = 1                               # shells per mount per salvo
+    barrel_gap: float = 0.0                        # px between the barrels of one mount
+    shell_damage: Optional[float] = None
+    reload_s: Optional[float] = None               # None: from the loadout
+    shell_speed: Optional[float] = None            # px/s
+    max_range: Optional[float] = None              # px; range levels = 5 factors of it
+    base_spread: Optional[float] = None
+    spread_per_px: Optional[float] = None
+    range_spread_frac: Optional[float] = None
+    turn_spread_penalty: Optional[float] = None
+    turret_rate: Optional[float] = None            # rad/s; None: from the loadout
+    effect_scale: float = 1.0      # x the per-hit fire / part / detonation chances
+    rapid_fire: bool = False       # keep leftover reload time between salvos, so a
+                                   # reload shorter than a few ticks averages right
+
+
+@dataclass(frozen=True)
+class ShipClass:
+    """A hull type. ``None`` = take the value from MatchConfig / Loadout."""
+
+    name: str                       # registry key, e.g. "supply"
+    display_name: str               # shown in the viewer, e.g. "狗粮袋子号"
+    en_name: str                    # ASCII fallback for fonts without CJK
+    uses_loadout: bool = False      # stats come from the 100-point loadout (patrol)
+    max_hp: Optional[float] = None
+    top_speed_kn: Optional[float] = None   # full-cargo / normal top speed
+    turn_rate: Optional[float] = None      # rad/s of bow turning
+    hull_half_len: Optional[float] = None  # hit capsule: centre line +- this ...
+    hull_beam: Optional[float] = None      # ... and this half-beam
+    draw_half_len: Optional[float] = None  # drawn hull size in the viewer
+    draw_beam: Optional[float] = None
+    gun: GunSpec = GunSpec()
+    radar_range: Optional[float] = None    # 0 = no radar (sees only cfg.visual_range)
+    detonation_mult: float = 1.0           # x magazine-detonation chance when hit
+    # support: heal same-team ships (never itself) from a finite cargo pool;
+    # top speed goes linearly from top_speed_kn (full) to empty_speed_kn
+    heal_radius: float = 0.0
+    heal_rate: float = 0.0                 # HP/s to each ally in range
+    cargo: float = 0.0                     # total HP of healing on board
+    empty_speed_kn: Optional[float] = None
+
+    def stats(self, cfg: MatchConfig, loadout: Optional[Loadout] = None) -> Dict:
+        """Flat stats dict for ``world.Ship`` (``loadout`` needed iff
+        ``uses_loadout``). Keys of ``Loadout.stats`` plus the class extras."""
+        if self.uses_loadout:
+            if loadout is None:
+                raise ValueError(f"ship class {self.name!r} needs a loadout")
+            st = dict(loadout.stats(cfg))
+        else:
+            st = {}
+        g = self.gun
+
+        def pick(v, default):
+            return default if v is None else v
+
+        if self.max_hp is not None:
+            st["max_hp"] = float(self.max_hp)
+        drag = cfg.drag
+        if self.top_speed_kn is not None:
+            st["thrust"] = knots_to_px(self.top_speed_kn) * drag   # top speed = thrust / drag
+        if g.turret_rate is not None:
+            st["turret_rate"] = g.turret_rate
+        if g.max_range is not None:
+            st["max_range"] = g.max_range
+            st["shell_ranges"] = tuple(g.max_range * f for f in cfg.range_level_factors)
+        if g.reload_s is not None:
+            st["reload_s"] = g.reload_s
+        missing = [k for k in ("max_hp", "thrust", "turret_rate", "max_range", "reload_s")
+                   if k not in st]
+        if missing:
+            raise ValueError(f"ship class {self.name!r} leaves {missing} unset")
+        st.update({
+            "ship_class": self.name,
+            "turn_rate": pick(self.turn_rate, cfg.ship_turn_rate),
+            "hull_half_len": pick(self.hull_half_len, cfg.hull_half_len),
+            "hull_beam": pick(self.hull_beam, cfg.hull_beam),
+            "draw_half_len": pick(self.draw_half_len, pick(self.hull_half_len, cfg.hull_half_len)),
+            "draw_beam": pick(self.draw_beam, pick(self.hull_beam, cfg.hull_beam)),
+            "gun": g.name,
+            "gun_mounts": tuple(pick(g.mounts, (cfg.turret_offset, -cfg.turret_offset))),
+            "barrels": g.barrels,
+            "barrel_gap": g.barrel_gap,
+            "shell_damage": pick(g.shell_damage, cfg.shell_damage),
+            "shell_speed": pick(g.shell_speed, cfg.shell_speed),
+            "base_spread": pick(g.base_spread, cfg.base_spread),
+            "spread_per_px": pick(g.spread_per_px, cfg.spread_per_px),
+            "range_spread_frac": pick(g.range_spread_frac, cfg.range_spread_frac),
+            "turn_spread_penalty": pick(g.turn_spread_penalty, cfg.turn_spread_penalty),
+            "effect_scale": g.effect_scale,
+            "rapid_fire": g.rapid_fire,
+            "radar_range": pick(self.radar_range, cfg.radar_range),
+            "detonation_mult": self.detonation_mult,
+            "heal_radius": self.heal_radius,
+            "heal_rate": self.heal_rate,
+            "cargo": self.cargo,
+            # thrust at empty cargo (= thrust when there is no cargo hold)
+            "thrust_empty": (knots_to_px(self.empty_speed_kn) * drag
+                             if self.empty_speed_kn is not None else st["thrust"]),
+        })
+        return st
+
+    @property
+    def has_radar(self) -> bool:
+        return self.radar_range is None or self.radar_range > 0.0
+
+
+PATROL = ShipClass(
+    name="patrol", display_name="Patrol", en_name="Patrol", uses_loadout=True,
+)
+
+SUPPLY = ShipClass(
+    name="supply",
+    display_name="狗粮袋子号",
+    en_name="Kibble Bag",
+    max_hp=300.0,                 # > dc_min_hp (200): has damage control
+    top_speed_kn=25.0,            # full cargo; 40 kn when the hold is empty
+    empty_speed_kn=40.0,
+    turn_rate=1.2,                # a beamy cargo hull turns a bit slower
+    hull_half_len=27.0,
+    hull_beam=11.0,
+    draw_half_len=27.0,
+    draw_beam=11.0,
+    gun=GunSpec(
+        name="30mm",
+        mounts=(16.0,),           # one twin mount on the foredeck
+        barrels=2,
+        barrel_gap=3.0,
+        shell_damage=8.0,
+        reload_s=0.25,
+        shell_speed=770.0,        # ~1000 m/s
+        max_range=250.0,
+        base_spread=0.01,
+        spread_per_px=0.00004,
+        range_spread_frac=0.03,
+        turn_spread_penalty=0.02,
+        turret_rate=1.2,
+        effect_scale=8.0 / 30.0,  # fire / part / magazine chances scale with shell size
+        rapid_fire=True,
+    ),
+    radar_range=0.0,              # no radar: eyes only (cfg.visual_range)
+    heal_radius=150.0,
+    heal_rate=5.0,
+    cargo=2000.0,
+)
+
+#: registry: class name -> ShipClass
+SHIP_CLASSES: Dict[str, ShipClass] = {c.name: c for c in (PATROL, SUPPLY)}
+DEFAULT_CLASS = "patrol"
+
+
+def get_class(name: Optional[str]) -> ShipClass:
+    """Look up a class by name (``None`` -> the default patrol boat)."""
+    key = (name or DEFAULT_CLASS).strip().lower()
+    if key not in SHIP_CLASSES:
+        raise ValueError(f"unknown ship class {name!r}; known: {', '.join(SHIP_CLASSES)}")
+    return SHIP_CLASSES[key]

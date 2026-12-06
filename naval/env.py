@@ -4,7 +4,9 @@
   used for loadout draws and every shell-spread draw, so an identical
   seed + identical action stream reproduces the match exactly.
 - Partially observable: enemy ships enter the observation only while
-  inside radar range.
+  inside sight (radar range, or the visual range for ships without radar).
+- Ship classes (``naval/ships.py``): ``reset(options={"classes": {...}})``
+  picks each agent's hull; default = the patrol boat for both.
 - Every match (with ``record_replays=True``) is saved as a JSON replay,
   playable in ``viewer/replay_viewer.py``.
 
@@ -40,6 +42,7 @@ except ImportError:  # older pettingzoo (1.2.x)
 from .config import (FLIGHT_NORM, MAX_SHELL_SLOTS, PART_DURATION, PARTS, RANGE_LEVELS,
                      MatchConfig, VEL_NORM)
 from .loadout import Loadout
+from .ships import get_class
 from .world import HOLD_ACTION, World
 
 # --------------------------------------------------------------------------
@@ -64,8 +67,8 @@ index  dim  meaning (normalized, float32)
  7      reload-ready fraction (0..1)
  8:9    sin / cos of (turret heading - bow heading)
 10      selected range level / (RANGE_LEVELS - 1)                 [0, 1]
-11      own max range / radar_range
-12      enemy detected flag (radar)                               [0, 1]
+11      own (class gun) max range / radar_range
+12      enemy detected flag (in own sight: radar or visual)       [0, 1]
 13:14   enemy relative position (dx, dy) / radar_range (0 if undetected)
 15:16   enemy relative velocity (enemy v - own v) / VEL_NORM
 17:18   sin / cos of enemy bow heading
@@ -135,7 +138,9 @@ class NavalParallelEnv(ParallelEnv):
         }
         self.rng: Optional[np.random.Generator] = None
         self._world: Optional[World] = None
-        self._loadouts: Dict[str, Loadout] = {}
+        self._loadouts: Dict[str, Optional[Loadout]] = {}
+        self._classes: Dict[str, str] = {}
+        self._teams: Dict[str, int] = {}
         self._obs_cache: Dict[str, np.ndarray] = {}
         self._replay: Optional[dict] = None
         self._last_replay_path: Optional[str] = None
@@ -162,8 +167,14 @@ class NavalParallelEnv(ParallelEnv):
 
     def reset(self, seed: Optional[int] = None, options: Optional[dict] = None,
               return_options=None):
-        """Start a match. ``options={'loadouts': {agent: {5 points...}}}`` pins
-        loadouts; otherwise random valid loadouts are drawn from the match RNG."""
+        """Start a match. ``options``:
+
+        * ``'loadouts': {agent: {5 points...}}`` pins patrol-boat loadouts;
+          otherwise random valid loadouts are drawn from the match RNG;
+        * ``'classes': {agent: 'patrol' | 'supply' | ...}`` (default patrol);
+          classes without a loadout ignore (and draw no) loadout;
+        * ``'teams': {agent: int}`` (default ship_0 -> 0, ship_1 -> 1);
+        * ``'names': {agent: str}`` display names for the replay."""
         if seed is None:
             seed = int(np.random.default_rng().integers(0, 2**31))
         self._match_seed = int(seed)
@@ -171,14 +182,22 @@ class NavalParallelEnv(ParallelEnv):
         cfg = self.cfg
         options = options or {}
         spec = options.get("loadouts") or {}
+        cls_spec = options.get("classes") or {}
+        self._classes = {a: get_class(cls_spec.get(a)).name for a in self.possible_agents}
+        team_spec = options.get("teams") or {}
+        self._teams = {a: int(team_spec.get(a, i))
+                       for i, a in enumerate(self.possible_agents)}
         self._loadouts = {}
         for a in self.possible_agents:
-            if a in spec:
+            if not get_class(self._classes[a]).uses_loadout:
+                self._loadouts[a] = None
+            elif a in spec:
                 self._loadouts[a] = Loadout.validate(**spec[a])
             else:
                 self._loadouts[a] = Loadout.random(self.rng)
         self._names = dict(options.get("names") or {})
-        self._world = World(cfg, self._loadouts, self.rng, cfg.spawns())
+        self._world = World(cfg, self._loadouts, self.rng, cfg.spawns(),
+                            classes=self._classes, teams=self._teams)
         self._step_count = 0
         self._last_replay_path = None
         self.agents = list(self.possible_agents)
@@ -379,11 +398,13 @@ class NavalParallelEnv(ParallelEnv):
         return np.clip(o, OBS_LOW, OBS_HIGH)
 
     def _info_base(self, a: str) -> dict:
+        lo = self._loadouts[a]
         return {
             "agent": a,
             "step": self._step_count,
             "seed": self._match_seed,
-            "loadout": self._loadouts[a].as_dict(),
+            "ship_class": self._classes[a],
+            "loadout": lo.as_dict() if lo is not None else None,
             "hp": float(self._world.ships[a].hp),
         }
 
@@ -392,11 +413,17 @@ class NavalParallelEnv(ParallelEnv):
         cfg = self.cfg
         agents = {}
         for a in self.possible_agents:
-            st = self._loadouts[a].stats(cfg)
+            sc = get_class(self._classes[a])
+            lo = self._loadouts[a]
+            st = sc.stats(cfg, lo)
             (sx, sy), sh = cfg.spawns()[a]
             agents[a] = {
                 "name": self._names.get(a),
-                "loadout": self._loadouts[a].as_dict(),
+                "class": sc.name,
+                "class_name": sc.display_name,
+                "class_en": sc.en_name,
+                "team": self._teams[a],
+                "loadout": lo.as_dict() if lo is not None else None,
                 "stats": {k: (list(v) if isinstance(v, tuple) else v)
                           for k, v in st.items()},
                 "spawn": [sx, sy, sh],
@@ -427,6 +454,9 @@ class NavalParallelEnv(ParallelEnv):
                 "throttle": s.throttle_in, "turn": s.turn_in,
                 "turret_in": s.turret_in, "level": s.range_level,
             })
+            if s.cargo_max > 0.0:   # support ships: cargo left + HP handed out this tick
+                ships[-1]["cargo"] = round(s.cargo, 2)
+                ships[-1]["healed"] = round(s.healed, 3)
         shells = [
             {"owner": sh.owner, "x": round(sh.x, 2), "y": round(sh.y, 2),
              "vx": round(sh.vx, 2), "vy": round(sh.vy, 2),

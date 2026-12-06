@@ -3,6 +3,7 @@
 
     python naval.py train fleet2                 # train a general model (~15 min, 16 envs)
     python naval.py train goz --ship goz --from fleet1_best   # ship specialist
+    python naval.py train kibble --class supply  # a supply-ship (狗粮袋子号) model
     python naval.py eval goz                   # 64 matches vs random, full map
     python naval.py duel goz fleet1_best       # model vs model, replays saved
     python naval.py watch goz                  # play one match and open the viewer
@@ -22,6 +23,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 PY = sys.executable
 CURRICULUM = "380,330,280,230,180,140,100"
+# ships without radar see only 200 px: start inside visual range (gap 160)
+CURRICULUM_NO_RADAR = "420,380,330,280,230,180,140,100"
 
 
 def model_path(name: str) -> str:
@@ -44,11 +47,22 @@ def opponent(vs: str):
     return "random" if vs == "random" else model_path(vs)
 
 
-def play_one(model, vs, seed, out_dir):
+def class_args(a) -> list:
+    """--class / --opp-class overrides for eval_policy.py (default: from the checkpoints)."""
+    out = []
+    if getattr(a, "ship_class", None):
+        out += ["--ship-class", a.ship_class]
+    if getattr(a, "opp_class", None):
+        out += ["--opp-class", a.opp_class]
+    return out
+
+
+def play_one(model, vs, seed, out_dir, extra=()):
     """Play one recorded match; return the replay path."""
     out_dir = ROOT / out_dir
     rc = run([PY, "scripts/eval_policy.py", "--ckpt", model_path(model), "--against", opponent(vs),
-              "--matches", 1, "--seed-base", seed, "--record", "--replays-dir", out_dir])
+              "--matches", 1, "--seed-base", seed, "--record", "--replays-dir", out_dir,
+              *extra])
     if rc:
         sys.exit(rc)
     return out_dir / f"naval_{seed}.json"
@@ -61,7 +75,7 @@ def main():
 
     t = sub.add_parser("train", help="train a model (curriculum + target practice built in)")
     t.add_argument("name")
-    t.add_argument("--ship", help="fixed ship loadout: preset (goz) or k=v,...")
+    t.add_argument("--ship", help="fixed ship loadout: preset (goz) or k=v,... (patrol only)")
     t.add_argument("--from", dest="init", metavar="MODEL",
                    help="start from an existing model (fine-tune; skips target practice)")
     t.add_argument("--iters", type=int, default=None,
@@ -93,6 +107,13 @@ def main():
     v.add_argument("--out", default=None)
 
     sub.add_parser("list", help="models you have")
+    for p_ in (t, e, d, w, v):
+        p_.add_argument("--class", dest="ship_class", default=None,
+                        help="ship class: patrol (default) or supply (狗粮袋子号)"
+                             + ("" if p_ is t else "; default: the model's"))
+        p_.add_argument("--opp-class", default=None,
+                        help="opponent's ship class; default: " +
+                             ("same as --class" if p_ is t else "the opponent model's"))
     a = ap.parse_args()
 
     if a.cmd == "train":
@@ -100,18 +121,25 @@ def main():
                "--eval-every", 10, "--eval-matches", 16, "--save-every", 50]
         if a.ship:
             cmd += ["--loadout", a.ship]
+        if a.ship_class:
+            cmd += ["--ship-class", a.ship_class]
+        if a.opp_class:
+            cmd += ["--opp-class", a.opp_class]
         if a.init:
             cmd += ["--init", model_path(a.init), "--static-until", 0, "--aim-reward", 0,
                     "--iters", a.iters or 200]
         else:
-            cmd += ["--curriculum", CURRICULUM, "--iters", a.iters or 400]
+            from naval.ships import get_class
+            no_radar = not get_class(a.ship_class).has_radar
+            cmd += ["--curriculum", CURRICULUM_NO_RADAR if no_radar else CURRICULUM,
+                    "--iters", a.iters or 400]
         rc = run(cmd)
         if rc == 0:
             print(f"\ndone. next: python naval.py eval {a.name}   |   python naval.py watch {a.name}")
         sys.exit(rc)
     if a.cmd == "eval":
         cmd = [PY, "scripts/eval_policy.py", "--ckpt", model_path(a.model),
-               "--against", opponent(a.vs), "--matches", a.n]
+               "--against", opponent(a.vs), "--matches", a.n, *class_args(a)]
         if a.close:
             cmd += ["--spawn-margin", 380]
         sys.exit(run(cmd))
@@ -119,12 +147,12 @@ def main():
         out = ROOT / "replays" / "duel" / f"{Path(a.a).stem}_vs_{Path(a.b).stem}"
         sys.exit(run([PY, "scripts/eval_policy.py", "--ckpt", model_path(a.a),
                       "--against", model_path(a.b), "--matches", a.n,
-                      "--record", "--replays-dir", out]))
+                      "--record", "--replays-dir", out, *class_args(a)]))
     if a.cmd == "watch":
-        rep = play_one(a.model, a.vs, a.seed, "replays/watch")
+        rep = play_one(a.model, a.vs, a.seed, "replays/watch", class_args(a))
         sys.exit(run([PY, "viewer/replay_viewer.py", rep]))
     if a.cmd == "video":
-        rep = play_one(a.model, a.vs, a.seed, "replays/watch")
+        rep = play_one(a.model, a.vs, a.seed, "replays/watch", class_args(a))
         out = a.out or f"{Path(a.model).stem}_vs_{Path(a.vs).stem}_{a.seed}.mp4"
         sys.exit(run([PY, "viewer/replay_viewer.py", rep, "--mp4", out, "--speed", a.speed]))
     if a.cmd == "list":
