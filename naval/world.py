@@ -12,7 +12,7 @@ from typing import Dict, List, Set, Tuple
 
 import numpy as np
 
-from .config import MatchConfig, SHELL_RADIUS
+from .config import RANGE_LEVELS, MatchConfig, SHELL_RADIUS
 from .loadout import Loadout
 
 #: (throttle, turn, turret, range_level, fire) — "hold everything"
@@ -21,18 +21,30 @@ HOLD_ACTION = (1, 1, 1, 0, 0)
 
 @dataclass
 class Shell:
+    """An artillery shell in flight towards a fixed impact point (tx, ty).
+
+    It cannot hit anything mid-flight (it arcs over the sea); it explodes at
+    the impact point after ``flight`` seconds. Islands still block it.
+    """
     owner: str
     x: float
     y: float
     vx: float
     vy: float
+    tx: float
+    ty: float
+    flight: float
     age: float = 0.0
+
+    @property
+    def t_left(self) -> float:
+        return max(0.0, self.flight - self.age)
 
 
 class Ship:
     __slots__ = (
         "agent", "x", "y", "vx", "vy", "heading", "turret",
-        "hp", "max_hp", "thrust", "turret_rate", "shell_speeds",
+        "hp", "max_hp", "thrust", "turret_rate", "max_range", "shell_ranges",
         "reload_time", "reload_t", "dead",
         "throttle_in", "turn_in", "turret_in", "range_level",
     )
@@ -47,7 +59,8 @@ class Ship:
         self.hp = stats["max_hp"]
         self.thrust = stats["thrust"]
         self.turret_rate = stats["turret_rate"]
-        self.shell_speeds: Tuple[float, ...] = stats["shell_speeds"]
+        self.max_range: float = stats["max_range"]
+        self.shell_ranges: Tuple[float, ...] = stats["shell_ranges"]
         self.reload_time = stats["reload_s"]
         self.reload_t = 0.0
         self.dead = False
@@ -87,7 +100,7 @@ class World:
                 continue
             act = _norm_action(actions.get(a))
             s.throttle_in, s.turn_in, s.turret_in, s.range_level, fire = act
-            level = min(s.range_level, len(s.shell_speeds) - 1)
+            level = min(s.range_level, len(s.shell_ranges) - 1)
             s.range_level = level
             if s.turn_in == 0:
                 s.heading += cfg.ship_turn_rate * dt
@@ -99,23 +112,27 @@ class World:
                 s.turret -= s.turret_rate * dt
             s.reload_t += dt
             if fire == 1 and s.reload_t >= s.reload_time:
-                enemy = self._living_enemy(a)
-                dist = (math.hypot(enemy.x - s.x, enemy.y - s.y)
-                        if enemy is not None else cfg.radar_range)
+                # spread depends only on what the shooter chose (aimed
+                # distance, turret motion), never on the true enemy position
+                aim = s.shell_ranges[level]
                 spread = (cfg.base_spread
-                          + cfg.spread_per_px * dist
+                          + cfg.spread_per_px * aim
                           + (cfg.turn_spread_penalty if s.turret_in in (0, 2) else 0.0))
                 err = float(self.rng.normal(0.0, spread))
+                derr = float(self.rng.normal(0.0, cfg.range_spread_frac * aim))
                 ang = s.turret + err
-                sp = s.shell_speeds[level]
-                off = cfg.ship_radius * 1.2
-                mx = s.x + math.cos(ang) * off
-                my = s.y + math.sin(ang) * off
-                self.shells.append(Shell(a, mx, my, sp * math.cos(ang), sp * math.sin(ang)))
+                dist = max(cfg.ship_radius * 1.5, aim + derr)
+                tx = s.x + math.cos(ang) * dist
+                ty = s.y + math.sin(ang) * dist
+                flight = dist / cfg.shell_speed
+                sp = cfg.shell_speed
+                self.shells.append(Shell(a, s.x, s.y, sp * math.cos(ang), sp * math.sin(ang),
+                                         tx, ty, flight))
                 s.reload_t = 0.0
                 events.append({"type": "fire", "agent": a, "level": level,
-                               "x": mx, "y": my, "spread": round(spread, 5),
-                               "err": round(err, 5)})
+                               "x": s.x, "y": s.y, "tx": round(tx, 2), "ty": round(ty, 2),
+                               "spread": round(spread, 5), "err": round(err, 5),
+                               "derr": round(derr, 3)})
         self._step_shells(dt, events, dealt, taken, newly_dead)
         self._step_ships(dt)
         self.t += dt
@@ -124,51 +141,52 @@ class World:
                 "damage_taken": taken, "newly_dead": newly_dead}
 
     # ------------------------------------------------------------------
-    def _living_enemy(self, a: str):
-        for t, ts in self.ships.items():
-            if t != a and not ts.dead:
-                return ts
-        return None
-
     def _step_shells(self, dt: float, events: List[dict], dealt: Dict[str, float],
                      taken: Dict[str, float], newly_dead: Set[str]) -> None:
         cfg = self.cfg
         keep: List[Shell] = []
         for sh in self.shells:
-            sh.x += sh.vx * dt
-            sh.y += sh.vy * dt
             sh.age += dt
-            if not (0.0 <= sh.x <= cfg.map_size and 0.0 <= sh.y <= cfg.map_size):
-                events.append({"type": "miss", "agent": sh.owner,
-                               "x": sh.x, "y": sh.y})
-                continue
-            exploded = False
+            landed = sh.age >= sh.flight - 1e-9
+            if landed:
+                sh.x, sh.y = sh.tx, sh.ty
+            else:
+                sh.x += sh.vx * dt
+                sh.y += sh.vy * dt
+            blocked = False
             for ix, iy, ir in cfg.islands:
                 if math.hypot(sh.x - ix, sh.y - iy) < ir + SHELL_RADIUS:
                     events.append({"type": "splash", "agent": sh.owner,
                                    "x": sh.x, "y": sh.y})
-                    exploded = True
+                    blocked = True
                     break
-            if not exploded:
-                for t_a, ts in self.ships.items():
-                    if t_a == sh.owner or ts.dead:
-                        continue
-                    if math.hypot(sh.x - ts.x, sh.y - ts.y) < cfg.ship_radius + SHELL_RADIUS:
-                        dealt[sh.owner] += cfg.shell_damage
-                        taken[t_a] += cfg.shell_damage
-                        ts.hp -= cfg.shell_damage
-                        events.append({"type": "hit", "by": sh.owner, "on": t_a,
-                                       "damage": cfg.shell_damage, "x": sh.x, "y": sh.y})
-                        if ts.hp <= 0.0:
-                            ts.hp = 0.0
-                            ts.dead = True
-                            newly_dead.add(t_a)
-                            events.append({"type": "sink", "agent": t_a,
-                                           "by": sh.owner, "x": ts.x, "y": ts.y})
-                        exploded = True
-                        break
-            if not exploded and sh.age < cfg.shell_max_flight_s:
+            if blocked:
+                continue
+            if not landed:
                 keep.append(sh)
+                continue
+            if not (0.0 <= sh.x <= cfg.map_size and 0.0 <= sh.y <= cfg.map_size):
+                events.append({"type": "miss", "agent": sh.owner, "x": sh.x, "y": sh.y})
+                continue
+            hit_any = False
+            for t_a, ts in self.ships.items():
+                if t_a == sh.owner or ts.dead:
+                    continue
+                if math.hypot(sh.x - ts.x, sh.y - ts.y) <= cfg.ship_radius + cfg.splash_radius:
+                    hit_any = True
+                    dealt[sh.owner] += cfg.shell_damage
+                    taken[t_a] += cfg.shell_damage
+                    ts.hp -= cfg.shell_damage
+                    events.append({"type": "hit", "by": sh.owner, "on": t_a,
+                                   "damage": cfg.shell_damage, "x": sh.x, "y": sh.y})
+                    if ts.hp <= 0.0:
+                        ts.hp = 0.0
+                        ts.dead = True
+                        newly_dead.add(t_a)
+                        events.append({"type": "sink", "agent": t_a,
+                                       "by": sh.owner, "x": ts.x, "y": ts.y})
+            if not hit_any:
+                events.append({"type": "miss", "agent": sh.owner, "x": sh.x, "y": sh.y})
         self.shells = keep
 
     def _step_ships(self, dt: float) -> None:
@@ -217,6 +235,39 @@ class World:
                     if vn < 0.0:
                         s.vx -= vn * nx
                         s.vy -= vn * ny
+        self._collide_ships()
+
+    def _collide_ships(self) -> None:
+        """Hulls can't overlap: push apart equally and cancel the closing speed
+        (equal-mass inelastic contact, no damage)."""
+        cfg = self.cfg
+        live = [s for s in self.ships.values() if not s.dead]
+        for i in range(len(live)):
+            for j in range(i + 1, len(live)):
+                a, b = live[i], live[j]
+                dx, dy = b.x - a.x, b.y - a.y
+                d = math.hypot(dx, dy)
+                min_d = 2.0 * cfg.ship_radius
+                if d >= min_d:
+                    continue
+                if d < 1e-9:   # exactly stacked: separate along x deterministically
+                    nx, ny, d = 1.0, 0.0, 0.0
+                else:
+                    nx, ny = dx / d, dy / d
+                push = (min_d - d) / 2.0
+                a.x -= nx * push
+                a.y -= ny * push
+                b.x += nx * push
+                b.y += ny * push
+                for s_ in (a, b):
+                    s_.x = min(max(s_.x, cfg.ship_radius), cfg.map_size - cfg.ship_radius)
+                    s_.y = min(max(s_.y, cfg.ship_radius), cfg.map_size - cfg.ship_radius)
+                closing = (a.vx - b.vx) * nx + (a.vy - b.vy) * ny
+                if closing > 0.0:
+                    a.vx -= closing / 2.0 * nx
+                    a.vy -= closing / 2.0 * ny
+                    b.vx += closing / 2.0 * nx
+                    b.vy += closing / 2.0 * ny
 
 
 def _norm_action(act) -> Tuple[int, int, int, int, int]:
@@ -224,4 +275,5 @@ def _norm_action(act) -> Tuple[int, int, int, int, int]:
     if act is None:
         return HOLD_ACTION
     v = [int(x) for x in act]
-    return (min(v[0], 2), min(v[1], 2), min(v[2], 2), min(v[3], 3), min(v[4], 1))
+    return (min(max(v[0], 0), 2), min(max(v[1], 0), 2), min(max(v[2], 0), 2),
+            min(max(v[3], 0), RANGE_LEVELS - 1), min(max(v[4], 0), 1))

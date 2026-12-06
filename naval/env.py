@@ -8,15 +8,18 @@
 - Every match (with ``record_replays=True``) is saved as a JSON replay,
   playable in ``viewer/replay_viewer.py``.
 
-Action layout — ``MultiDiscrete([3, 3, 3, 4, 2])``::
+Action layout — ``MultiDiscrete([3, 3, 3, 5, 2])``::
 
     0  throttle    0=decel/brake, 1=hold, 2=accelerate (force along bow)
-    1  turn        0=turn left, 1=hold, 2=turn right (bow)
-    2  turret      0=turn left, 1=hold, 2=turn right (turret at loadout rate)
-    3  range_level 0..3  (shell-speed setting; impact spread grows with range)
+    1  turn        0=turn left (CCW), 1=hold, 2=turn right (CW) (bow)
+    2  turret      0=turn left (CCW), 1=hold, 2=turn right (CW) (turret at loadout rate)
+    3  range_level 0..4  aimed impact distance = factor[level] x ship max range
     4  fire        0=hold, 1=fire (fires if reload cooldown is complete)
 
-Observation layout — ``Box(shape=(50,), dtype=float32)``, see ``OBS_DOC``.
+World coordinates are y-up (the viewer flips to screen y-down), so a
+positive heading change is counter-clockwise = a left turn.
+
+Observation layout — ``Box(shape=(79,), dtype=float32)``, see ``OBS_DOC``.
 """
 from __future__ import annotations
 
@@ -34,19 +37,21 @@ try:  # pettingzoo >= 1.26 renamed the parallel base class
 except ImportError:  # older pettingzoo (1.2.x)
     from pettingzoo import AParallelEnv as ParallelEnv
 
-from .config import MAX_SHELL_SLOTS, MatchConfig, SHELL_VEL_NORM, VEL_NORM
+from .config import FLIGHT_NORM, MAX_SHELL_SLOTS, RANGE_LEVELS, MatchConfig, VEL_NORM
 from .loadout import Loadout
 from .world import HOLD_ACTION, World
 
 # --------------------------------------------------------------------------
 # action / observation layout
 # --------------------------------------------------------------------------
-ACTION_SHAPE: Tuple[int, ...] = (3, 3, 3, 4, 2)
+ACTION_SHAPE: Tuple[int, ...] = (3, 3, 3, RANGE_LEVELS, 2)
 
 _DIM_SELF = 8
-_DIM_TURRET = 3
+_DIM_TURRET = 4
 _DIM_ENEMY = 7
-OBS_DIM = _DIM_SELF + _DIM_TURRET + _DIM_ENEMY + MAX_SHELL_SLOTS * 4  # = 50
+_DIM_SHELL = 5
+OBS_DIM = (_DIM_SELF + _DIM_TURRET + _DIM_ENEMY
+           + 2 * MAX_SHELL_SLOTS * _DIM_SHELL)  # = 79
 
 OBS_DOC = """\
 index  dim  meaning (normalized, float32)
@@ -56,14 +61,18 @@ index  dim  meaning (normalized, float32)
  6      hull HP fraction (0..1)
  7      reload-ready fraction (0..1)
  8:9    sin / cos of (turret heading - bow heading)
-10      selected range level / 3                                  [0, 1]
-11      enemy detected flag (radar)                               [0, 1]
-12:13   enemy relative position (dx, dy) / radar_range (0 if undetected)
-14:15   enemy relative velocity (dvx, dvy) / VEL_NORM
-16:17   sin / cos of enemy bow heading
-18:49   up to MAX_SHELL_SLOTS own shells in flight, 4 dims each:
-        relative position (dx, dy) / radar_range,
-        relative velocity (dvx, dvy) / SHELL_VEL_NORM   (slots zero-padded)
+10      selected range level / (RANGE_LEVELS - 1)                 [0, 1]
+11      own max range / radar_range
+12      enemy detected flag (radar)                               [0, 1]
+13:14   enemy relative position (dx, dy) / radar_range (0 if undetected)
+15:16   enemy relative velocity (enemy v - own v) / VEL_NORM
+17:18   sin / cos of enemy bow heading
+19:48   up to MAX_SHELL_SLOTS OWN shells in flight, 5 dims each
+49:78   up to MAX_SHELL_SLOTS ENEMY shells currently within radar, 5 dims each
+        shell slot: current position (dx, dy) / radar_range,
+                    impact point (dx, dy) / radar_range,
+                    time to impact / FLIGHT_NORM            (slots zero-padded,
+                    nearest-to-impact first)
 """
 
 OBS_LOW = np.full(OBS_DIM, -3.0, dtype=np.float32)
@@ -77,11 +86,17 @@ OBS_HIGH[8:10] = 1.0
 OBS_LOW[10] = 0.0
 OBS_HIGH[10] = 1.0
 OBS_LOW[11] = 0.0
-OBS_HIGH[11] = 1.0
-OBS_LOW[12:14] = -1.0
-OBS_HIGH[12:14] = 1.0
-OBS_LOW[16:18] = -1.0
-OBS_HIGH[16:18] = 1.0
+OBS_LOW[12] = 0.0
+OBS_HIGH[12] = 1.0
+OBS_LOW[13:15] = -1.0
+OBS_HIGH[13:15] = 1.0
+OBS_LOW[17:19] = -1.0
+OBS_HIGH[17:19] = 1.0
+_SHELL_BASE = _DIM_SELF + _DIM_TURRET + _DIM_ENEMY
+for _k in range(2 * MAX_SHELL_SLOTS):
+    _b = _SHELL_BASE + _DIM_SHELL * _k
+    OBS_LOW[_b + 4] = 0.0
+    OBS_HIGH[_b + 4] = 1.0
 
 
 class NavalParallelEnv(ParallelEnv):
@@ -248,28 +263,34 @@ class NavalParallelEnv(ParallelEnv):
         o[7] = 0.0 if s.dead else min(1.0, s.reload_t / s.reload_time)
         o[8] = math.sin(s.turret - s.heading)
         o[9] = math.cos(s.turret - s.heading)
-        o[10] = s.range_level / (len(s.shell_speeds) - 1)
+        o[10] = s.range_level / (len(s.shell_ranges) - 1)
+        o[11] = s.max_range / cfg.radar_range
         enemy = next(b for b in w.ships if b != a)
         e = w.ships[enemy]
         d = math.hypot(e.x - s.x, e.y - s.y)
         detected = (not e.dead) and d <= cfg.radar_range
-        o[11] = 1.0 if detected else 0.0
+        o[12] = 1.0 if detected else 0.0
         if detected:
-            o[12] = (e.x - s.x) / cfg.radar_range
-            o[13] = (e.y - s.y) / cfg.radar_range
-            o[14] = e.vx / VEL_NORM
-            o[15] = e.vy / VEL_NORM
-            o[16] = math.sin(e.heading)
-            o[17] = math.cos(e.heading)
-        mine = [sh for sh in w.shells if sh.owner == a][:MAX_SHELL_SLOTS]
-        base = _DIM_SELF + _DIM_TURRET + _DIM_ENEMY
-        for i, sh in enumerate(mine):
-            b = base + 4 * i
-            o[b] = (sh.x - s.x) / cfg.radar_range
-            o[b + 1] = (sh.y - s.y) / cfg.radar_range
-            o[b + 2] = sh.vx / SHELL_VEL_NORM
-            o[b + 3] = sh.vy / SHELL_VEL_NORM
-        return o
+            o[13] = (e.x - s.x) / cfg.radar_range
+            o[14] = (e.y - s.y) / cfg.radar_range
+            o[15] = (e.vx - s.vx) / VEL_NORM
+            o[16] = (e.vy - s.vy) / VEL_NORM
+            o[17] = math.sin(e.heading)
+            o[18] = math.cos(e.heading)
+        R = cfg.radar_range
+        mine = sorted((sh for sh in w.shells if sh.owner == a), key=lambda sh: sh.t_left)
+        theirs = sorted((sh for sh in w.shells if sh.owner != a
+                         and math.hypot(sh.x - s.x, sh.y - s.y) <= R),
+                        key=lambda sh: sh.t_left)
+        for k, group in enumerate((mine, theirs)):
+            for i, sh in enumerate(group[:MAX_SHELL_SLOTS]):
+                b = _SHELL_BASE + _DIM_SHELL * (k * MAX_SHELL_SLOTS + i)
+                o[b] = (sh.x - s.x) / R
+                o[b + 1] = (sh.y - s.y) / R
+                o[b + 2] = (sh.tx - s.x) / R
+                o[b + 3] = (sh.ty - s.y) / R
+                o[b + 4] = min(1.0, sh.t_left / FLIGHT_NORM)
+        return np.clip(o, OBS_LOW, OBS_HIGH)
 
     def _info_base(self, a: str) -> dict:
         return {
@@ -294,7 +315,7 @@ class NavalParallelEnv(ParallelEnv):
                 "spawn": [sx, sy, sh],
             }
         return {
-            "version": 1,
+            "version": 2,
             "seed": self._match_seed,
             "config": asdict(cfg),
             "agents": agents,
@@ -318,7 +339,8 @@ class NavalParallelEnv(ParallelEnv):
             })
         shells = [
             {"owner": sh.owner, "x": round(sh.x, 2), "y": round(sh.y, 2),
-             "vx": round(sh.vx, 2), "vy": round(sh.vy, 2)}
+             "vx": round(sh.vx, 2), "vy": round(sh.vy, 2),
+             "tx": round(sh.tx, 2), "ty": round(sh.ty, 2)}
             for sh in w.shells
         ]
         return {"i": i, "t": round(w.t, 3), "ships": ships,

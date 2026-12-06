@@ -90,6 +90,11 @@ class Viewer:
             tx, ty = P(sh["x"] - sh["vx"] * 0.2, sh["y"] - sh["vy"] * 0.2)
             pygame.draw.line(surf, SHELL_TRAIL, (tx, ty), (x, y), 2)
             pygame.draw.circle(surf, SHELL_COLOR, (int(x), int(y)), 3)
+            if "tx" in sh:  # v2 replays: aimed impact point
+                ix, iy = P(sh["tx"], sh["ty"])
+                c = AGENT_COLORS.get(sh["owner"], SHELL_COLOR)
+                pygame.draw.line(surf, c, (ix - 4, iy - 4), (ix + 4, iy + 4), 1)
+                pygame.draw.line(surf, c, (ix - 4, iy + 4), (ix + 4, iy - 4), 1)
 
         # event markers (recent ticks)
         for j in range(max(0, self.i - EVENT_LIFE + 1), self.i + 1):

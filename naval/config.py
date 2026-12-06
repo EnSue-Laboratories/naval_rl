@@ -22,15 +22,21 @@ BASE_THRUST = 120.0
 THRUST_PER_SPEED_PT = 4.0
 
 # ---- turret / shells ----------------------------------------------------
-RANGE_LEVELS = 4
-RANGE_LEVEL_FACTORS: Tuple[float, ...] = (0.5, 0.75, 1.0, 1.25)
-BASE_SHELL_SPEED = 100.0       # px/s at range level 0 (x factor)
-SHELL_SPEED_PER_RANGE_PT = 2.0
-BASE_SPREAD = 0.015            # rad, angular shot error at zero range
-SPREAD_PER_PX = 0.00005        # added rad of error per px of range to target
+# Range level = aimed landing distance, as a fraction of the ship's max range.
+# A shell flies to that point and explodes there; only ships near the
+# impact point are hit (no hits mid-flight), so firing means choosing a
+# bearing AND a distance AND leading a moving target.
+RANGE_LEVELS = 5
+RANGE_LEVEL_FACTORS: Tuple[float, ...] = (0.5, 0.625, 0.75, 0.875, 1.0)
+BASE_MAX_RANGE = 250.0         # px, max landing distance at 0 range points
+MAX_RANGE_PER_PT = 10.0        # +px per range point (10..30 pts -> 350..550)
+SHELL_SPEED = 180.0            # px/s, flight time = distance / speed
+BASE_SPREAD = 0.015            # rad, bearing error at zero distance
+SPREAD_PER_PX = 0.00005        # added rad of bearing error per px of aimed distance
+RANGE_SPREAD_FRAC = 0.04       # std of distance error, as a fraction of aimed distance
 TURN_SPREAD_PENALTY = 0.035    # extra rad when firing while rotating the turret
+SPLASH_RADIUS = 20.0           # a ship is hit if its hull is within this of the impact
 SHELL_DAMAGE = 30.0
-SHELL_MAX_FLIGHT_S = 12.0
 SHELL_RADIUS = 3.0
 
 # ---- turret / reload loadout stats --------------------------------------
@@ -51,8 +57,8 @@ HIT_REWARD_PER_DAMAGE = 0.05   # shaping: + per damage dealt, - per damage taken
 
 # ---- observation normalization -------------------------------------------
 VEL_NORM = 250.0        # px/s
-SHELL_VEL_NORM = 220.0  # px/s
-MAX_SHELL_SLOTS = 8     # own in-flight shells tracked per observation
+FLIGHT_NORM = 4.0       # s, time-to-impact normalization
+MAX_SHELL_SLOTS = 6     # in-flight shells tracked per side (own / enemy) per observation
 
 
 @dataclass(frozen=True)
@@ -70,13 +76,15 @@ class MatchConfig:
     thrust_per_speed_pt: float = THRUST_PER_SPEED_PT
 
     range_level_factors: Tuple[float, ...] = RANGE_LEVEL_FACTORS
-    base_shell_speed: float = BASE_SHELL_SPEED
-    shell_speed_per_range_pt: float = SHELL_SPEED_PER_RANGE_PT
+    base_max_range: float = BASE_MAX_RANGE
+    max_range_per_pt: float = MAX_RANGE_PER_PT
+    shell_speed: float = SHELL_SPEED
     base_spread: float = BASE_SPREAD
     spread_per_px: float = SPREAD_PER_PX
+    range_spread_frac: float = RANGE_SPREAD_FRAC
     turn_spread_penalty: float = TURN_SPREAD_PENALTY
+    splash_radius: float = SPLASH_RADIUS
     shell_damage: float = SHELL_DAMAGE
-    shell_max_flight_s: float = SHELL_MAX_FLIGHT_S
 
     base_turret_rate: float = BASE_TURRET_RATE
     turret_rate_per_point: float = TURRET_RATE_PER_POINT

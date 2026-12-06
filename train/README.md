@@ -1,25 +1,22 @@
-# Training stage (PPO self-play) — not yet implemented
+# Training — PPO self-play
 
-Planned next step once the environment is validated with random vs random:
+`train_ppo.py` (CleanRL-style, torch only): one shared policy; `ship_1` is a
+frozen copy refreshed every `--lag` iterations. Evaluates against the uniform
+random policy every `--eval-every` iterations.
 
-- **CleanRL-style PPO** (single file, no dependencies beyond `torch`):
-  - actor network: 2x[256] MLP + layer-norm on the 50-dim observation,
-    one policy head over `MultiDiscrete([3,3,3,4,2])` (per-dim logits,
-    sample independently).
-  - **self-play**: each iteration, collect rollouts against the *current*
-    opponent (mirror agent, both policies trained on the same data,
-    or a frozen copy updated every K iterations); log both reward streams.
-- **Reward phases**:
-  1. now: shaping on (`MatchConfig(shaping=True)`) — ±0.05 per damage
-     point, terminal ±50.
-  2. later: `MatchConfig(shaping=False)` — pure terminal ±50 / 0
-     (single win/lose rule regardless of sink vs timeout).
-- **Alternatives**: Stable-Baselines3 PPO via a PettingZoo->gymnasium
-  wrapper (self-play by swapping the env's opponent policy mid-rollout).
-- **Metrics to log**: win rate vs the initial random policy (sanity),
-  win rate between successive checkpoints, avg match length,
-  damage dealt/step.
+```bash
+.venv/bin/pip install torch
+.venv/bin/python train/train_ppo.py --iters 40
+.venv/bin/python train/train_ppo.py --iters 100 --no-shaping --gamma 0.999 --name ppo-clean
+.venv/bin/python scripts/eval_policy.py --ckpt train/checkpoints/ppo/final.pt
+```
 
-No code here yet on purpose — build on top of `naval/env.py` +
-`scripts/play_random.py` (the random baseline runner doubles as the
-reference policy harness).
+Reward phases: shaping on (±0.05 per damage point, terminal ±50) first, then
+`--no-shaping` for the pure single win/lose rule.
+
+Note: hits now require the right bearing **and** distance, so random play
+almost never scores; early training may need many iterations (or a closer
+`spawn_margin`) before the first hits show up.
+
+Checkpoints from before the aimed-artillery change (50-dim obs, 4 range
+levels) are not compatible.
