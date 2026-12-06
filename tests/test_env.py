@@ -765,11 +765,11 @@ def _cruiser_env(gap, opp="patrol", **cfg_kw):
 
 def test_action_shape_has_launch_dim():
     from naval.world import HOLD_ACTION, _norm_action
-    assert ACTION_SHAPE == (3, 3, 3, 5, 2, 2, 5)
+    assert ACTION_SHAPE == (3, 3, 3, 5, 2, 2, 8)
     assert HOLD_ACTION == (1, 1, 1, 0, 0, 0, 0)
     assert _norm_action([1, 1, 1, 0, 1]) == (1, 1, 1, 0, 1, 0, 0)   # old 5-int actions
     assert _norm_action([1, 1, 1, 0, 0, 7]) == (1, 1, 1, 0, 0, 1, 0)   # old 6-int actions
-    assert _norm_action([1, 1, 1, 0, 0, 0, 9]) == (1, 1, 1, 0, 0, 0, 4)
+    assert _norm_action([1, 1, 1, 0, 0, 0, 99]) == (1, 1, 1, 0, 0, 0, 7)
 
 
 def test_cruiser_class_stats():
@@ -1083,7 +1083,7 @@ def test_cruiser_has_a_vls_and_patrol_does_not():
         assert get_class(c).vls_cells == 0
     cfg = MatchConfig()
     assert cfg.missile_speed == pytest.approx(190.0) and cfg.missile_damage == 150.0
-    assert (cfg.vls_per_missile == 2.5 and cfg.salvo_options == (1, 4, 8, 90)
+    assert (cfg.vls_per_missile == 2.5 and cfg.salvo_options == (1, 2, 4, 8, 16, 32, 90)
             and cfg.salvo_ripple == 0.8
             and cfg.intercept_cooldown == 0.8 and cfg.intercept_range == 400.0)
     assert cfg.intercept_p == 0.7
@@ -1389,7 +1389,7 @@ def test_missiles_reach_the_replay_sounds_and_crew_lines(tmp_path):
 def test_missile_salvo_ripples_and_interceptors_fire_at_once():
     env = _cruiser_env(700.0, opp="cruiser", 
                        intercept_cooldown=0.0, intercept_p=1.0, salvo_ripple=0.5)
-    fire = np.array([1, 1, 1, 0, 0, 0, 2])   # option 2 = 4-missile salvo
+    fire = np.array([1, 1, 1, 0, 0, 0, 3])   # option 3 = 4-missile salvo
     hold = np.array([1, 1, 1, 0, 0, 0, 0])
     w = env._world
     launches = []
@@ -1412,7 +1412,7 @@ def test_missile_salvo_ripples_and_interceptors_fire_at_once():
 def test_limited_interceptor_stock():
     env = _cruiser_env(700.0, opp="cruiser", 
                        intercept_cooldown=0.0, intercept_p=1.0, interceptor_stock=2)
-    fire = np.array([1, 1, 1, 0, 0, 0, 2])   # option 2 = 4-missile salvo
+    fire = np.array([1, 1, 1, 0, 0, 0, 3])   # option 3 = 4-missile salvo
     hold = np.array([1, 1, 1, 0, 0, 0, 0])
     for k in range(80):
         env.step({"ship_0": fire if k == 0 else hold, "ship_1": hold})
@@ -1423,7 +1423,7 @@ def test_limited_interceptor_stock():
 
 
 def test_policy_chooses_salvo_size_and_vls_cooldown_scales():
-    for opt, n in ((1, 1), (3, 8)):
+    for opt, n in ((1, 1), (4, 8)):
         env = _cruiser_env(700.0, opp="cruiser", salvo_ripple=0.1, intercept_p=0.0)
         hold = np.array([1, 1, 1, 0, 0, 0, 0])
         env.step({"ship_0": np.array([1, 1, 1, 0, 0, 0, opt]), "ship_1": hold})

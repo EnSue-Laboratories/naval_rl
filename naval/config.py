@@ -122,7 +122,8 @@ MISSILE_HIT_PAD = 4.0          # hits the target's hull capsule within hull_beam
 MISSILE_EFFECT = 1.5           # x fire / part / detonation chances (big warhead)
 MISSILE_DET_CAP = 0.06         # cap on the per-hit magazine-detonation chance
 MISSILE_MAX_FLIGHT = 12.0      # s (2280 px: the whole map, with room to turn)
-SALVO_OPTIONS = (1, 4, 8, 90)  # salvo sizes the policy can choose (90 = empty the VLS)
+SALVO_OPTIONS = (1, 2, 4, 8, 16, 32, 90)   # salvo sizes the policy chooses from
+                               # (wpd: 包括连射的数量; 90 = empty the VLS)
 SALVO_RIPPLE = 0.8             # s between the missiles of one salvo (wpd: 0.8 + 0.8)
 VLS_PER_MISSILE = 2.5          # VLS cooldown per missile: a salvo of n blocks the VLS
                                # for n x 2.5 s from its start (same average rate)
