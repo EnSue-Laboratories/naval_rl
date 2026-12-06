@@ -356,7 +356,7 @@ class World:
                     events.append({"type": "torpedo_launch", "agent": a, "id": tp.id,
                                    "tube": k, "x": round(tx, 2), "y": round(ty, 2),
                                    "heading": round(tp.heading, 4)})
-            # VLS: one missile per launch, only at an enemy in sight (lock)
+            # VLS: one salvo per launch, only at an enemy in sight (lock)
             if s.has_vls:
                 left = s.vls_left - dt
                 s.vls_left = left if left > 1e-6 else 0.0
@@ -366,16 +366,21 @@ class World:
                     tgt = self.lock_target(a)
                     if tgt is not None:
                         ts = self.ships[tgt]
-                        self._missile_id += 1
-                        m = Missile(self._missile_id, a, "missile", s.x, s.y,
-                                    math.atan2(ts.y - s.y, ts.x - s.x), cfg.missile_speed,
-                                    cfg.missile_turn_rate, cfg.missile_max_flight,
-                                    target=tgt)
-                        self.missiles.append(m)
+                        n = max(1, int(cfg.missile_salvo))
+                        base = math.atan2(ts.y - s.y, ts.x - s.x)
+                        for j in range(n):
+                            off = 0.0 if n == 1 else cfg.salvo_spread * (j / (n - 1) - 0.5) * 2
+                            self._missile_id += 1
+                            m = Missile(self._missile_id, a, "missile", s.x, s.y,
+                                        base + off, cfg.missile_speed,
+                                        cfg.missile_turn_rate, cfg.missile_max_flight,
+                                        target=tgt)
+                            self.missiles.append(m)
+                            events.append({"type": "missile_launch", "agent": a, "id": m.id,
+                                           "target": tgt, "x": round(s.x, 2),
+                                           "y": round(s.y, 2),
+                                           "heading": round(m.heading, 4)})
                         s.vls_left = cfg.vls_interval
-                        events.append({"type": "missile_launch", "agent": a, "id": m.id,
-                                       "target": tgt, "x": round(s.x, 2), "y": round(s.y, 2),
-                                       "heading": round(m.heading, 4)})
         self._step_shells(dt, events, dealt, taken, newly_dead)
         self._step_torpedoes(dt, events, dealt, taken, newly_dead)
         self._step_missiles(dt, events, dealt, taken, newly_dead)

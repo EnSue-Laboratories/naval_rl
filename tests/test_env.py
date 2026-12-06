@@ -717,7 +717,7 @@ def test_mirror_symmetry_holds_with_torpedoes_and_missiles():
     launches: both see the same observation (own torpedoes / missiles,
     each other's missiles at once, torpedoes up close). Interceptors always
     kill here (p = 1) so no one-sided random roll breaks the symmetry."""
-    cfg = MatchConfig(fire_chance=0.0, detonation_chance=0.0, part_damage=False,
+    cfg = MatchConfig(fire_chance=0.0, detonation_chance=0.0, part_damage=False, missile_salvo=1,
                       spawn_margin=380.0, intercept_p=1.0)    # 240 px apart
     env = NavalParallelEnv(cfg, record_replays=False)
     classes = {"ship_0": "cruiser", "ship_1": "cruiser"}
@@ -754,6 +754,9 @@ HOLD6 = np.array([1, 1, 1, 0, 0, 0])
 
 
 def _cruiser_env(gap, opp="patrol", **cfg_kw):
+    # unit tests below exercise single missiles; salvos are tested separately
+    cfg_kw.setdefault("missile_salvo", 1)
+    cfg_kw.setdefault("vls_interval", 2.5)
     cfg_kw.setdefault("part_damage", False)
     cfg_kw.setdefault("fire_chance", 0.0)
     cfg_kw.setdefault("detonation_chance", 0.0)
@@ -1079,7 +1082,7 @@ def test_cruiser_has_a_vls_and_patrol_does_not():
         assert get_class(c).vls_cells == 0
     cfg = MatchConfig()
     assert cfg.missile_speed == pytest.approx(190.0) and cfg.missile_damage == 150.0
-    assert cfg.vls_interval == 2.5 and cfg.intercept_range == 400.0
+    assert cfg.vls_interval == 10.0 and cfg.missile_salvo == 4 and cfg.intercept_range == 400.0
     assert cfg.intercept_cooldown == 1.5 and cfg.intercept_p == 0.7
 
 
@@ -1375,3 +1378,17 @@ def test_missiles_reach_the_replay_sounds_and_crew_lines(tmp_path):
     assert sfx.tick_sounds({"events": [{"type": "missile_hit", "agent": "ship_0"},
                                        {"type": "hit", "by": "ship_0", "on": "ship_1",
                                         "weapon": "missile"}]}) == ["hit", "big"]
+
+
+
+def test_missile_salvo_fans_out_and_saturates_interception():
+    env = _cruiser_env(700.0, opp="cruiser", missile_salvo=4, vls_interval=10.0)
+    fire = np.array([1, 1, 1, 0, 0, 0, 1])
+    hold = np.array([1, 1, 1, 0, 0, 0, 0])
+    env.step({"ship_0": fire, "ship_1": hold})
+    mine = [m for m in env._world.missiles if m.owner == "ship_0" and m.kind == "missile"]
+    assert len(mine) == 4
+    assert len({round(m.heading, 3) for m in mine}) == 4      # fanned out
+    env.step({"ship_0": fire, "ship_1": hold})                 # still reloading
+    assert len([m for m in env._world.missiles if m.owner == "ship_0"
+                and m.kind == "missile"]) == 4
