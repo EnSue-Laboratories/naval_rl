@@ -50,7 +50,9 @@ def play_match(policy, opponent_kind, opponent, cfg, seed, record, replays_dir,
                reset_opts=None):
     env = NavalParallelEnv(cfg, record_replays=record,
                            replays_dir=replays_dir if record else "replays")
-    env.reset(seed=seed, options=reset_opts)
+    opts = dict(reset_opts or {})
+    opts["swap_sides"] = bool(seed % 2)      # half the matches from each side
+    env.reset(seed=seed, options=opts)
     rng = np.random.default_rng(seed ^ 0x517CC1B7)
     steps = 0
     total = 0.0

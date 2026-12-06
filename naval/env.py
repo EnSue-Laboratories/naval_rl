@@ -174,7 +174,9 @@ class NavalParallelEnv(ParallelEnv):
         * ``'classes': {agent: 'patrol' | 'supply' | ...}`` (default patrol);
           classes without a loadout ignore (and draw no) loadout;
         * ``'teams': {agent: int}`` (default ship_0 -> 0, ship_1 -> 1);
-        * ``'names': {agent: str}`` display names for the replay."""
+        * ``'names': {agent: str}`` display names for the replay;
+        * ``'swap_sides': True`` spawns ship_0 in the east and ship_1 in the
+          west (training alternates this so one policy learns both sides)."""
         if seed is None:
             seed = int(np.random.default_rng().integers(0, 2**31))
         self._match_seed = int(seed)
@@ -196,7 +198,11 @@ class NavalParallelEnv(ParallelEnv):
             else:
                 self._loadouts[a] = Loadout.random(self.rng)
         self._names = dict(options.get("names") or {})
-        self._world = World(cfg, self._loadouts, self.rng, cfg.spawns(),
+        sp = cfg.spawns()
+        if options.get("swap_sides"):
+            sp = {"ship_0": sp["ship_1"], "ship_1": sp["ship_0"]}
+        self._spawns = sp
+        self._world = World(cfg, self._loadouts, self.rng, sp,
                             classes=self._classes, teams=self._teams)
         self._step_count = 0
         self._last_replay_path = None
@@ -416,7 +422,7 @@ class NavalParallelEnv(ParallelEnv):
             sc = get_class(self._classes[a])
             lo = self._loadouts[a]
             st = sc.stats(cfg, lo)
-            (sx, sy), sh = cfg.spawns()[a]
+            (sx, sy), sh = self._spawns[a]
             agents[a] = {
                 "name": self._names.get(a),
                 "class": sc.name,

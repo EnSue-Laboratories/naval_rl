@@ -101,6 +101,14 @@ class ActorCritic(nn.Module):
         return torch.stack(a_list, 1), torch.stack(lp_list, 0).sum(0)
 
 
+def side_opts(reset_opts, seed):
+    """Alternate spawn sides by seed parity: with ship_0 always in the west the
+    policy only learned that side (as ship_1 in the east it circled in place)."""
+    opts = dict(reset_opts or {})
+    opts["swap_sides"] = bool(seed % 2)
+    return opts
+
+
 # ---------------------------------------------------------------------------
 # rollout
 # ---------------------------------------------------------------------------
@@ -117,7 +125,7 @@ def collect(envs, seed_base, policy, opponent, steps, gamma, lam, static_opp=Fal
     obs_prev = {}
     ep_seed = np.zeros(n_envs, dtype=int)
     for e, env in enumerate(envs):
-        o, _ = env.reset(seed=seed_base + e, options=reset_opts)
+        o, _ = env.reset(seed=seed_base + e, options=side_opts(reset_opts, seed_base + e))
         obs_prev[e] = np.stack([o[a] for a in AGENT_IDS]).astype(np.float32)
 
     obs_buf = np.zeros((n_envs, 2, steps, OBS_DIM), dtype=np.float32)
@@ -178,7 +186,8 @@ def collect(envs, seed_base, policy, opponent, steps, gamma, lam, static_opp=Fal
                         shots[AGENT_IDS.index(ev["agent"])] += 1
                     elif ev["type"] == "hit":
                         hits[AGENT_IDS.index(ev["by"])] += 1
-                o, _ = env.reset(seed=seed_base + e + ep_seed[e] + 1, options=reset_opts)
+                s_ = seed_base + e + ep_seed[e] + 1
+                o, _ = env.reset(seed=s_, options=side_opts(reset_opts, s_))
                 ep_seed[e] += 1
             obs_prev[e] = np.stack([o[a] for a in AGENT_IDS]).astype(np.float32)
 
@@ -251,7 +260,7 @@ def evaluate_vs_random(policy, cfg, n_matches, seed_base, static=False, reset_op
     for i in range(n_matches):
         seed = seed_base + i
         env = NavalParallelEnv(cfg, record_replays=False)
-        env.reset(seed=seed, options=reset_opts)
+        env.reset(seed=seed, options=side_opts(reset_opts, seed))
         rng = np.random.default_rng(seed ^ 0x9E3779B9)
         total = 0.0
         while env.agents:

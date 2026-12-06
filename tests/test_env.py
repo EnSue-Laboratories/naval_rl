@@ -683,3 +683,13 @@ def test_30mm_uses_the_small_gun_sound():
     rep = {"agents": {"ship_0": {"class": "supply"}, "ship_1": {"class": "patrol"}}}
     assert sfx.small_gun_agents(rep) == {"ship_0"}
     assert len(sfx.SOUNDS["gun_small"]) < len(sfx.SOUNDS["gun"])
+
+
+def test_swap_sides_spawns():
+    env = NavalParallelEnv(MatchConfig(), record_replays=False)
+    env.reset(seed=1)
+    w0 = env._world.ships["ship_0"].x
+    env.reset(seed=1, options={"swap_sides": True})
+    s0, s1 = env._world.ships["ship_0"], env._world.ships["ship_1"]
+    assert s0.x > s1.x and s0.x != w0
+    assert abs(s0.heading - math.pi) < 1e-9
