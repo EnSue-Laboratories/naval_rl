@@ -40,6 +40,9 @@ EXPLO_TICKS = 18     # hit / sink explosion
 SINK_TICKS = 40      # ship going down
 SHAKE_TICKS = 6      # screen shake after a hit
 WAKE_TICKS = 60      # wake trail length
+DMG_TICKS = 16       # floating damage numbers
+M_PER_PX = 1.3       # world scale (see naval/config.py) for the knots readout
+KN_PER_MS = 1.94384
 POST_TICKS = 50      # keep animating this long after the last tick (sinking)
 
 
@@ -134,6 +137,7 @@ class Viewer:
             self._draw_ship(world, fx, s, agents, P, scale, t_now)
         self._draw_events_over(fx, P, scale)
         world.blit(fx, (0, 0))
+        self._draw_damage_numbers(world, P)
 
         ox = oy = 0
         if shake > 0:
@@ -352,18 +356,71 @@ class Viewer:
                 pygame.draw.circle(fx, (255, 140, 40, int(160 + 80 * fl)),
                                    (int(x - 4), int(y + 2)), int(4 + 3 * fl))
                 pygame.draw.circle(fx, (255, 230, 120, 220), (int(x - 4), int(y + 2)), 2)
-        # HP bar
-        bw, bx, by = 44, int(x - 22), int(y - 34)
+        # HP bar + numbers, speed readout
+        self._fonts()
+        bw, bx, by = 44, int(x - 22), int(y - 40)
         pygame.draw.rect(world, (40, 40, 40), (bx, by, bw, 5))
         hc = color if frac > 0.3 else (255, 80, 60)
         pygame.draw.rect(world, hc, (bx, by, int(bw * frac), 5))
         pygame.draw.rect(world, OUTLINE, (bx, by, bw, 5), 1)
+        _text(world, self._small, f"{math.ceil(s['hp'])}/{int(maxhp)}",
+              (x, by - 8), (235, 240, 245))
+        kn = math.hypot(s["vx"], s["vy"]) * M_PER_PX * KN_PER_MS
+        _text(world, self._small, f"{kn:4.1f} kn", (x, y + 30), (190, 210, 225))
 
-    # -- HUD ------------------------------------------------------------------
-    def _draw_hud(self, surf, tick):
+    def _draw_damage_numbers(self, surf, P):
+        """Floating '-30' over the target on every hit, '-2' per second of
+        fire, a big number for a magazine detonation."""
+        self._fonts()
+        for j in range(max(0, self._vi - DMG_TICKS * 2 + 1), self.i + 1):
+            age = self._vi - j
+            per_target = {}   # salvo hits landing on the same tick add up
+            for ev in self.ticks[j]["events"]:
+                if ev["type"] in ("hit", "detonation"):
+                    on = ev.get("on") or ev.get("agent")
+                    d = per_target.setdefault(on, {"dmg": 0.0, "det": False, "ev": ev})
+                    d["dmg"] += float(ev.get("damage", 0.0))
+                    d["det"] = d["det"] or ev["type"] == "detonation"
+            for on, d in per_target.items():
+                life = DMG_TICKS * (2 if d["det"] else 1)
+                if age >= life:
+                    continue
+                f = age / life
+                ship = next((s for s in self.ticks[min(j, self.n - 1)]["ships"]
+                             if s["agent"] == on), None)
+                ev = d["ev"]
+                wx, wy = (ship["x"], ship["y"]) if ship else (ev["x"], ev["y"])
+                x, y = P(wx, wy)
+                if d["det"]:
+                    txt, col = f"MAGAZINE! -{int(round(d['dmg']))}", (255, 240, 120)
+                else:
+                    txt, col = f"-{int(round(d['dmg']))}", (255, 120, 80)
+                _text(surf, self._mid, txt, (x, y - 56 - 30 * f), col, int(255 * (1 - f * f)))
+        # fire ticks: one '-2' per second while burning
+        dt_cfg = float(self.cfg.get("dt") or 0.1)
+        per = max(1, int(round(1.0 / dt_cfg)))
+        dps = float(self.cfg.get("fire_dps", 2.0))
+        for j in range(max(0, self.i - DMG_TICKS + 1), self.i + 1):
+            if j % per:
+                continue
+            age = self._vi - j
+            f = age / DMG_TICKS
+            for s in self.ticks[j]["ships"]:
+                if s.get("burning") and not s["dead"]:
+                    x, y = P(s["x"], s["y"])
+                    _text(surf, self._font, f"-{dps:g}", (x + 30, y - 28 - 20 * f),
+                          (255, 170, 60), int(230 * (1 - f)))
+
+    def _fonts(self):
         if self._font is None:
             self._font = pygame.font.SysFont("Menlo", 14)
             self._big = pygame.font.SysFont("Menlo", 40, bold=True)
+            self._mid = pygame.font.SysFont("Menlo", 18, bold=True)
+            self._small = pygame.font.SysFont("Menlo", 11)
+
+    # -- HUD ------------------------------------------------------------------
+    def _draw_hud(self, surf, tick):
+        self._fonts()
         hud = pygame.Surface((WIN_W, 22), flags=pygame.SRCALPHA)
         hud.fill((0, 0, 0, 140))
         surf.blit(hud, (0, 0))
@@ -371,6 +428,22 @@ class Viewer:
         text = (f"tick {self.i}/{self.n - 1}  t={tick['t']:.1f}s  "
                 f"speed {self.speed:g}x  {state}")
         surf.blit(self._font.render(text, True, (220, 230, 240)), (8, 4))
+        # status panel: HP, speed, fire for both ships
+        agents = self.replay.get("agents", {})
+        rows = []
+        for s in tick["ships"]:
+            maxhp = float(agents.get(s["agent"], {}).get("stats", {}).get("max_hp", 1.0)) or 1.0
+            kn = math.hypot(s["vx"], s["vy"]) * M_PER_PX * KN_PER_MS
+            state = "SUNK" if s["dead"] else ("ON FIRE" if s.get("burning") else "")
+            rows.append((AGENT_COLORS.get(s["agent"], (220, 220, 220)),
+                         f"{s['agent']}  HP {math.ceil(s['hp']):>3}/{int(maxhp):<3}  "
+                         f"{kn:4.1f} kn  {state}"))
+        ph = 8 + 18 * len(rows)
+        panel = pygame.Surface((330, ph), flags=pygame.SRCALPHA)
+        panel.fill((0, 0, 0, 150))
+        surf.blit(panel, (8, WIN_H - ph - 8))
+        for n, (col, line) in enumerate(rows):
+            surf.blit(self._font.render(line, True, col), (14, WIN_H - ph - 4 + 18 * n))
         res = self.result
         if res and self.i == self.n - 1 and self.post >= POST_TICKS // 2:
             winner = res.get("winner")
@@ -381,6 +454,19 @@ class Viewer:
             cx, cy = WIN_W // 2 - s2.get_width() // 2, WIN_H // 2 - s2.get_height() // 2
             surf.blit(shadow, (cx + 2, cy + 2))
             surf.blit(s2, (cx, cy))
+
+
+def _text(surf, font, txt, center, color, alpha=255):
+    """Text with a dark outline, centred on ``center``."""
+    img = font.render(txt, True, color)
+    sh = font.render(txt, True, (0, 0, 0))
+    if alpha < 255:
+        img.set_alpha(max(0, alpha))
+        sh.set_alpha(max(0, alpha))
+    cx, cy = int(center[0] - img.get_width() / 2), int(center[1] - img.get_height() / 2)
+    for ox, oy in ((1, 1), (-1, 1), (1, -1), (-1, -1)):
+        surf.blit(sh, (cx + ox, cy + oy))
+    surf.blit(img, (cx, cy))
 
 
 def _rng(a: int, b: int) -> random.Random:

@@ -192,11 +192,13 @@ class World:
                                    "damage": cfg.shell_damage, "x": sh.x, "y": sh.y})
                     if ts.hp > 0.0 and cfg.detonation_chance > 0.0 \
                             and self.rng.random() < cfg.detonation_chance:
-                        dealt[sh.owner] += ts.hp      # the rest of its HP goes up at once
-                        taken[t_a] += ts.hp
+                        rest = ts.hp                  # the rest of its HP goes up at once
+                        dealt[sh.owner] += rest
+                        taken[t_a] += rest
                         ts.hp = 0.0
                         events.append({"type": "detonation", "agent": t_a,
-                                       "by": sh.owner, "x": ts.x, "y": ts.y})
+                                       "by": sh.owner, "damage": round(rest, 2),
+                                       "x": ts.x, "y": ts.y})
                     elif ts.hp > 0.0 and cfg.fire_chance > 0.0 \
                             and self.rng.random() < cfg.fire_chance:
                         if ts.burn_t <= 0.0:
