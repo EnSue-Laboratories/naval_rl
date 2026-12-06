@@ -33,7 +33,24 @@ python3 -m venv .venv
 .venv/bin/pip install -r requirements.txt
 ```
 
-## Quick start (random vs random)
+## Quick start: `naval.py`
+
+```bash
+.venv/bin/pip install -r requirements.txt
+.venv/bin/python naval.py train fleet2                  # general model (~15 min, 16 envs)
+.venv/bin/python naval.py train goz --ship goz --from fleet2   # ship specialist (fine-tune)
+.venv/bin/python naval.py eval goz                      # 64 matches vs random
+.venv/bin/python naval.py duel goz fleet2               # model vs model, replays saved
+.venv/bin/python naval.py watch goz                     # one match in the viewer
+.venv/bin/python naval.py video goz --vs fleet2         # one match as an mp4
+.venv/bin/python naval.py list                          # your models
+```
+
+A model is a name: `models/<name>.pt` (drop downloaded models there) or
+`train/checkpoints/<name>/final.pt`. Ship presets: `goz` (armor 40, range 30,
+speed/turret/reload 10) or any `armor=..,speed=..,turret=..,range=..,reload=..`.
+
+## Random vs random
 
 ```bash
 .venv/bin/python scripts/play_random.py --matches 5 --seed 1
@@ -69,7 +86,16 @@ Flags: `--no-shaping` (pure win/lose terminal rewards), `--islands`
 - Error depends only on the shooter's choices: bearing spread =
   `base_spread + spread_per_px·aim` (+ penalty if the turret is turning),
   distance spread = `range_spread_frac·aim`. Reload cooldown between shots.
-- Ship hulls collide (pushed apart, no damage).
+- Ship hulls collide (pushed apart, no damage). Hits use a capsule hit box
+  along the bow (`hull_half_len` 24, `hull_beam` 9 px; ~85 m ship), so a
+  ship is easier to hit end-on than broadside.
+- **Two turrets** (fore/aft, `turret_offset` 15 px) follow the same bearing
+  and fire together: one fire action = a 2-shell salvo at one aim point,
+  each shell with its own spread, 30 damage each.
+- **Fire**: each hit has `fire_chance` (25 %) to set the target on fire for
+  `fire_duration` (10 s) at `fire_dps` (2 HP/s), credited to the shooter; a
+  new fire restarts the clock. **Magazine detonation**: each hit has
+  `detonation_chance` (3 %) to sink the target at once.
 - Coordinates are y-up; "left" = counter-clockwise (the viewer flips y).
 - Radar: enemy ships/relative state enter the observation only inside
   `radar_range` (450) — partially observable.

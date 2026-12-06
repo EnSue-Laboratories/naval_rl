@@ -170,6 +170,7 @@ class NavalParallelEnv(ParallelEnv):
                 self._loadouts[a] = Loadout.validate(**spec[a])
             else:
                 self._loadouts[a] = Loadout.random(self.rng)
+        self._names = dict(options.get("names") or {})
         self._world = World(cfg, self._loadouts, self.rng, cfg.spawns())
         self._step_count = 0
         self._last_replay_path = None
@@ -373,6 +374,7 @@ class NavalParallelEnv(ParallelEnv):
             st = self._loadouts[a].stats(cfg)
             (sx, sy), sh = cfg.spawns()[a]
             agents[a] = {
+                "name": self._names.get(a),
                 "loadout": self._loadouts[a].as_dict(),
                 "stats": {k: (list(v) if isinstance(v, tuple) else v)
                           for k, v in st.items()},
@@ -397,7 +399,8 @@ class NavalParallelEnv(ParallelEnv):
                 "x": round(s.x, 3), "y": round(s.y, 3),
                 "vx": round(s.vx, 3), "vy": round(s.vy, 3),
                 "heading": round(s.heading, 4), "turret": round(s.turret, 4),
-                "hp": s.hp, "dead": s.dead,
+                "hp": round(s.hp, 3), "dead": s.dead,
+                "burning": s.burn_t > 0.0,
                 "throttle": s.throttle_in, "turn": s.turn_in,
                 "turret_in": s.turret_in, "level": s.range_level,
             })

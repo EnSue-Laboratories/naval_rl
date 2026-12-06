@@ -21,6 +21,9 @@ TIMEOUT_S = 120.0        # match clock; timeout decides by remaining-HP ratio
 
 # ---- ship hull ----------------------------------------------------------
 SHIP_RADIUS = 18.0      # collision radius (world units)
+HULL_HALF_LEN = 24.0    # hit box: a capsule along the bow, centre line +-24 px ...
+HULL_BEAM = 9.0         # ... and 9 px half-beam (ship ~66 px ~ 85 m long)
+TURRET_OFFSET = 15.0    # fore / aft turret positions along the bow (+- px)
 SHIP_TURN_RATE = 1.5    # rad/s bow turning (independent of loadout)
 DRAG = 1.0              # 1/s linear drag on velocity (inertia)
 BASE_THRUST = 9.0       # top speed = thrust / drag: 9 + 0.3 x (10..30) = 12..18 px/s
@@ -41,7 +44,11 @@ SPREAD_PER_PX = 0.00005        # added rad of bearing error per px of aimed dist
 RANGE_SPREAD_FRAC = 0.04       # std of distance error, as a fraction of aimed distance
 TURN_SPREAD_PENALTY = 0.035    # extra rad when firing while rotating the turret
 SPLASH_RADIUS = 25.0           # a ship is hit if its hull is within this of the impact
-SHELL_DAMAGE = 30.0
+SHELL_DAMAGE = 30.0           # per shell; a salvo is 2 shells (fore + aft turret)
+FIRE_CHANCE = 0.25             # per hit: chance the target catches fire
+FIRE_DURATION = 10.0           # s a fire burns (a new fire on a burning ship restarts the clock)
+FIRE_DPS = 2.0                 # HP lost per second while burning (credited to whoever set it)
+DETONATION_CHANCE = 0.03       # per hit: magazine detonation, the ship sinks at once
 SHELL_RADIUS = 3.0
 
 # ---- turret / reload loadout stats --------------------------------------
@@ -82,6 +89,9 @@ class MatchConfig:
     timeout_s: float = TIMEOUT_S
 
     ship_radius: float = SHIP_RADIUS
+    hull_half_len: float = HULL_HALF_LEN
+    hull_beam: float = HULL_BEAM
+    turret_offset: float = TURRET_OFFSET
     ship_turn_rate: float = SHIP_TURN_RATE
     drag: float = DRAG
     base_thrust: float = BASE_THRUST
@@ -97,6 +107,10 @@ class MatchConfig:
     turn_spread_penalty: float = TURN_SPREAD_PENALTY
     splash_radius: float = SPLASH_RADIUS
     shell_damage: float = SHELL_DAMAGE
+    fire_chance: float = FIRE_CHANCE
+    fire_duration: float = FIRE_DURATION
+    fire_dps: float = FIRE_DPS
+    detonation_chance: float = DETONATION_CHANCE
 
     base_turret_rate: float = BASE_TURRET_RATE
     turret_rate_per_point: float = TURRET_RATE_PER_POINT

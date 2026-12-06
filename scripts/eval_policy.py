@@ -46,10 +46,11 @@ def random_actions(rng: np.random.Generator) -> np.ndarray:
     return rng.integers(0, ACTION_SHAPE, size=len(ACTION_SHAPE), dtype=np.int64)
 
 
-def play_match(policy, opponent_kind, opponent, cfg, seed, record, replays_dir):
+def play_match(policy, opponent_kind, opponent, cfg, seed, record, replays_dir,
+               reset_opts=None):
     env = NavalParallelEnv(cfg, record_replays=record,
                            replays_dir=replays_dir if record else "replays")
-    env.reset(seed=seed)
+    env.reset(seed=seed, options=reset_opts)
     rng = np.random.default_rng(seed ^ 0x517CC1B7)
     steps = 0
     total = 0.0
@@ -93,7 +94,28 @@ def main():
     ap.add_argument("--spawn-margin", type=float, default=None,
                     help="spawn margin (gap = 1000 - 2*margin); default = full game (100)")
     ap.add_argument("--replays-dir", default=str(ROOT / "replays" / "eval"))
+    ap.add_argument("--loadout", default=None,
+                    help="ship_0 (the policy) loadout: preset name (e.g. 'goz') or "
+                         "k=v,...; default: the one the checkpoint was trained with, "
+                         "else random")
+    ap.add_argument("--opp-loadout", default=None,
+                    help="ship_1 loadout (preset or k=v,...); default: the opponent "
+                         "checkpoint's, else random")
     args = ap.parse_args()
+
+    from naval.loadout import parse_loadout
+    def _ckpt_loadout(path):
+        if not path or path == "random":
+            return None
+        return torch.load(path, map_location="cpu", weights_only=True).get("cfg", {}).get("loadout")
+    reset_opts = {"loadouts": {}, "names": {}}
+    for agent, spec in (("ship_0", args.loadout or _ckpt_loadout(args.ckpt)),
+                        ("ship_1", args.opp_loadout or _ckpt_loadout(args.against))):
+        if spec:
+            name, pts = parse_loadout(spec)
+            reset_opts["loadouts"][agent] = pts
+            if name:
+                reset_opts["names"][agent] = name
 
     ckpt_cfg = torch.load(args.ckpt, map_location="cpu", weights_only=True).get("cfg", {})
     # the policy was trained deciding every `action_repeat` ticks: evaluate it the same way
@@ -108,7 +130,8 @@ def main():
 
     rows = [
         play_match(policy, args.against if args.against != "random" else "random",
-                   opponent, cfg, args.seed_base + i, args.record, args.replays_dir)
+                   opponent, cfg, args.seed_base + i, args.record, args.replays_dir,
+                   reset_opts)
         for i in range(args.matches)
     ]
     pol_wins = sum(1 for r in rows if r["winner"] == "ship_0")

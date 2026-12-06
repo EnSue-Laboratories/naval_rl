@@ -5,3 +5,5 @@ __pycache__/
 replays/
 train/checkpoints/
 train/logs/
+models/*.pt
+*.mp4

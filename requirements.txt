@@ -6,6 +6,5 @@ pettingzoo>=1.2.3  # env.py subclasses `pettingzoo.ParallelEnv` (>=1.26) with a
 pygame-ce>=2.5   # API-compatible drop-in for pygame (`import pygame`), proper wheels for Py3.14
 pytest>=7.0
 
-# training (add when building the PPO self-play stage in train/):
-# stable-baselines3>=2.3
-# torch>=2.0
+torch>=2.0       # training / eval
+imageio-ffmpeg   # optional: `python naval.py video` (mp4 export)
