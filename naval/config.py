@@ -127,13 +127,17 @@ SALVO_RIPPLE = 0.5             # s between the missiles of one salvo
 VLS_INTERVAL = 10.0            # s from salvo start to the next salvo (4 x 2.5 s)
 SALVO_SPREAD = 0.0             # rad fan (rippled missiles already arrive apart)
 INTERCEPT_RANGE = 400.0        # px: an enemy missile this close gets an interceptor
-INTERCEPT_COOLDOWN = 0.0       # s between interceptor launches (0 = one interceptor per
-                               # incoming missile at once, wpd: 拦截弹应该秒射)
+INTERCEPT_COOLDOWN = 0.8       # s between interceptor launches: fires the moment a missile
+                               # is in range (秒射) but then needs 0.8 s (wpd: 加冷却).
+                               # Tested with cruiser4: 4-missile salvos -> ~43 s matches,
+                               # several exchanges (8-missile salvos end in ~10 s)
 INTERCEPTOR_SPEED = 300.0      # px/s
 INTERCEPTOR_TURN_RATE = 4.0    # rad/s
 INTERCEPTOR_MAX_FLIGHT = 3.0   # s, then it self-destructs (a miss)
 INTERCEPT_RADIUS = 8.0         # px: the interceptor reaches its missile ...
 INTERCEPT_P = 0.7              # ... and kills it with this probability
+INTERCEPTOR_STOCK = 0          # interceptors per ship per match (0 = unlimited; wpd chose
+                               # a cooldown instead of a limited stock)
 MAX_ENEMY_MISSILES = 3         # enemy missiles in sight per observation
 MAX_OWN_MISSILES = 2           # own missiles in flight per observation
 
@@ -225,6 +229,7 @@ class MatchConfig:
     vls_interval: float = VLS_INTERVAL
     missile_salvo: int = MISSILE_SALVO
     salvo_ripple: float = SALVO_RIPPLE
+    interceptor_stock: int = INTERCEPTOR_STOCK
     salvo_spread: float = SALVO_SPREAD
     intercept_range: float = INTERCEPT_RANGE
     intercept_cooldown: float = INTERCEPT_COOLDOWN

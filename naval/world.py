@@ -128,6 +128,7 @@ class Ship:
         "heal_radius", "heal_rate", "cargo", "cargo_max", "thrust_full", "thrust_empty",
         "healed", "torpedo_tubes", "tube_left", "satellite",
         "vls_cells", "vls_left", "intercept_left", "salvo_left", "salvo_t", "salvo_target",
+        "interceptors_left",
     )
 
     def __init__(self, agent: str, stats: Dict, x: float, y: float, heading: float,
@@ -198,6 +199,7 @@ class Ship:
         self.salvo_left = 0          # missiles of the current salvo still to fire
         self.salvo_t = 0.0           # s until the next one
         self.salvo_target = None
+        self.interceptors_left = 0   # set by World from cfg.interceptor_stock
 
     @property
     def has_vls(self) -> bool:
@@ -271,6 +273,7 @@ class World:
             sc: ShipClass = get_class(classes.get(a))
             self.ships[a] = Ship(a, sc.stats(cfg, lo), sx, sy, sh, team=teams.get(a, n))
             self.ships[a].damage_control = self.ships[a].max_hp > cfg.dc_min_hp
+            self.ships[a].interceptors_left = int(cfg.interceptor_stock)
 
     # ------------------------------------------------------------------
     def step(self, actions: Dict[str, np.ndarray]) -> Dict:
@@ -581,6 +584,10 @@ class World:
                 key=lambda p: (p[0], p[1]))
             cands = [m for d, _, m in cands if d <= rng_]
             for m in cands:    # one interceptor per incoming missile (or one per cooldown)
+                if cfg.interceptor_stock > 0:
+                    if s.interceptors_left <= 0:
+                        break  # magazine of interceptors is empty
+                    s.interceptors_left -= 1
                 self._missile_id += 1
                 it = Missile(self._missile_id, a, "interceptor", s.x, s.y,
                              math.atan2(m.y - s.y, m.x - s.x), cfg.interceptor_speed,
