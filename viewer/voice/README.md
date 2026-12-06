@@ -9,8 +9,18 @@ contact > "Torpedo away!" > "Fire!"). "Torpedo in the water!" is said by the
 side an enemy torpedo first comes within the 100 px detection range of;
 "Vampire, vampire!" when an enemy missile shows up in a side's sight (once per
 raid: again only after no enemy missile was in sight), "Splash one!" when its
-own interceptor shoots a missile down. Phonemes were checked for every word
-(US: `vˈæmpˌIəɹ`, UK: `vˈampIə` — nothing dropped).
+own interceptor shoots a missile down (every other time "Nice try!").
+Torpedo warnings use the eye range (100 px) or the ship's sonar range (cruiser
+300 px).
+
+Taunts 嘴炮 (Kira's idea): "Is that all you've got?" when hit with more than
+half the HP left (alternating with "We're hit!", priority 3), "Nice try!" when
+the own CIWS or interceptor kills an enemy shell / missile (priority 3),
+"Just a scratch!" the first time HP drops below 40 % (priority 5), "GG, easy."
+instead of "Enemy ship sunk!" when the winner still has more than half its HP.
+Phonemes were checked for every word
+(US: `vˈæmpˌIəɹ`, UK: `vˈampIə` — nothing dropped; taunts: `ˌɪz ðˈæt ˈɔl juv ɡˈɑt?`,
+`nˈIs tɹˈI!`, `ʤˈʌst ɐ skɹˈæʧ!`, `ʤˌiʤˈi, ˈizi.` — "GG" is spoken "gee-gee").
 
 | file | line |
 |---|---|
@@ -33,3 +43,7 @@ own interceptor shoots a missile down. Phonemes were checked for every word
 | missile_away | Missile away! |
 | vampire | Vampire, vampire! |
 | splash_one | Splash one! |
+| taunt_hit | Is that all you've got? |
+| nice_try | Nice try! |
+| just_scratch | Just a scratch! |
+| gg_easy | GG, easy. |

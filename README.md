@@ -150,7 +150,8 @@ Flags: `--no-shaping` (pure win/lose terminal rewards), `--islands`
     (1 shell × 30 per salvo, patrol ballistics, reload 4.4 s, max range 450 px);
     **6 torpedo tubes** at 0°, ±60°, ±120°, 180° from the bow; **satellite
     link**: sees every surface ship on the map (not torpedoes — they run under
-    water), even with the radar knocked out; **90 VLS cells** (missiles, below).
+    water), even with the radar knocked out; **90 VLS cells** (missiles, below);
+    **1 CIWS** (close-in gun, below); **sonar 300 px** (hears enemy torpedoes).
 - **Torpedoes** (v1, surface mode only): the launch action fires one torpedo
   along the **turret bearing** from the closest *loaded* tube within ±35° of it
   (with tubes every 60° there is always one in reach while it is loaded); each
@@ -162,7 +163,9 @@ Flags: `--no-shaping` (pure win/lose terminal rewards), `--islands`
   counts as a hit for shaping), and rolls fire / part damage / magazine
   detonation at 1.5× a shell's chance (detonation capped at 6 %). Torpedoes are
   invisible to radar and satellite: a ship notices an **enemy torpedo only
-  within 100 px**; its own torpedoes are always known. Launching with no enemy
+  within 100 px** by eye, or within its **sonar** range if it has one
+  (`ShipClass.sonar_range`: patrol / supply 0, cruiser **300 px**; detection
+  radius = max(100, sonar)); its own torpedoes are always known. Launching with no enemy
   in sight costs the blind-fire penalty like a salvo.
 - **Missiles** (v1, only the cruiser has a VLS): a medium anti-ship missile
   (~250 m/s = 190 px/s, full-map range, unlimited ammo) **homes** on the enemy it
@@ -182,6 +185,17 @@ Flags: `--no-shaping` (pure win/lose terminal rewards), `--islands`
   (patrol, supply) cannot intercept, so against a patrol boat every missile
   hits: one sinks a light boat, two sink any. Missiles are **visible** to radar /
   satellite / eyes (unlike torpedoes).
+- **CIWS 近防炮** (close-in weapon system; `ShipClass.ciws` mounts, cruiser 1):
+  **automatic**, not a policy action, and it shoots only incoming **enemy
+  shells** — never missiles (only missiles stop missiles) or torpedoes. A
+  shell that comes within **60 px** of the ship during a tick (`CIWS_RANGE`)
+  and is aimed to land within **80 px** of it (`CIWS_GUARD`) gets one burst:
+  **25 %** kill chance (`CIWS_P`, match RNG; shells of **≥ 400 mm** calibre:
+  half), then that mount waits **1.0 s** (`CIWS_COOLDOWN`). Each shell is
+  engaged at most once, soonest-to-land first; a killed shell vanishes in a
+  small air-burst and never lands. Events `ciws_fire` (ship `x/y`, shell
+  `sx/sy`) and `ciws_kill`. Guns carry a calibre (`GunSpec.calibre_mm`,
+  76 / 30 mm).
 - **Launch costs** (training shaping, `train_ppo.py --torpedo-cost 0.3
   --missile-cost 0.5` by default, 0 in a plain `MatchConfig`): every torpedo /
   missile launched costs that much reward, so the policy doesn't spam.
@@ -193,6 +207,16 @@ Flags: `--no-shaping` (pure win/lose terminal rewards), `--islands`
   `VLS n.ns` / `VLS RDY`. Sounds `missile_launch` (rising whoosh) and
   `intercept` (sharp crack); crew lines "Missile away!", "Vampire, vampire!",
   "Splash one!" (`viewer/voice/README.md`).
+- Viewer: a CIWS burst is a short stream of bright tracers from the ship to
+  the shell (sound `ciws`, a fast "brrt"), a kill a tiny air-burst; ships with
+  sonar get a faint light-blue dashed ring at sonar range, and the panel shows
+  `SONAR` / `CIWS`.
+- **Taunts 嘴炮** (Kira's idea; both voices): "Is that all you've got?"
+  (taking a hit above 50 % HP — alternates with "We're hit!"), "Nice try!"
+  (own CIWS kills a shell, or own interceptor kills a missile — alternates
+  with "Splash one!"), "Just a scratch!" (HP first drops below 40 %),
+  "GG, easy." (sank the enemy with more than 50 % HP left; otherwise "Enemy
+  ship sunk!").
 
 ## Interface
 
@@ -217,8 +241,9 @@ rel-angle + range level + max range (4), radar enemy block with
 distance minus selected aim distance) (11), up to 6 own shells and up to 6 enemy shells
 within radar (5 each: position, impact point, time to impact), own part timers (5),
 then the torpedo block (19): tubes loaded fraction, cos of the closest loaded
-tube vs the turret bearing, time to the next loaded tube; up to 3 enemy
-torpedoes within 100 px (relative position and velocity); up to 2 own torpedoes
+tube vs the turret bearing, time to the next loaded tube; up to 3 detected
+enemy torpedoes (within 100 px, or the own sonar range; relative position / 300 px
+and velocity); up to 2 own torpedoes
 in the water (relative position); then the missile block (18): time to the
 next VLS launch, lock-available flag, up to 3 enemy missiles in sight (relative
 position, velocity), up to 2 own missiles in flight (relative position). The
@@ -236,7 +261,8 @@ support ships, `tubes` reload timers for torpedo ships), torpedoes per tick
 `torpedo_end` events, missiles and interceptors per tick (`id`, `owner`,
 `kind` = `missile` / `interceptor`, `x`, `y`, `heading`; ships with a VLS also
 carry `vls` / `intercept` cooldowns), `missile_launch` / `missile_hit` /
-`missile_end` / `intercept_launch` / `intercept_kill` / `intercept_miss` events, and
+`missile_end` / `intercept_launch` / `intercept_kill` / `intercept_miss` events,
+`ciws_fire` / `ciws_kill` events, and
 one record per tick (ship states, shells, fire/hit/splash/sink events)
 + final result. Fixed seed ⇒ fixed file ⇒ fully reproducible matches.
 
