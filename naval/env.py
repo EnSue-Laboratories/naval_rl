@@ -49,7 +49,7 @@ except ImportError:  # older pettingzoo (1.2.x)
 
 from .config import (FLIGHT_NORM, MAX_ENEMY_MISSILES, MAX_ENEMY_TORPS, MAX_OWN_MISSILES,
                      MAX_OWN_TORPS, MAX_SHELL_SLOTS, PART_DURATION, PARTS, RANGE_LEVELS,
-                     MatchConfig, VEL_NORM, SALVO_OPTIONS)
+                     MatchConfig, VEL_NORM, SALVO_OPTIONS, TORPEDO_OBS_NORM)
 from .loadout import Loadout
 from .ships import get_class
 from .world import HOLD_ACTION, World
@@ -107,8 +107,9 @@ index  dim  meaning (normalized, float32)
 89      cos(angle between turret bearing and the closest LOADED tube)
         (-1 if none is loaded, 0 without tubes); launch works at >= cos 35 deg
 90      seconds until the next tube is loaded / torpedo_reload_s  [0, 1]
-91:102  up to MAX_ENEMY_TORPS (3) enemy torpedoes within TORPEDO_DETECT (100 px),
-        nearest first, 4 dims each: (dx, dy) / TORPEDO_DETECT,
+91:102  up to MAX_ENEMY_TORPS (3) detected enemy torpedoes: within
+        max(TORPEDO_DETECT (100 px, eyes), own sonar_range (cruiser 300 px)),
+        nearest first, 4 dims each: (dx, dy) / TORPEDO_OBS_NORM (300 px),
         relative velocity (torpedo v - own v) / torpedo_speed     (zero-padded)
 103:106 up to MAX_OWN_TORPS (2) own torpedoes in the water (newest first),
         (dx, dy) / radar_range                                    (zero-padded)
@@ -516,11 +517,12 @@ class NavalParallelEnv(ParallelEnv):
         tsp = max(cfg.torpedo_speed, 1e-6)
         near = sorted(((math.hypot(tp.x - s.x, tp.y - s.y), tp) for tp in w.torpedoes
                        if tp.owner != a), key=lambda p: (p[0], p[1].id))
-        near = [tp for d_, tp in near if d_ <= cfg.torpedo_detect][:MAX_ENEMY_TORPS]
+        detect = s.torpedo_detect(cfg)          # eyes or sonar
+        near = [tp for d_, tp in near if d_ <= detect][:MAX_ENEMY_TORPS]
         for i, tp in enumerate(near):
             b = _ETORP_BASE + _DIM_ETORP * i
-            o[b] = (tp.x - s.x) / cfg.torpedo_detect
-            o[b + 1] = (tp.y - s.y) / cfg.torpedo_detect
+            o[b] = (tp.x - s.x) / TORPEDO_OBS_NORM
+            o[b + 1] = (tp.y - s.y) / TORPEDO_OBS_NORM
             o[b + 2] = (tp.vx - s.vx) / tsp
             o[b + 3] = (tp.vy - s.vy) / tsp
         own = sorted((tp for tp in w.torpedoes if tp.owner == a), key=lambda tp: -tp.id)

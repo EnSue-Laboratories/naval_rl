@@ -11,9 +11,9 @@ system existed, so matches without a class are bit-for-bit unchanged.
 
 Adding a class later (battleship, submarine, ...) = one more ``ShipClass``
 entry in ``SHIP_CLASSES``. Torpedo tubes (``torpedo_tubes``) and the
-satellite link (``satellite``) and the missile VLS (``vls_cells``) exist
-since the cruiser (小狗子号); sonar / submarines will need new fields (and
-new world code), not a new structure.
+satellite link (``satellite``), the missile VLS (``vls_cells``), the CIWS
+(``ciws``) and the sonar (``sonar_range``) exist since the cruiser (小狗子号);
+submarines will need new fields (and new world code), not a new structure.
 
 Units: lengths in px (1 px ~ 1.3 m), speeds in knots where the field name
 says ``_kn`` (1 kn ~ 0.3957 px/s), otherwise px/s; times in seconds.
@@ -58,6 +58,7 @@ class GunSpec:
     range_spread_frac: Optional[float] = None
     turn_spread_penalty: Optional[float] = None
     turret_rate: Optional[float] = None            # rad/s; None: from the loadout
+    calibre_mm: float = 76.0       # shell calibre (CIWS: >= 400 mm is harder to kill)
     effect_scale: float = 1.0      # x the per-hit fire / part / detonation chances
     rapid_fire: bool = False       # keep leftover reload time between salvos, so a
                                    # reload shorter than a few ticks averages right
@@ -96,6 +97,13 @@ class ShipClass:
     # vertical launch system: anti-ship missiles (one per cfg.vls_interval,
     # unlimited ammo in v1) and automatic missile interceptors; 0 = none
     vls_cells: int = 0
+    # CIWS 近防炮: automatic close-in guns against incoming enemy shells
+    # (number of independent mounts, each with cfg.ciws_cooldown); 0 = none
+    ciws: int = 0
+    # sonar: detects enemy torpedoes within max(cfg.torpedo_detect, sonar_range)
+    # px; 0 = eyes only. (Submarines later: sonar will also be the only way
+    # to see a submerged submarine.)
+    sonar_range: float = 0.0
 
     def stats(self, cfg: MatchConfig, loadout: Optional[Loadout] = None) -> Dict:
         """Flat stats dict for ``world.Ship`` (``loadout`` needed iff
@@ -157,6 +165,9 @@ class ShipClass:
             "torpedo_tubes": tuple(float(a) for a in self.torpedo_tubes),
             "satellite": bool(self.satellite),
             "vls_cells": int(self.vls_cells),
+            "calibre_mm": float(g.calibre_mm),
+            "ciws": int(self.ciws),
+            "sonar_range": float(self.sonar_range),
         })
         return st
 
@@ -195,6 +206,7 @@ SUPPLY = ShipClass(
         range_spread_frac=0.03,
         turn_spread_penalty=0.02,
         turret_rate=1.2,
+        calibre_mm=30.0,
         effect_scale=8.0 / 30.0,  # fire / part / magazine chances scale with shell size
         rapid_fire=True,
     ),
@@ -227,6 +239,8 @@ CRUISER = ShipClass(
     torpedo_tubes=(0.0, 60.0, -60.0, 120.0, -120.0, 180.0),
     satellite=True,               # full-map sight for surface ships
     vls_cells=90,                 # medium anti-ship missiles + interceptors
+    ciws=1,                       # one close-in gun against incoming shells
+    sonar_range=300.0,            # hull sonar: enemy torpedoes within 300 px
 )
 
 #: registry: class name -> ShipClass

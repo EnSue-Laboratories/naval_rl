@@ -954,22 +954,49 @@ def test_torpedo_friendly_fire_but_never_the_launcher():
 
 
 def test_enemy_torpedo_detection_radius():
+    """Eyes see enemy torpedoes within 100 px; the cruiser's sonar 300 px.
+    Offsets are normalized by the fixed TORPEDO_OBS_NORM (300 px)."""
+    from naval.world import Torpedo
+    from naval.env import _ETORP_BASE, _OTORP_BASE
+    from naval.config import TORPEDO_OBS_NORM
+    assert TORPEDO_OBS_NORM == 300.0
+    # patrol boat (no sonar) watched by a cruiser's torpedo
+    env = _cruiser_env(800.0, opp="patrol")
+    w = env._world
+    s1 = w.ships["ship_1"]
+    assert s1.sonar_range == 0.0 and s1.torpedo_detect(env.cfg) == 100.0
+    tp = Torpedo(1, "ship_0", s1.x - 150.0, s1.y, 0.0, 20.0)
+    w.torpedoes.append(tp)
+    o = env._observe("ship_1")
+    assert np.all(o[_ETORP_BASE:_OTORP_BASE] == 0.0)          # 150 px: unseen by eye
+    assert env._observe("ship_0")[_OTORP_BASE] != 0.0          # its owner knows
+    tp.x = s1.x - 80.0
+    o = env._observe("ship_1")      # ship_1 starts east: mirrored, dx -> +80 / 300
+    assert o[_ETORP_BASE] == pytest.approx(80.0 / 300.0)
+    assert o[_ETORP_BASE + 2] == pytest.approx(-1.0)           # closing at 20 px/s
+    # cruiser: sonar 300 px
     env = _cruiser_env(800.0, opp="cruiser")
     w = env._world
     s0 = w.ships["ship_0"]
-    from naval.world import Torpedo
-    from naval.env import _ETORP_BASE, _OTORP_BASE
-    tp = Torpedo(1, "ship_1", s0.x + 150.0, s0.y, math.pi, 20.0)
+    assert s0.sonar_range == 300.0 and s0.torpedo_detect(env.cfg) == 300.0
+    tp = Torpedo(1, "ship_1", s0.x + 250.0, s0.y, math.pi, 20.0)
     w.torpedoes.append(tp)
     o = env._observe("ship_0")
-    assert np.all(o[_ETORP_BASE:_OTORP_BASE] == 0.0)          # 150 px: unseen
-    assert env._observe("ship_1")[_OTORP_BASE] != 0.0          # its owner knows
-    tp.x = s0.x + 80.0
-    o = env._observe("ship_0")
-    assert o[_ETORP_BASE] == pytest.approx(0.8)
-    assert o[_ETORP_BASE + 2] == pytest.approx(-1.0)           # closing at 20 px/s
+    assert o[_ETORP_BASE] == pytest.approx(250.0 / 300.0)      # in range, stays <= 1
+    assert o[_ETORP_BASE + 2] == pytest.approx(-1.0)
+    tp.x = s0.x + 320.0
+    assert np.all(env._observe("ship_0")[_ETORP_BASE:_OTORP_BASE] == 0.0)   # beyond sonar
     # the satellite does not see torpedoes; radar does not either
-    assert s0.sight(env.cfg) > 150.0
+    assert s0.sight(env.cfg) > 320.0
+
+
+def test_sonar_range_per_class():
+    from naval.ships import get_class
+    assert get_class("patrol").sonar_range == 0.0
+    assert get_class("supply").sonar_range == 0.0
+    assert get_class("cruiser").sonar_range == 300.0
+    st = get_class("cruiser").stats(MatchConfig())
+    assert st["sonar_range"] == 300.0 and st["ciws"] == 1
 
 
 def test_blind_launch_is_penalized():
@@ -1269,11 +1296,11 @@ def test_missiles_visible_in_sight_torpedoes_not():
     env = _cruiser_env(800.0, opp="cruiser")
     w = env._world
     s0, s1 = w.ships["ship_0"], w.ships["ship_1"]
-    w.torpedoes.append(Torpedo(1, "ship_1", s0.x + 300.0, s0.y, math.pi, 20.0))
+    w.torpedoes.append(Torpedo(1, "ship_1", s0.x + 350.0, s0.y, math.pi, 20.0))
     w.missiles.append(Missile(7, "ship_1", "missile", s0.x + 700.0, s0.y + 100.0,
                               math.pi, 190.0, 1.2, 12.0, target="ship_0"))
     o = env._observe("ship_0")
-    assert np.all(o[_ETORP_BASE:_OTORP_BASE] == 0.0)         # torpedo at 300: unseen
+    assert np.all(o[_ETORP_BASE:_OTORP_BASE] == 0.0)         # torpedo at 350: beyond sonar
     R = env.cfg.radar_range
     assert o[_EMSL_BASE] == pytest.approx(700.0 / R, rel=1e-5)   # satellite: seen at 700
     assert o[_EMSL_BASE + 1] == pytest.approx(100.0 / R, rel=1e-5)
@@ -1434,3 +1461,119 @@ def test_policy_chooses_salvo_size_and_vls_cooldown_scales():
         fired = sum(1 for e in env._world.event_log
                     if e["type"] == "missile_launch" and e["agent"] == "ship_0")
         assert fired == n
+
+
+# ---------------------------------------------------------------------------
+# CIWS 近防炮 (cruiser): automatic, enemy shells only
+# ---------------------------------------------------------------------------
+def _shell_at(w, target, owner, dist=200.0, speed=500.0, miss=5.0, calibre=76.0):
+    """An enemy shell ``dist`` px east of ``target`` flying west, landing
+    ``miss`` px east of its centre."""
+    from naval.world import Shell
+    t = w.ships[target]
+    x0, tx = t.x + dist, t.x + miss
+    sh = Shell(owner, x0, t.y, -speed, 0.0, tx, t.y, (x0 - tx) / speed, damage=30.0,
+               calibre=calibre)
+    w.shells.append(sh)
+    return sh
+
+
+def _ciws_env(opp="patrol", **kw):
+    return _cruiser_env(800.0, opp=opp, **kw)
+
+
+def _run_quiet(env, n):
+    for _ in range(n):
+        env.step({"ship_0": HOLD7, "ship_1": HOLD7})
+
+
+def _ev(w, typ):
+    return [e for e in w.event_log if e["type"] == typ]
+
+
+def test_ciws_kills_incoming_shell_with_p1():
+    from naval.config import CIWS_COOLDOWN, CIWS_P, CIWS_RANGE
+    assert (CIWS_RANGE, CIWS_P, CIWS_COOLDOWN) == (60.0, 0.25, 1.0)
+    env = _ciws_env(ciws_p=1.0)
+    w = env._world
+    s0 = w.ships["ship_0"]
+    assert len(s0.ciws_left) == 1
+    sh = _shell_at(w, "ship_0", "ship_1")
+    _run_quiet(env, 6)
+    fire, kill = _ev(w, "ciws_fire"), _ev(w, "ciws_kill")
+    assert len(fire) == 1 and len(kill) == 1
+    assert fire[0]["agent"] == "ship_0" and fire[0]["owner"] == "ship_1"
+    assert kill[0]["agent"] == "ship_0"
+    assert math.hypot(kill[0]["x"] - s0.x, kill[0]["y"] - s0.y) <= 60.0 + 50.0
+    assert sh not in w.shells and not _ev(w, "hit") and not _ev(w, "miss")
+    assert s0.hp == s0.max_hp
+
+
+def test_ciws_ignores_missiles_and_torpedoes():
+    from naval.world import Torpedo
+    env = _ciws_env(opp="cruiser", ciws_p=1.0, intercept_range=0.0)   # no interceptors
+    w = env._world
+    env.step({"ship_0": HOLD7, "ship_1": MSL})
+    s0 = w.ships["ship_0"]
+    w.torpedoes.append(Torpedo(99, "ship_1", s0.x + 40.0, s0.y, math.pi, 20.0))
+    for _ in range(80):
+        env.step({"ship_0": HOLD7, "ship_1": HOLD7})
+        if _ev(w, "missile_hit") and _ev(w, "torpedo_hit"):
+            break
+    assert _ev(w, "missile_hit") and _ev(w, "torpedo_hit")
+    assert not _ev(w, "ciws_fire") and not _ev(w, "ciws_kill")
+
+
+def test_ciws_ignores_own_and_wide_shells():
+    env = _ciws_env(ciws_p=1.0)
+    w = env._world
+    _shell_at(w, "ship_0", "ship_0")                 # its own shell (ricochet test)
+    _shell_at(w, "ship_0", "ship_1", miss=-100.0)    # passes overhead, lands 100 px beyond
+    _run_quiet(env, 10)
+    assert not _ev(w, "ciws_fire")
+
+
+def test_ciws_cooldown_between_engagements():
+    env = _ciws_env(ciws_p=1.0)
+    w = env._world
+    _shell_at(w, "ship_0", "ship_1")
+    _shell_at(w, "ship_0", "ship_1", dist=450.0)     # arrives 0.5 s later: mount cooling
+    _shell_at(w, "ship_0", "ship_1", dist=900.0)     # arrives 1.4 s later: ready again
+    _run_quiet(env, 25)
+    assert len(_ev(w, "ciws_fire")) == 2 and len(_ev(w, "ciws_kill")) == 2
+    assert len(_ev(w, "hit")) == 1                   # the middle shell got through
+
+
+def test_ciws_engages_each_shell_once():
+    env = _ciws_env(ciws_p=0.0, ciws_cooldown=0.0)
+    w = env._world
+    _shell_at(w, "ship_0", "ship_1", dist=150.0, speed=60.0)   # lingers in range ~1.5 s
+    _run_quiet(env, 30)
+    assert len(_ev(w, "ciws_fire")) == 1 and not _ev(w, "ciws_kill")
+    assert len(_ev(w, "hit")) == 1
+
+
+def test_ships_without_ciws_do_not_engage():
+    env = _ciws_env(opp="patrol", ciws_p=1.0)
+    w = env._world
+    assert w.ships["ship_1"].ciws_left == []
+    _shell_at(w, "ship_1", "ship_0", dist=-200.0, speed=-500.0, miss=-5.0)  # from the west
+    _run_quiet(env, 6)
+    assert not _ev(w, "ciws_fire") and len(_ev(w, "hit")) == 1
+
+
+def test_ciws_heavy_shells_half_chance():
+    kills = {76.0: 0, 406.0: 0}
+    for cal in kills:
+        for seed in range(200):
+            cfg = MatchConfig(spawn_margin=100.0, shaping=False, ciws_p=0.5)
+            env = NavalParallelEnv(cfg, record_replays=False)
+            env.reset(seed=seed, options={"classes": {"ship_0": "cruiser", "ship_1": "patrol"},
+                                          "loadouts": PINNED})
+            w = env._world
+            _shell_at(w, "ship_0", "ship_1", dist=50.0, calibre=cal)   # in range now
+            w._step_ciws(env.cfg.dt, w.event_log)
+            w._step_ciws(env.cfg.dt, w.event_log)      # engaged once only
+            kills[cal] += len(_ev(w, "ciws_kill"))
+    assert 70 <= kills[76.0] <= 130          # ~50 %
+    assert 25 <= kills[406.0] <= 75          # ~25 %

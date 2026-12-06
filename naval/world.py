@@ -40,6 +40,8 @@ class Shell:
     age: float = 0.0
     damage: float = 30.0      # per hit (from the shooter's gun)
     effect: float = 1.0       # x fire / part / detonation chances (gun calibre)
+    calibre: float = 76.0     # mm (CIWS: heavy shells are harder to kill)
+    ciws_engaged: bool = False   # a CIWS already fired at it (at most once per shell)
 
     @property
     def t_left(self) -> float:
@@ -128,7 +130,7 @@ class Ship:
         "heal_radius", "heal_rate", "cargo", "cargo_max", "thrust_full", "thrust_empty",
         "healed", "torpedo_tubes", "tube_left", "satellite",
         "vls_cells", "vls_left", "intercept_left", "salvo_left", "salvo_t", "salvo_target", "salvo_n",
-        "interceptors_left",
+        "interceptors_left", "calibre_mm", "ciws_left", "sonar_range",
     )
 
     def __init__(self, agent: str, stats: Dict, x: float, y: float, heading: float,
@@ -201,6 +203,10 @@ class Ship:
         self.salvo_target = None
         self.salvo_n = 0
         self.interceptors_left = 0   # set by World from cfg.interceptor_stock
+        self.calibre_mm: float = float(stats.get("calibre_mm", 76.0))
+        # CIWS: seconds until each mount can engage again (0 = ready)
+        self.ciws_left: List[float] = [0.0] * int(stats.get("ciws", 0))
+        self.sonar_range: float = float(stats.get("sonar_range", 0.0))
 
     @property
     def has_vls(self) -> bool:
@@ -215,6 +221,13 @@ class Ship:
         if self.parts["radar"] > 0.0 or self.radar_range <= 0.0:
             return cfg.visual_range
         return max(self.radar_range, cfg.visual_range)
+
+    def torpedo_detect(self, cfg) -> float:
+        """Radius within which this ship notices enemy torpedoes: the eye
+        (cfg.torpedo_detect) or its sonar, whichever reaches farther.
+        (Submarines later: sonar will also be the only way to see a
+        submerged submarine.)"""
+        return max(cfg.torpedo_detect, self.sonar_range)
 
     def update_cargo_speed(self) -> None:
         """Top speed moves linearly from full-cargo to empty-hold speed as
@@ -340,7 +353,8 @@ class World:
                         self.shells.append(Shell(a, px, py, sp * math.cos(ang),
                                                  sp * math.sin(ang), tx, ty, flight,
                                                  damage=s.shell_damage,
-                                                 effect=s.effect_scale))
+                                                 effect=s.effect_scale,
+                                                 calibre=s.calibre_mm))
                         events.append({"type": "fire", "agent": a, "level": level,
                                        "x": px, "y": py,
                                        "tx": round(tx, 2), "ty": round(ty, 2),
@@ -400,6 +414,7 @@ class World:
                                        "heading": round(m.heading, 4)})
                         s.salvo_left -= 1
                         s.salvo_t = cfg.salvo_ripple
+        self._step_ciws(dt, events)
         self._step_shells(dt, events, dealt, taken, newly_dead)
         self._step_torpedoes(dt, events, dealt, taken, newly_dead)
         self._step_missiles(dt, events, dealt, taken, newly_dead)
@@ -414,6 +429,55 @@ class World:
                 "damage_taken": taken, "newly_dead": newly_dead}
 
     # ------------------------------------------------------------------
+    def _step_ciws(self, dt: float, events: List[dict]) -> None:
+        """CIWS 近防炮: every ready mount of a live ship engages one incoming
+        enemy shell that comes within ``ciws_range`` of the ship during this
+        tick's flight (and is aimed to land within ``ciws_guard`` of it),
+        soonest-to-land first. Kill chance ``ciws_p`` (half for heavy shells),
+        then the mount cools down. A shell is engaged at most once; a killed
+        shell is removed before it can land. Missiles and torpedoes are
+        ignored (interceptors handle missiles)."""
+        cfg = self.cfg
+        for a, s in self.ships.items():
+            if not s.ciws_left:
+                continue
+            for k in range(len(s.ciws_left)):
+                left = s.ciws_left[k] - dt
+                s.ciws_left[k] = left if left > 1e-6 else 0.0
+            if s.dead or not self.shells:
+                continue
+            ready = [k for k, t in enumerate(s.ciws_left) if t <= 0.0]
+            if not ready:
+                continue
+            cands = []
+            for sh in self.shells:
+                if (sh.ciws_engaged or self.ships[sh.owner].team == s.team
+                        or math.hypot(sh.tx - s.x, sh.ty - s.y) > cfg.ciws_guard):
+                    continue
+                # closest approach to the ship along this tick's flight segment
+                if sh.age + dt >= sh.flight - 1e-9:
+                    nx, ny = sh.tx, sh.ty
+                else:
+                    nx, ny = sh.x + sh.vx * dt, sh.y + sh.vy * dt
+                if _seg_dist(s.x, s.y, sh.x, sh.y, nx, ny) <= cfg.ciws_range:
+                    cands.append(sh)
+            cands.sort(key=lambda sh: sh.t_left)
+            killed = []
+            for k, sh in zip(ready, cands):
+                sh.ciws_engaged = True
+                s.ciws_left[k] = cfg.ciws_cooldown
+                events.append({"type": "ciws_fire", "agent": a, "owner": sh.owner,
+                               "x": round(s.x, 2), "y": round(s.y, 2),
+                               "sx": round(sh.x, 2), "sy": round(sh.y, 2)})
+                p = cfg.ciws_p * (0.5 if sh.calibre >= cfg.ciws_heavy_mm else 1.0)
+                if self.rng.random() < p:
+                    killed.append(sh)
+                    events.append({"type": "ciws_kill", "agent": a, "owner": sh.owner,
+                                   "x": round(sh.x, 2), "y": round(sh.y, 2)})
+            if killed:
+                gone = {id(sh) for sh in killed}
+                self.shells = [sh for sh in self.shells if id(sh) not in gone]
+
     def _step_shells(self, dt: float, events: List[dict], dealt: Dict[str, float],
                      taken: Dict[str, float], newly_dead: Set[str]) -> None:
         cfg = self.cfg
@@ -857,6 +921,14 @@ def _hull_dist(s: "Ship", x: float, y: float, cfg: MatchConfig) -> float:
     t = (x - s.x) * ch + (y - s.y) * sh
     t = min(max(t, -s.hull_half_len), s.hull_half_len)
     return math.hypot(x - (s.x + ch * t), y - (s.y + sh * t))
+
+
+def _seg_dist(px: float, py: float, ax: float, ay: float, bx: float, by: float) -> float:
+    """Distance from point (px, py) to the segment (ax, ay)-(bx, by)."""
+    dx, dy = bx - ax, by - ay
+    L2 = dx * dx + dy * dy
+    t = 0.0 if L2 <= 1e-12 else min(1.0, max(0.0, ((px - ax) * dx + (py - ay) * dy) / L2))
+    return math.hypot(px - (ax + t * dx), py - (ay + t * dy))
 
 
 def _norm_action(act) -> Tuple[int, int, int, int, int, int, int]:

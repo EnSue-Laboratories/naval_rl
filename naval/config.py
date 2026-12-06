@@ -143,6 +143,24 @@ INTERCEPTOR_STOCK = 0          # interceptors per ship per match (0 = unlimited;
 MAX_ENEMY_MISSILES = 3         # enemy missiles in sight per observation
 MAX_OWN_MISSILES = 2           # own missiles in flight per observation
 
+# ---- CIWS 近防炮 (close-in weapon system, automatic) --------------------------
+# Shoots down incoming enemy SHELLS only (not missiles: only missiles stop
+# missiles; not torpedoes: they run under water). A shell that comes within
+# CIWS_RANGE of the ship during a tick, and is aimed to land within
+# CIWS_GUARD of it, gets one burst: CIWS_P kill chance (halved for shells of
+# CIWS_HEAVY_MM calibre and up), then that mount needs CIWS_COOLDOWN.
+# Each shell is engaged at most once. A ship has ShipClass.ciws mounts.
+CIWS_RANGE = 60.0              # px from the ship centre
+CIWS_GUARD = 80.0              # px: only shells whose impact point is this close
+CIWS_P = 0.25                  # kill chance per engagement
+CIWS_HEAVY_MM = 400.0          # shells of this calibre and up: half the chance
+CIWS_COOLDOWN = 1.0            # s per mount between engagements
+
+# ---- sonar 声呐 --------------------------------------------------------------
+# An enemy torpedo is detected within max(TORPEDO_DETECT, own sonar_range);
+# the observation normalizes torpedo offsets by this fixed value.
+TORPEDO_OBS_NORM = 300.0       # px
+
 
 @dataclass(frozen=True)
 class MatchConfig:
@@ -241,6 +259,12 @@ class MatchConfig:
     intercept_radius: float = INTERCEPT_RADIUS
     intercept_p: float = INTERCEPT_P
     missile_cost: float = 0.0         # shaping: - this per missile launched (train: 0.5)
+
+    ciws_range: float = CIWS_RANGE
+    ciws_guard: float = CIWS_GUARD
+    ciws_p: float = CIWS_P
+    ciws_heavy_mm: float = CIWS_HEAVY_MM
+    ciws_cooldown: float = CIWS_COOLDOWN
 
     islands: Tuple[Tuple[float, float, float], ...] = ()  # (x, y, radius)
     spawn_margin: float = 100.0
