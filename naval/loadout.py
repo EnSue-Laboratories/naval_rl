@@ -71,15 +71,14 @@ class Loadout:
 
     def stats(self, cfg: MatchConfig) -> Dict:
         """Map loadout points to physical stats."""
-        shell_speeds = tuple(
-            (cfg.base_shell_speed + cfg.shell_speed_per_range_pt * self.range) * f
-            for f in cfg.range_level_factors
-        )
+        max_range = cfg.base_max_range + cfg.max_range_per_pt * self.range
+        shell_ranges = tuple(max_range * f for f in cfg.range_level_factors)
         return {
             "max_hp": cfg.base_hp + cfg.hp_per_armor_pt * self.armor,
             "thrust": cfg.base_thrust + cfg.thrust_per_speed_pt * self.speed,
             "turret_rate": cfg.base_turret_rate + cfg.turret_rate_per_point * self.turret,
-            "shell_speeds": shell_speeds,
+            "max_range": max_range,
+            "shell_ranges": shell_ranges,
             "reload_s": cfg.reload_s_max - cfg.reload_s_per_point * self.reload,
         }
 

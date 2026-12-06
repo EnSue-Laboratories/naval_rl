@@ -54,11 +54,18 @@ Flags: `--no-shaping` (pure win/lose terminal rewards), `--islands`
   + turn (left/hold/right).
 - Turret heading is independent of the bow, rotates at a loadout-limited
   rate (turn/hold/turn action).
-- Firing: a shell launches along the current turret angle at the speed
-  of the selected **range level** (4 levels). Shells travel for real
-  time; impact angular spread = `base_spread + spread_per_px·d`
-  (d = range to target) and gets an extra penalty when the turret is
-  turning at the moment of fire. Reload cooldown between shots.
+- Firing is **aimed artillery**: the shot goes along the current turret
+  angle to an impact point at the selected **range level** (5 levels =
+  50/62.5/75/87.5/100 % of the ship's max range, 350–550 px by loadout).
+  The shell flies at a fixed `shell_speed` (180 px/s), so a far target
+  needs lead. It cannot hit anything mid-flight; it explodes at the impact
+  point and damages any enemy hull within `splash_radius`. Islands still
+  block shells in flight.
+- Error depends only on the shooter's choices: bearing spread =
+  `base_spread + spread_per_px·aim` (+ penalty if the turret is turning),
+  distance spread = `range_spread_frac·aim`. Reload cooldown between shots.
+- Ship hulls collide (pushed apart, no damage).
+- Coordinates are y-up; "left" = counter-clockwise (the viewer flips y).
 - Radar: enemy ships/relative state enter the observation only inside
   `radar_range` (450) — partially observable.
 - Loadout: 100 points split across armor(10–40) / speed(10–30) /
@@ -72,22 +79,23 @@ Flags: `--no-shaping` (pure win/lose terminal rewards), `--islands`
 
 ## Interface
 
-**Action** — `MultiDiscrete([3, 3, 3, 4, 2])`:
+**Action** — `MultiDiscrete([3, 3, 3, 5, 2])`:
 
 | dim | meaning | values |
 |---|---|---|
 | 0 | throttle | 0 decel/brake, 1 hold, 2 accelerate |
 | 1 | turn bow | 0 left, 1 hold, 2 right |
 | 2 | turn turret | 0 left, 1 hold, 2 right |
-| 3 | range level | 0..3 (shell speed setting) |
+| 3 | range level | 0..4 (aimed impact distance) |
 | 4 | fire | 0 hold, 1 fire (if reload ready) |
 
-**Observation** — `Box((50,), float32)`, all normalized; layout table in
+**Observation** — `Box((79,), float32)`, all normalized; layout table in
 `naval/env.py` (`OBS_DOC`): own pos/vel/heading/hp/reload (8), turret
-rel-angle + range level (3), radar enemy block (7), up to 8 own shells
-in flight (32).
+rel-angle + range level + max range (4), radar enemy block with
+*relative* velocity (7), up to 6 own shells and up to 6 enemy shells
+within radar (5 each: position, impact point, time to impact).
 
-**State** — `Box((100,))`: concatenation of both agents' observations
+**State** — `Box((158,))`: concatenation of both agents' observations
 (PPO self-play can train a single policy on `state()` if desired).
 
 **Replays** — `replays/naval_<seed>.json`: config, both loadouts, and
@@ -100,7 +108,7 @@ A match is fully determined by `(seed, action streams)`: the loadout
 draws and every shell-spread draw come from one `np.random.default_rng(seed)`.
 `tests/test_env.py::test_deterministic_seed` pins this.
 
-## Training (next)
+## Training
 
-See `train/README.md`: CleanRL PPO self-play, shaping phased out via
-`MatchConfig(shaping=False)`.
+`train/train_ppo.py`: CleanRL-style PPO with lagged self-play; evaluate
+with `scripts/eval_policy.py`. See `train/README.md`.

@@ -1,5 +1,6 @@
 """Environment smoke tests: spaces, match completion, replay, determinism."""
 import json
+import math
 
 import numpy as np
 import pytest
@@ -117,7 +118,10 @@ def test_shaping_off_gives_pure_terminal_reward(tmp_path):
 def test_loadout_validation():
     lo = Loadout.validate(armor=20, speed=20, turret=20, range=20, reload=20)
     st = lo.stats(MatchConfig())
-    assert set(st) == {"max_hp", "thrust", "turret_rate", "shell_speeds", "reload_s"}
+    assert set(st) == {"max_hp", "thrust", "turret_rate", "max_range", "shell_ranges",
+                       "reload_s"}
+    assert st["max_range"] == 450.0
+    assert st["shell_ranges"][-1] == st["max_range"]
     with pytest.raises(ValueError):
         Loadout.validate(armor=30, speed=30, turret=30, range=30, reload=30)  # 150 pts
     with pytest.raises(ValueError):
@@ -128,29 +132,117 @@ def test_loadout_validation():
         assert sum(r.as_dict().values()) == 100
 
 
+PINNED = {"ship_0": dict(armor=20, speed=20, turret=20, range=20, reload=20),
+          "ship_1": dict(armor=20, speed=20, turret=20, range=20, reload=20)}
+
+
 def test_sink_terminates_match(tmp_path):
-    """Fixture match: both hold position and fire at level 3; seed 106 ends
-    in a sink (verified deterministic)."""
-    cfg = MatchConfig(shaping=False)
+    """Both ships hold position facing each other at exactly the level-2 aim
+    distance (0.75 x 450 = 337.5) and keep firing: shells land on the enemy
+    and the match ends in a sink."""
+    gap = 0.75 * 450.0
+    cfg = MatchConfig(shaping=False, spawn_margin=(1000.0 - gap) / 2.0)
     env = NavalParallelEnv(cfg, record_replays=True, replays_dir=str(tmp_path))
-    env.reset(seed=106)
-    act = np.array([1, 1, 1, 3, 1], dtype=np.int64)  # hold position, fire L3
+    env.reset(seed=106, options={"loadouts": PINNED})
+    act = np.array([1, 1, 1, 2, 1], dtype=np.int64)  # hold position, fire L2
     total = {a: 0.0 for a in env.possible_agents}
     info = {}
     while env.agents:
         _, rew, term, trunc, info = env.step({a: act for a in env.possible_agents})
         for a in total:
             total[a] += rew[a]
-    assert info["ship_0"]["reason"] == "sink"
-    assert info["ship_0"]["winner"] == "ship_1"
-    assert info["ship_0"]["steps"] == 422
-    assert info["ship_1"]["terminal_reward"] == 50.0
-    assert info["ship_0"]["terminal_reward"] == -50.0
-    assert total["ship_1"] == 50.0 and total["ship_0"] == -50.0   # pure terminal
+    assert info["ship_0"]["reason"] in {"sink", "draw_sunk"}
+    assert info["ship_0"]["steps"] < 1200
+    w = info["ship_0"]["winner"]
+    if w is not None:
+        o = "ship_1" if w == "ship_0" else "ship_0"
+        assert total[w] == 50.0 and total[o] == -50.0   # pure terminal
     rep = json.loads((tmp_path / "naval_106.json").read_text())
-    assert rep["result"]["reason"] == "sink"
-    assert rep["result"]["final_hp"]["ship_0"] == 0.0
+    assert rep["version"] == 2
     assert any(e["type"] == "sink" for e in rep["ticks"][-1]["events"])
+
+
+def _world_env(gap, seed=0, **cfg_kw):
+    cfg = MatchConfig(shaping=False, spawn_margin=(1000.0 - gap) / 2.0, **cfg_kw)
+    env = NavalParallelEnv(cfg, record_replays=False)
+    env.reset(seed=seed, options={"loadouts": PINNED})
+    for sh in env._world.ships.values():   # guns loaded at t=0 for these unit tests
+        sh.reload_t = sh.reload_time
+    return env
+
+
+def test_shell_lands_at_aimed_distance_not_on_contact():
+    """A shell aimed far past the enemy flies over it and misses; shells only
+    explode at their impact point."""
+    gap = 200.0                       # enemy at 200, level 4 aims at 450
+    env = _world_env(gap, base_spread=0.0, spread_per_px=0.0, range_spread_frac=0.0)
+    fire = np.array([1, 1, 1, 4, 1], dtype=np.int64)
+    hold = np.array([1, 1, 1, 0, 0], dtype=np.int64)
+    env.step({"ship_0": fire, "ship_1": hold})
+    sh = env._world.shells[0]
+    assert abs(math.hypot(sh.tx - 400.0, sh.ty - 500.0) - 450.0) < 1e-6
+    hits = 0
+    for _ in range(40):
+        env.step({"ship_0": hold, "ship_1": hold})
+        hits += sum(e["type"] == "hit" for e in env._world.event_log)
+    assert hits == 0
+    assert any(e["type"] == "miss" for e in env._world.event_log)
+
+
+def test_shell_hits_when_distance_matches():
+    gap = 450.0
+    env = _world_env(gap, base_spread=0.0, spread_per_px=0.0, range_spread_frac=0.0)
+    fire = np.array([1, 1, 1, 4, 1], dtype=np.int64)
+    hold = np.array([1, 1, 1, 0, 0], dtype=np.int64)
+    env.step({"ship_0": fire, "ship_1": hold})
+    for _ in range(40):
+        env.step({"ship_0": hold, "ship_1": hold})
+    assert any(e["type"] == "hit" and e["by"] == "ship_0" for e in env._world.event_log)
+
+
+def test_spread_does_not_depend_on_enemy_position():
+    """Same seed + same actions => same shot error, wherever the enemy is."""
+    errs = []
+    for gap in (200.0, 800.0):
+        env = _world_env(gap, seed=11)
+        env.step({"ship_0": np.array([1, 1, 1, 3, 1]), "ship_1": np.array([1, 1, 1, 0, 0])})
+        ev = next(e for e in env._world.event_log if e["type"] == "fire")
+        errs.append((ev["spread"], ev["err"], ev["derr"]))
+    assert errs[0] == errs[1]
+
+
+def test_turn_left_is_counter_clockwise():
+    env = _world_env(600.0)
+    h0 = env._world.ships["ship_0"].heading
+    env.step({"ship_0": np.array([1, 0, 0, 0, 0]), "ship_1": np.array([1, 1, 1, 0, 0])})
+    s = env._world.ships["ship_0"]
+    assert s.heading > h0 and s.turret > h0   # +angle = CCW in y-up world = left
+
+
+def test_relative_enemy_velocity_and_enemy_shells_observed():
+    env = _world_env(300.0, base_spread=0.0, spread_per_px=0.0, range_spread_frac=0.0)
+    for _ in range(5):   # ship_0 accelerates, ship_1 fires towards ship_0
+        obs, *_ = env.step({"ship_0": np.array([2, 1, 1, 0, 0]),
+                            "ship_1": np.array([1, 1, 1, 0, 1])})
+    w = env._world
+    s0, s1 = w.ships["ship_0"], w.ships["ship_1"]
+    o = obs["ship_0"]
+    assert o[12] == 1.0
+    assert abs(o[15] - (s1.vx - s0.vx) / 250.0) < 1e-5
+    from naval.config import MAX_SHELL_SLOTS
+    enemy_slot = 19 + 5 * MAX_SHELL_SLOTS
+    assert o[enemy_slot + 4] > 0.0, "incoming enemy shell should be visible"
+    assert obs["ship_1"][19 + 4] > 0.0, "own shell visible to its owner"
+
+
+def test_ships_cannot_overlap():
+    env = _world_env(100.0)
+    ahead = np.array([2, 1, 1, 0, 0])
+    for _ in range(60):
+        env.step({"ship_0": ahead, "ship_1": ahead})
+        w = env._world
+        a, b = w.ships["ship_0"], w.ships["ship_1"]
+        assert math.hypot(a.x - b.x, a.y - b.y) >= 2 * env.cfg.ship_radius - 1e-6
 
 
 def test_islands_block_shells(tmp_path):
