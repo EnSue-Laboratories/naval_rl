@@ -122,11 +122,13 @@ MISSILE_HIT_PAD = 4.0          # hits the target's hull capsule within hull_beam
 MISSILE_EFFECT = 1.5           # x fire / part / detonation chances (big warhead)
 MISSILE_DET_CAP = 0.06         # cap on the per-hit magazine-detonation chance
 MISSILE_MAX_FLIGHT = 12.0      # s (2280 px: the whole map, with room to turn)
-MISSILE_SALVO = 4              # missiles per launch (a salvo can saturate interception)
-VLS_INTERVAL = 10.0            # s between two salvos (4 x 2.5 s: same average rate)
-SALVO_SPREAD = 0.25            # rad: salvo fanned out so the missiles arrive apart
+MISSILE_SALVO = 4              # missiles per launch, rippled one by one (wpd: 1 2 3 4)
+SALVO_RIPPLE = 0.5             # s between the missiles of one salvo
+VLS_INTERVAL = 10.0            # s from salvo start to the next salvo (4 x 2.5 s)
+SALVO_SPREAD = 0.0             # rad fan (rippled missiles already arrive apart)
 INTERCEPT_RANGE = 400.0        # px: an enemy missile this close gets an interceptor
-INTERCEPT_COOLDOWN = 1.5       # s between two interceptor launches of one ship
+INTERCEPT_COOLDOWN = 0.0       # s between interceptor launches (0 = one interceptor per
+                               # incoming missile at once, wpd: 拦截弹应该秒射)
 INTERCEPTOR_SPEED = 300.0      # px/s
 INTERCEPTOR_TURN_RATE = 4.0    # rad/s
 INTERCEPTOR_MAX_FLIGHT = 3.0   # s, then it self-destructs (a miss)
@@ -222,6 +224,7 @@ class MatchConfig:
     missile_max_flight: float = MISSILE_MAX_FLIGHT
     vls_interval: float = VLS_INTERVAL
     missile_salvo: int = MISSILE_SALVO
+    salvo_ripple: float = SALVO_RIPPLE
     salvo_spread: float = SALVO_SPREAD
     intercept_range: float = INTERCEPT_RANGE
     intercept_cooldown: float = INTERCEPT_COOLDOWN

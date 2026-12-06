@@ -127,7 +127,7 @@ class Ship:
         "effect_scale", "rapid_fire", "radar_range", "detonation_mult",
         "heal_radius", "heal_rate", "cargo", "cargo_max", "thrust_full", "thrust_empty",
         "healed", "torpedo_tubes", "tube_left", "satellite",
-        "vls_cells", "vls_left", "intercept_left",
+        "vls_cells", "vls_left", "intercept_left", "salvo_left", "salvo_t", "salvo_target",
     )
 
     def __init__(self, agent: str, stats: Dict, x: float, y: float, heading: float,
@@ -195,6 +195,9 @@ class Ship:
         self.vls_cells: int = int(stats.get("vls_cells", 0))
         self.vls_left = 0.0
         self.intercept_left = 0.0
+        self.salvo_left = 0          # missiles of the current salvo still to fire
+        self.salvo_t = 0.0           # s until the next one
+        self.salvo_target = None
 
     @property
     def has_vls(self) -> bool:
@@ -362,25 +365,35 @@ class World:
                 s.vls_left = left if left > 1e-6 else 0.0
                 left = s.intercept_left - dt
                 s.intercept_left = left if left > 1e-6 else 0.0
-                if fire_msl == 1 and s.vls_left <= 0.0:
+                if fire_msl == 1 and s.vls_left <= 0.0 and s.salvo_left == 0:
                     tgt = self.lock_target(a)
-                    if tgt is not None:
+                    if tgt is not None:     # start a rippled salvo
+                        s.salvo_left = max(1, int(cfg.missile_salvo))
+                        s.salvo_t = 0.0
+                        s.salvo_target = tgt
+                        s.vls_left = cfg.vls_interval
+                if s.salvo_left > 0:
+                    s.salvo_t -= dt
+                    tgt = s.salvo_target
+                    if tgt not in self.ships or self.ships[tgt].dead \
+                            or self.lock_target(a) != tgt:
+                        s.salvo_left = 0             # target gone / lock lost
+                    elif s.salvo_t <= 1e-9:
                         ts = self.ships[tgt]
                         n = max(1, int(cfg.missile_salvo))
-                        base = math.atan2(ts.y - s.y, ts.x - s.x)
-                        for j in range(n):
-                            off = 0.0 if n == 1 else cfg.salvo_spread * (j / (n - 1) - 0.5) * 2
-                            self._missile_id += 1
-                            m = Missile(self._missile_id, a, "missile", s.x, s.y,
-                                        base + off, cfg.missile_speed,
-                                        cfg.missile_turn_rate, cfg.missile_max_flight,
-                                        target=tgt)
-                            self.missiles.append(m)
-                            events.append({"type": "missile_launch", "agent": a, "id": m.id,
-                                           "target": tgt, "x": round(s.x, 2),
-                                           "y": round(s.y, 2),
-                                           "heading": round(m.heading, 4)})
-                        s.vls_left = cfg.vls_interval
+                        j = n - s.salvo_left
+                        off = 0.0 if n == 1 else cfg.salvo_spread * (j / (n - 1) - 0.5) * 2
+                        self._missile_id += 1
+                        m = Missile(self._missile_id, a, "missile", s.x, s.y,
+                                    math.atan2(ts.y - s.y, ts.x - s.x) + off,
+                                    cfg.missile_speed, cfg.missile_turn_rate,
+                                    cfg.missile_max_flight, target=tgt)
+                        self.missiles.append(m)
+                        events.append({"type": "missile_launch", "agent": a, "id": m.id,
+                                       "target": tgt, "x": round(s.x, 2), "y": round(s.y, 2),
+                                       "heading": round(m.heading, 4)})
+                        s.salvo_left -= 1
+                        s.salvo_t = cfg.salvo_ripple
         self._step_shells(dt, events, dealt, taken, newly_dead)
         self._step_torpedoes(dt, events, dealt, taken, newly_dead)
         self._step_missiles(dt, events, dealt, taken, newly_dead)
@@ -567,19 +580,19 @@ class World:
                  and self.ships[m.owner].team != s.team),
                 key=lambda p: (p[0], p[1]))
             cands = [m for d, _, m in cands if d <= rng_]
-            if not cands:
-                continue
-            m = cands[0]
-            self._missile_id += 1
-            it = Missile(self._missile_id, a, "interceptor", s.x, s.y,
-                         math.atan2(m.y - s.y, m.x - s.x), cfg.interceptor_speed,
-                         cfg.interceptor_turn_rate, cfg.interceptor_max_flight,
-                         target_id=m.id)
-            m.chased_by = it.id
-            self.missiles.append(it)
-            s.intercept_left = cfg.intercept_cooldown
-            events.append({"type": "intercept_launch", "agent": a, "id": it.id,
-                           "missile": m.id, "x": round(s.x, 2), "y": round(s.y, 2)})
+            for m in cands:    # one interceptor per incoming missile (or one per cooldown)
+                self._missile_id += 1
+                it = Missile(self._missile_id, a, "interceptor", s.x, s.y,
+                             math.atan2(m.y - s.y, m.x - s.x), cfg.interceptor_speed,
+                             cfg.interceptor_turn_rate, cfg.interceptor_max_flight,
+                             target_id=m.id)
+                m.chased_by = it.id
+                self.missiles.append(it)
+                events.append({"type": "intercept_launch", "agent": a, "id": it.id,
+                               "missile": m.id, "x": round(s.x, 2), "y": round(s.y, 2)})
+                if cfg.intercept_cooldown > 0.0:
+                    s.intercept_left = cfg.intercept_cooldown
+                    break
         if not self.missiles:
             return
         # 2) fly everything in sub-steps of <= 4 px

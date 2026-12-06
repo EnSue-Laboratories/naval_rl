@@ -757,6 +757,7 @@ def _cruiser_env(gap, opp="patrol", **cfg_kw):
     # unit tests below exercise single missiles; salvos are tested separately
     cfg_kw.setdefault("missile_salvo", 1)
     cfg_kw.setdefault("vls_interval", 2.5)
+    cfg_kw.setdefault("intercept_cooldown", 1.5)
     cfg_kw.setdefault("part_damage", False)
     cfg_kw.setdefault("fire_chance", 0.0)
     cfg_kw.setdefault("detonation_chance", 0.0)
@@ -1082,8 +1083,9 @@ def test_cruiser_has_a_vls_and_patrol_does_not():
         assert get_class(c).vls_cells == 0
     cfg = MatchConfig()
     assert cfg.missile_speed == pytest.approx(190.0) and cfg.missile_damage == 150.0
-    assert cfg.vls_interval == 10.0 and cfg.missile_salvo == 4 and cfg.intercept_range == 400.0
-    assert cfg.intercept_cooldown == 1.5 and cfg.intercept_p == 0.7
+    assert (cfg.vls_interval == 10.0 and cfg.missile_salvo == 4 and cfg.salvo_ripple == 0.5
+            and cfg.intercept_cooldown == 0.0 and cfg.intercept_range == 400.0)
+    assert cfg.intercept_p == 0.7
 
 
 def test_missile_kinematics_and_homing():
@@ -1381,14 +1383,23 @@ def test_missiles_reach_the_replay_sounds_and_crew_lines(tmp_path):
 
 
 
-def test_missile_salvo_fans_out_and_saturates_interception():
-    env = _cruiser_env(700.0, opp="cruiser", missile_salvo=4, vls_interval=10.0)
+def test_missile_salvo_ripples_and_interceptors_fire_at_once():
+    env = _cruiser_env(700.0, opp="cruiser", missile_salvo=4, vls_interval=10.0,
+                       intercept_cooldown=0.0, intercept_p=1.0)
     fire = np.array([1, 1, 1, 0, 0, 0, 1])
     hold = np.array([1, 1, 1, 0, 0, 0, 0])
-    env.step({"ship_0": fire, "ship_1": hold})
-    mine = [m for m in env._world.missiles if m.owner == "ship_0" and m.kind == "missile"]
-    assert len(mine) == 4
-    assert len({round(m.heading, 3) for m in mine}) == 4      # fanned out
-    env.step({"ship_0": fire, "ship_1": hold})                 # still reloading
-    assert len([m for m in env._world.missiles if m.owner == "ship_0"
-                and m.kind == "missile"]) == 4
+    w = env._world
+    launches = []
+    for k in range(20):                      # 2 s: missiles at 0, 0.5, 1.0, 1.5 s
+        env.step({"ship_0": fire if k == 0 else hold, "ship_1": hold})
+        launches.append(sum(1 for e in w.event_log
+                            if e["type"] == "missile_launch" and e["agent"] == "ship_0"))
+    assert launches[0] == 1 and launches[-1] == 4
+    assert launches[4] == 1 and launches[5] == 2 and launches[10] == 3   # one per 0.5 s
+    for _ in range(60):                      # missiles fly in; red intercepts each at once
+        env.step({"ship_0": hold, "ship_1": hold})
+    chased = sum(1 for e in w.event_log
+                 if e["type"] == "intercept_launch" and e["agent"] == "ship_1")
+    kills = sum(1 for e in w.event_log
+                if e["type"] == "intercept_kill" and e["agent"] == "ship_1")
+    assert chased == 4 and kills == 4        # no cooldown: one interceptor per missile
