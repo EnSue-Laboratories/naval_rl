@@ -96,6 +96,9 @@ Flags: `--no-shaping` (pure win/lose terminal rewards), `--islands`
   `fire_duration` (10 s) at `fire_dps` (2 HP/s), credited to the shooter; a
   new fire restarts the clock. **Magazine detonation**: each hit has
   `detonation_chance` (3 %) to sink the target at once.
+- **Damage control** (ships with more than 200 max HP, i.e. armor ≥ 34):
+  fires burn half as long, half the detonation chance, and after 10 s
+  without a hit and not burning the ship repairs 1 HP/s up to 80 % of max.
 - Coordinates are y-up; "left" = counter-clockwise (the viewer flips y).
 - Radar: enemy ships/relative state enter the observation only inside
   `radar_range` (450) — partially observable.

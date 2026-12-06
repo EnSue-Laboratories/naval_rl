@@ -49,6 +49,13 @@ FIRE_CHANCE = 0.25             # per hit: chance the target catches fire
 FIRE_DURATION = 10.0           # s a fire burns (a new fire on a burning ship restarts the clock)
 FIRE_DPS = 2.0                 # HP lost per second while burning (credited to whoever set it)
 DETONATION_CHANCE = 0.03       # per hit: magazine detonation, the ship sinks at once
+# damage control: ships with more than DC_MIN_HP max HP have a damage-control party
+DC_MIN_HP = 200.0
+DC_FIRE_FACTOR = 0.5           # fires burn half as long
+DC_DETONATION_FACTOR = 0.5     # magazine flooding: half the detonation chance
+DC_REPAIR_DELAY = 10.0         # s without being hit (and not burning) before repairs start
+DC_REPAIR_RATE = 1.0           # HP per second
+DC_REPAIR_CAP = 0.8            # repairs stop at this fraction of max HP
 SHELL_RADIUS = 3.0
 
 # ---- turret / reload loadout stats --------------------------------------
@@ -111,6 +118,12 @@ class MatchConfig:
     fire_duration: float = FIRE_DURATION
     fire_dps: float = FIRE_DPS
     detonation_chance: float = DETONATION_CHANCE
+    dc_min_hp: float = DC_MIN_HP
+    dc_fire_factor: float = DC_FIRE_FACTOR
+    dc_detonation_factor: float = DC_DETONATION_FACTOR
+    dc_repair_delay: float = DC_REPAIR_DELAY
+    dc_repair_rate: float = DC_REPAIR_RATE
+    dc_repair_cap: float = DC_REPAIR_CAP
 
     base_turret_rate: float = BASE_TURRET_RATE
     turret_rate_per_point: float = TURRET_RATE_PER_POINT

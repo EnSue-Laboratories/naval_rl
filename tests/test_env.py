@@ -387,3 +387,41 @@ def test_loadout_presets_and_names_reach_the_replay(tmp_path):
     rep = json.loads(open(env.last_replay_path).read())
     assert rep["agents"]["ship_0"]["name"] == "Goz"
     assert rep["agents"]["ship_1"]["name"] is None
+
+
+HEAVY = dict(armor=40, speed=10, turret=10, range=30, reload=10)   # 220 HP > 200
+
+
+def test_damage_control_repairs_after_quiet_period_up_to_cap():
+    env = _world_env(450.0, base_spread=0.0, spread_per_px=0.0, range_spread_frac=0.0,
+                     fire_chance=0.0, detonation_chance=0.0)
+    env.reset(seed=0, options={"loadouts": {"ship_0": PINNED["ship_0"], "ship_1": HEAVY}})
+    for sh in env._world.ships.values():
+        sh.reload_t = sh.reload_time
+    s1 = env._world.ships["ship_1"]
+    assert s1.damage_control and not env._world.ships["ship_0"].damage_control
+    s1.hp = 100.0
+    s1.last_hit_t = env._world.t          # just hit
+    hold = np.array([1, 1, 1, 0, 0])
+    for _ in range(95):                   # 9.5 s: still waiting
+        env.step({"ship_0": hold, "ship_1": hold})
+    assert s1.hp == 100.0 and not s1.repairing
+    for _ in range(105):                  # repairs at 1 HP/s
+        env.step({"ship_0": hold, "ship_1": hold})
+    assert s1.repairing and 109.0 < s1.hp < 111.0
+    s1.hp = 0.8 * s1.max_hp - 0.05
+    for _ in range(20):
+        env.step({"ship_0": hold, "ship_1": hold})
+    assert s1.hp == pytest.approx(0.8 * s1.max_hp)
+
+
+def test_damage_control_halves_fire_duration():
+    env = _world_env(450.0, base_spread=0.0, spread_per_px=0.0, range_spread_frac=0.0,
+                     fire_chance=1.0, detonation_chance=0.0, fire_duration=10.0)
+    env.reset(seed=0, options={"loadouts": {"ship_0": PINNED["ship_0"], "ship_1": HEAVY}})
+    for sh in env._world.ships.values():
+        sh.reload_t = sh.reload_time
+    env.step({"ship_0": np.array([1, 1, 1, 4, 1]), "ship_1": np.array([1, 1, 1, 0, 0])})
+    while not any(e["type"] == "ignite" for e in env._world.event_log):
+        env.step({})
+    assert env._world.ships["ship_1"].burn_t <= 5.0 + 1e-9
