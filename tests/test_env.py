@@ -229,10 +229,14 @@ def test_relative_enemy_velocity_and_enemy_shells_observed():
     o = obs["ship_0"]
     assert o[12] == 1.0
     assert abs(o[15] - (s1.vx - s0.vx) / 250.0) < 1e-5
+    # aim helpers: ship_1 is dead ahead of ship_0's turret (both face each other)
+    assert abs(o[19]) < 1e-3 and o[20] > 0.999
+    d = math.hypot(s1.x - s0.x, s1.y - s0.y)
+    assert abs(o[21] - d / 450.0) < 1e-5
     from naval.config import MAX_SHELL_SLOTS
-    enemy_slot = 19 + 5 * MAX_SHELL_SLOTS
+    enemy_slot = 23 + 5 * MAX_SHELL_SLOTS
     assert o[enemy_slot + 4] > 0.0, "incoming enemy shell should be visible"
-    assert obs["ship_1"][19 + 4] > 0.0, "own shell visible to its owner"
+    assert obs["ship_1"][23 + 4] > 0.0, "own shell visible to its owner"
 
 
 def test_ships_cannot_overlap():
@@ -271,3 +275,23 @@ def test_pinned_loadouts_via_reset_options():
                      "ship_1": dict(armor=10, speed=30, turret=25, range=25, reload=10)}})
     assert info["ship_0"]["loadout"]["armor"] == 30
     assert info["ship_1"]["loadout"]["speed"] == 30
+
+
+def test_action_repeat_advances_several_ticks():
+    env = NavalParallelEnv(MatchConfig(action_repeat=5), record_replays=False)
+    env.reset(seed=1)
+    env.step({a: np.array([1, 1, 1, 0, 0]) for a in env.possible_agents})
+    assert env._step_count == 5
+
+
+def test_timeout_is_draw_unless_hp_rule_enabled():
+    for hp_rule, expect in ((False, None), (True, "ship_0")):
+        env = NavalParallelEnv(MatchConfig(timeout_s=1.0, timeout_hp_win=hp_rule),
+                               record_replays=False)
+        env.reset(seed=1)
+        env._world.ships["ship_1"].hp -= 30.0
+        info = {}
+        while env.agents:
+            _, _, _, _, info = env.step({a: np.array([1, 1, 1, 0, 0])
+                                         for a in env.possible_agents})
+        assert info["ship_0"]["winner"] == expect

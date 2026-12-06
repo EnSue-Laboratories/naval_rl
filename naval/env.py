@@ -19,7 +19,7 @@ Action layout — ``MultiDiscrete([3, 3, 3, 5, 2])``::
 World coordinates are y-up (the viewer flips to screen y-down), so a
 positive heading change is counter-clockwise = a left turn.
 
-Observation layout — ``Box(shape=(79,), dtype=float32)``, see ``OBS_DOC``.
+Observation layout — ``Box(shape=(83,), dtype=float32)``, see ``OBS_DOC``.
 """
 from __future__ import annotations
 
@@ -48,10 +48,10 @@ ACTION_SHAPE: Tuple[int, ...] = (3, 3, 3, RANGE_LEVELS, 2)
 
 _DIM_SELF = 8
 _DIM_TURRET = 4
-_DIM_ENEMY = 7
+_DIM_ENEMY = 11
 _DIM_SHELL = 5
 OBS_DIM = (_DIM_SELF + _DIM_TURRET + _DIM_ENEMY
-           + 2 * MAX_SHELL_SLOTS * _DIM_SHELL)  # = 79
+           + 2 * MAX_SHELL_SLOTS * _DIM_SHELL)  # = 83
 
 OBS_DOC = """\
 index  dim  meaning (normalized, float32)
@@ -67,8 +67,11 @@ index  dim  meaning (normalized, float32)
 13:14   enemy relative position (dx, dy) / radar_range (0 if undetected)
 15:16   enemy relative velocity (enemy v - own v) / VEL_NORM
 17:18   sin / cos of enemy bow heading
-19:48   up to MAX_SHELL_SLOTS OWN shells in flight, 5 dims each
-49:78   up to MAX_SHELL_SLOTS ENEMY shells currently within radar, 5 dims each
+19:20   sin / cos of (enemy bearing - turret heading)   aim helper: 0 / 1 = on target
+21      enemy distance / radar_range
+22      (enemy distance - selected aim distance) / radar_range   aim helper: 0 = on range
+23:52   up to MAX_SHELL_SLOTS OWN shells in flight, 5 dims each
+53:82   up to MAX_SHELL_SLOTS ENEMY shells currently within radar, 5 dims each
         shell slot: current position (dx, dy) / radar_range,
                     impact point (dx, dy) / radar_range,
                     time to impact / FLIGHT_NORM            (slots zero-padded,
@@ -90,8 +93,10 @@ OBS_LOW[12] = 0.0
 OBS_HIGH[12] = 1.0
 OBS_LOW[13:15] = -1.0
 OBS_HIGH[13:15] = 1.0
-OBS_LOW[17:19] = -1.0
-OBS_HIGH[17:19] = 1.0
+OBS_LOW[17:21] = -1.0
+OBS_HIGH[17:21] = 1.0
+OBS_LOW[21] = 0.0
+OBS_HIGH[21] = 1.0
 _SHELL_BASE = _DIM_SELF + _DIM_TURRET + _DIM_ENEMY
 for _k in range(2 * MAX_SHELL_SLOTS):
     _b = _SHELL_BASE + _DIM_SHELL * _k
@@ -175,8 +180,21 @@ class NavalParallelEnv(ParallelEnv):
         return self._obs_cache, info
 
     def step(self, actions: Dict[str, np.ndarray]):
-        """Advance one tick. ``actions``: agent -> 5-int action (may omit
-        agents; missing ones hold position)."""
+        """Apply ``actions`` for ``cfg.action_repeat`` ticks (default 1) and
+        return the summed rewards; stops early when the match ends.
+        ``actions``: agent -> 5-int action (missing agents hold position).
+        Firing is attempted on every repeated tick (only fires when loaded)."""
+        total = {a: 0.0 for a in self.possible_agents}
+        for _ in range(max(1, int(self.cfg.action_repeat))):
+            obs, rew, terms, truns, info = self._tick(actions)
+            for a in total:
+                total[a] += rew[a]
+            if terms[self.possible_agents[0]]:
+                break
+        return obs, total, terms, truns, info
+
+    def _tick(self, actions: Dict[str, np.ndarray]):
+        """Advance exactly one simulation tick."""
         if self._world is None:
             raise RuntimeError("call reset() before step()")
         hold = np.array(HOLD_ACTION, dtype=np.int64)
@@ -193,6 +211,13 @@ class NavalParallelEnv(ParallelEnv):
                 rewards[a] = cfg.hit_reward_per_damage * (
                     res["damage_dealt"][a] - res["damage_taken"][a]
                 )
+                for ev in res["events"]:
+                    md = ev.get("miss_dist")
+                    if (ev["type"] == "miss" and ev["agent"] == a and md is not None
+                            and md < cfg.near_miss_radius):
+                        rewards[a] += cfg.near_miss_reward * (1.0 - md / cfg.near_miss_radius)
+                if cfg.aim_reward:
+                    rewards[a] += cfg.aim_reward * self._aim_quality(a)
             else:
                 rewards[a] = 0.0
         self._step_count += 1
@@ -235,18 +260,37 @@ class NavalParallelEnv(ParallelEnv):
 
     # ------------------------- internals ------------------------------------
     def _decide_winner(self):
-        """Single rule: sink decides; on timeout, remaining-HP ratio decides."""
+        """Single rule: a sink wins; on timeout it is a draw (or, with
+        ``timeout_hp_win``, the higher remaining-HP ratio wins)."""
         ships = self._world.ships
         dead = {a for a, s in ships.items() if s.dead}
         if len(dead) == len(ships):
             return None, "draw_sunk"
         if len(dead) == 1:
             return next(a for a in ships if a not in dead), "sink"
+        if not self.cfg.timeout_hp_win:
+            return None, "draw_timeout"   # only a sink wins
         ratios = {a: ships[a].hp / ships[a].max_hp for a in ships}
         best, worst = max(ratios, key=ratios.get), min(ratios, key=ratios.get)
         if ratios[best] - ratios[worst] < 1e-9:
             return None, "draw_timeout"
         return best, "timeout"
+
+    def _aim_quality(self, a: str) -> float:
+        """0..1: how well ``a``'s turret bearing and range level match the
+        enemy right now (0 if the enemy is dead or outside radar)."""
+        w = self._world
+        s = w.ships[a]
+        e = next(t for k, t in w.ships.items() if k != a)
+        if s.dead or e.dead:
+            return 0.0
+        d = math.hypot(e.x - s.x, e.y - s.y)
+        if d > self.cfg.radar_range:
+            return 0.0
+        bearing = math.atan2(e.y - s.y, e.x - s.x)
+        c = max(0.0, math.cos(bearing - s.turret)) ** 8      # sharp: ~0.5 at 24 deg
+        r = max(0.0, 1.0 - abs(d - s.shell_ranges[s.range_level]) / 150.0)
+        return c * r
 
     def _observe(self, a: str) -> np.ndarray:
         w = self._world
@@ -277,6 +321,11 @@ class NavalParallelEnv(ParallelEnv):
             o[16] = (e.vy - s.vy) / VEL_NORM
             o[17] = math.sin(e.heading)
             o[18] = math.cos(e.heading)
+            bearing = math.atan2(e.y - s.y, e.x - s.x)
+            o[19] = math.sin(bearing - s.turret)
+            o[20] = math.cos(bearing - s.turret)
+            o[21] = d / cfg.radar_range
+            o[22] = (d - s.shell_ranges[s.range_level]) / cfg.radar_range
         R = cfg.radar_range
         mine = sorted((sh for sh in w.shells if sh.owner == a), key=lambda sh: sh.t_left)
         theirs = sorted((sh for sh in w.shells if sh.owner != a

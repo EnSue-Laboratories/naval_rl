@@ -28,6 +28,7 @@ Usage (from project root):
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import json
 import sys
 import time
@@ -48,23 +49,35 @@ from naval.env import ACTION_SHAPE, OBS_DIM, NavalParallelEnv
 N_ACT = len(ACTION_SHAPE)
 AGENT_IDS = ("ship_0", "ship_1")
 DEVICE = "cpu"  # network is tiny; env stepping is the bottleneck
+REWARD_SCALE = 0.1  # env rewards are multiplied by this for PPO (value targets ~±5)
+
+
+def _mlp() -> nn.Sequential:
+    return nn.Sequential(
+        nn.Linear(OBS_DIM, 256), nn.Tanh(),
+        nn.Linear(256, 256), nn.Tanh(),
+        nn.LayerNorm(256),
+    )
 
 
 class ActorCritic(nn.Module):
-    """MLP trunk + per-dim categorical heads (MultiDiscrete) + value head."""
+    """Separate actor / critic MLPs + per-dim categorical heads (MultiDiscrete).
+
+    The critic has its own trunk: with ±50 terminal rewards its value-loss
+    gradients are orders of magnitude larger than the policy gradient and,
+    through a shared trunk, drown it out (the policy stayed ~uniform).
+    Returns are also scaled by REWARD_SCALE inside PPO for the same reason.
+    """
 
     def __init__(self):
         super().__init__()
-        self.trunk = nn.Sequential(
-            nn.Linear(OBS_DIM, 256), nn.Tanh(),
-            nn.Linear(256, 256), nn.Tanh(),
-            nn.LayerNorm(256),
-        )
+        self.trunk = _mlp()          # actor
+        self.v_trunk = _mlp()        # critic
         self.policy_heads = nn.ModuleList(nn.Linear(256, n) for n in ACTION_SHAPE)
         self.value_head = nn.Linear(256, 1)
 
     def value(self, obs: torch.Tensor) -> torch.Tensor:
-        return self.value_head(self.trunk(obs)).squeeze(-1)
+        return self.value_head(self.v_trunk(obs)).squeeze(-1)
 
     def log_prob(self, obs: torch.Tensor, actions: torch.Tensor):
         """actions (B, N_ACT) long -> (logprob (B,), entropy (B,))."""
@@ -138,7 +151,7 @@ def collect(envs, seed_base, policy, opponent, steps, gamma, lam):
                 {AGENT_IDS[0]: actions[e, 0], AGENT_IDS[1]: actions[e, 1]}
             )
             for ai, a in enumerate(AGENT_IDS):
-                rew_buf[e, ai, t] = r[a]
+                rew_buf[e, ai, t] = r[a] * REWARD_SCALE
                 done_buf[e, ai, t] = bool(term[a])
                 ep_acc[e, ai] += r[a]
             if bool(term[AGENT_IDS[0]]):
@@ -236,9 +249,10 @@ def main():
     ap = argparse.ArgumentParser(description="PPO self-play for naval combat")
     ap.add_argument("--iters", type=int, default=40)
     ap.add_argument("--n-envs", type=int, default=4)
-    ap.add_argument("--steps-per-env", type=int, default=1024,
-                    help="should exceed the match timeout (in ticks) so every "
-                         "rollout contains complete episodes")
+    ap.add_argument("--steps-per-env", type=int, default=600,
+                    help="decisions per env per iteration; should exceed one match "
+                         "(timeout ticks / action repeat) so rollouts contain "
+                         "complete episodes")
     ap.add_argument("--timeout", type=float, default=120.0,
                     help="match clock in seconds (episode horizon)")
     ap.add_argument("--seed", type=int, default=0)
@@ -259,11 +273,52 @@ def main():
                     help="pure terminal ±50 rewards (phase-out regime)")
     ap.add_argument("--islands", action="store_true")
     ap.add_argument("--name", default="ppo")
+    ap.add_argument("--spawn-margin", type=float, default=None,
+                    help="fixed spawn margin (gap = map_size - 2*margin); "
+                         "default: the config value (100 -> gap 800)")
+    ap.add_argument("--curriculum", default=None, metavar="M1,M2,...",
+                    help="spawn-margin stages, closest first, e.g. "
+                         "'380,330,280,230,180,140,100'. Training moves to the "
+                         "next stage once the vs-random win rate at the current "
+                         "stage reaches --advance-at")
+    ap.add_argument("--action-repeat", type=int, default=5,
+                    help="ticks per decision (5 = 2 decisions/s); fewer, coarser "
+                         "decisions make credit assignment much easier")
+    ap.add_argument("--win-reward", type=float, default=5.0,
+                    help="terminal ± reward. Keep it small while shaping is on: a big "
+                         "win/lose reward decided by one lucky hit is pure noise that "
+                         "drowns the aiming signal. Raise it (e.g. 50) with --no-shaping")
+    ap.add_argument("--aim-reward", type=float, default=0.02,
+                    help="per-tick aiming shaping (0 to disable); ignored with --no-shaping")
+    ap.add_argument("--advance-at", type=float, default=0.6,
+                    help="vs-random win rate needed to leave a curriculum stage")
+    ap.add_argument("--min-stage-iters", type=int, default=5,
+                    help="minimum iterations spent in each curriculum stage")
     args = ap.parse_args()
+    if args.curriculum and args.spawn_margin is not None:
+        ap.error("use either --curriculum or --spawn-margin, not both")
 
-    cfg = MatchConfig(shaping=not args.no_shaping,
-                      timeout_s=args.timeout,
-                      islands=((500.0, 500.0, 90.0),) if args.islands else ())
+    base_cfg = MatchConfig(shaping=not args.no_shaping,
+                           timeout_s=args.timeout,
+                           action_repeat=args.action_repeat,
+                           reward_win=args.win_reward,
+                           reward_lose=-args.win_reward,
+                           aim_reward=args.aim_reward,
+                           islands=((500.0, 500.0, 90.0),) if args.islands else ())
+    if args.curriculum:
+        stages = [float(x) for x in args.curriculum.split(",") if x.strip()]
+    elif args.spawn_margin is not None:
+        stages = [args.spawn_margin]
+    else:
+        stages = [base_cfg.spawn_margin]
+    full_cfg = base_cfg   # the real game, always evaluated for reference
+    stage = 0
+    stage_start = 1
+
+    def stage_cfg(i: int) -> MatchConfig:
+        return dataclasses.replace(base_cfg, spawn_margin=stages[i])
+
+    cfg = stage_cfg(stage)
     torch.manual_seed(args.seed)
     np.random.seed(args.seed)
 
@@ -287,8 +342,12 @@ def main():
             f.write(json.dumps(entry) + "\n")
         print(json.dumps(entry), flush=True)
 
+    def gap(c: MatchConfig) -> float:
+        return c.map_size - 2.0 * c.spawn_margin
+
     log({"iter": 0, "event": "start", "args": vars(args),
-         "match": {"shaping": cfg.shaping, "islands": bool(cfg.islands)}})
+         "match": {"shaping": cfg.shaping, "islands": bool(cfg.islands)},
+         "stages": stages, "stage": stage, "spawn_gap": gap(cfg)})
 
     opt = torch.optim.Adam(policy.parameters(), lr=args.lr)
 
@@ -341,21 +400,41 @@ def main():
             "ratio_mean": float(np.mean(ratios)),
             **{k: v for k, v in rstats.items()},
         }
+        entry["stage"] = stage
+        entry["spawn_gap"] = gap(cfg)
         if it % args.eval_every == 0:
             wr, mep = evaluate_vs_random(policy, cfg, args.eval_matches, 90_000)
             entry["vs_random_win_rate"] = wr
             entry["vs_random_mean_ep_reward"] = mep
+            if len(stages) > 1 and cfg != full_cfg:
+                fwr, _ = evaluate_vs_random(policy, full_cfg, args.eval_matches, 90_000)
+                entry["vs_random_win_rate_full_game"] = fwr
+            if (stage + 1 < len(stages) and wr >= args.advance_at
+                    and it - stage_start + 1 >= args.min_stage_iters):
+                stage += 1
+                stage_start = it + 1
+                cfg = stage_cfg(stage)
+                for env in envs:
+                    env.cfg = cfg   # takes effect at the next reset
+                entry["event"] = "advance"
+                entry["next_stage"] = stage
+                entry["next_spawn_gap"] = gap(cfg)
         if it % args.save_every == 0:
             torch.save({"policy": policy.state_dict(), "iter": it,
                         "args": vars(args),
                         "cfg": {"shaping": cfg.shaping,
-                                "islands": bool(cfg.islands)}},
+                                "islands": bool(cfg.islands),
+                                "spawn_margin": cfg.spawn_margin,
+                                "action_repeat": cfg.action_repeat,
+                                "stage": stage}},
                        ckpt_dir / f"iter_{it:04d}.pt")
         log(entry)
 
     torch.save({"policy": policy.state_dict(), "iter": args.iters,
                 "args": vars(args),
-                "cfg": {"shaping": cfg.shaping, "islands": bool(cfg.islands)}},
+                "cfg": {"shaping": cfg.shaping, "islands": bool(cfg.islands),
+                        "spawn_margin": cfg.spawn_margin,
+                        "action_repeat": cfg.action_repeat, "stage": stage}},
                ckpt_dir / "final.pt")
     log({"iter": args.iters, "event": "done",
          "checkpoint": str(ckpt_dir / "final.pt")})
