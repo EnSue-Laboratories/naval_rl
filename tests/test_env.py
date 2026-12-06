@@ -1083,7 +1083,7 @@ def test_cruiser_has_a_vls_and_patrol_does_not():
         assert get_class(c).vls_cells == 0
     cfg = MatchConfig()
     assert cfg.missile_speed == pytest.approx(190.0) and cfg.missile_damage == 150.0
-    assert (cfg.vls_interval == 10.0 and cfg.missile_salvo == 4 and cfg.salvo_ripple == 0.5
+    assert (cfg.vls_interval == 10.0 and cfg.missile_salvo == 4 and cfg.salvo_ripple == 0.8
             and cfg.intercept_cooldown == 0.8 and cfg.intercept_range == 400.0)
     assert cfg.intercept_p == 0.7
 
@@ -1385,7 +1385,7 @@ def test_missiles_reach_the_replay_sounds_and_crew_lines(tmp_path):
 
 def test_missile_salvo_ripples_and_interceptors_fire_at_once():
     env = _cruiser_env(700.0, opp="cruiser", missile_salvo=4, vls_interval=10.0,
-                       intercept_cooldown=0.0, intercept_p=1.0)
+                       intercept_cooldown=0.0, intercept_p=1.0, salvo_ripple=0.5)
     fire = np.array([1, 1, 1, 0, 0, 0, 1])
     hold = np.array([1, 1, 1, 0, 0, 0, 0])
     w = env._world

@@ -123,14 +123,14 @@ MISSILE_EFFECT = 1.5           # x fire / part / detonation chances (big warhead
 MISSILE_DET_CAP = 0.06         # cap on the per-hit magazine-detonation chance
 MISSILE_MAX_FLIGHT = 12.0      # s (2280 px: the whole map, with room to turn)
 MISSILE_SALVO = 4              # missiles per launch, rippled one by one (wpd: 1 2 3 4)
-SALVO_RIPPLE = 0.5             # s between the missiles of one salvo
+SALVO_RIPPLE = 0.8             # s between the missiles of one salvo (wpd: 0.8 + 0.8)
 VLS_INTERVAL = 10.0            # s from salvo start to the next salvo (4 x 2.5 s)
 SALVO_SPREAD = 0.0             # rad fan (rippled missiles already arrive apart)
 INTERCEPT_RANGE = 400.0        # px: an enemy missile this close gets an interceptor
 INTERCEPT_COOLDOWN = 0.8       # s between interceptor launches: fires the moment a missile
                                # is in range (秒射) but then needs 0.8 s (wpd: 加冷却).
-                               # Tested with cruiser4: 4-missile salvos -> ~43 s matches,
-                               # several exchanges (8-missile salvos end in ~10 s)
+                               # Tested with cruiser4, 4-missile salvos rippled 0.8 s:
+                               # ~69 s cruiser duels with many exchanges, 2/16 draws
 INTERCEPTOR_SPEED = 300.0      # px/s
 INTERCEPTOR_TURN_RATE = 4.0    # rad/s
 INTERCEPTOR_MAX_FLIGHT = 3.0   # s, then it self-destructs (a miss)
