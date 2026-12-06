@@ -68,6 +68,9 @@ MISSILE_BODY = (226, 230, 236)
 MSL_TRAIL_TICKS = 22   # missile smoke trail length (ticks)
 INT_TRAIL_TICKS = 10   # interceptor trail length
 INTERCEPT_TICKS = 12   # interception flash + debris
+CIWS_TICKS = 6         # CIWS tracer burst (ship -> shell)
+CIWS_KILL_TICKS = 12   # small air-burst of a shell the CIWS shot down
+SONAR_COLOR = (140, 200, 255)
 CJK_FONTS = "hiraginosansgb,stheiti,pingfangsc,notosanscjksc,wenquanyizenhei,arialunicodems"
 
 
@@ -421,6 +424,21 @@ class Viewer:
                                        (int(sx_), int(sy_)), int(3 + 6 * f))
             elif typ == "torpedo_hit":
                 self._draw_torpedo_hit(fx, x, y, age, r)
+            elif typ == "ciws_fire" and age < CIWS_TICKS:
+                self._draw_ciws_burst(fx, ev, age, r, P)
+            elif typ == "ciws_kill" and age < CIWS_KILL_TICKS:
+                f = age / CIWS_KILL_TICKS          # small air-burst: flash, puff, sparks
+                if age < 3:
+                    pygame.draw.circle(fx, (255, 250, 225, 250), (int(x), int(y)), 10 - 3 * age)
+                pygame.draw.circle(fx, (160, 160, 165, int(190 * (1 - f))), (int(x), int(y)),
+                                   int(5 + 11 * f))
+                pygame.draw.circle(fx, (255, 235, 180, int(220 * (1 - f))), (int(x), int(y)),
+                                   int(6 + 16 * f), 1)
+                for _ in range(12):
+                    ang, sp = r.random() * 6.283, 12 + r.random() * 30
+                    d = sp * f
+                    pygame.draw.circle(fx, (255, 210, 120, int(255 * (1 - f))),
+                                       (int(x + math.cos(ang) * d), int(y + math.sin(ang) * d)), 1)
             elif typ in ("intercept_kill", "intercept_miss"):
                 if typ == "intercept_kill" or ev.get("reason") == "miss":
                     self._draw_intercept(fx, x, y, age, r, typ == "intercept_kill")
@@ -463,6 +481,27 @@ class Viewer:
                     col = (255, 200, 90) if r.random() < 0.5 else (60, 50, 45)
                     pygame.draw.circle(fx, col + (int(255 * (1 - f)),),
                                        (int(px), int(py)), 2 if r.random() < 0.7 else 3)
+
+    def _draw_ciws_burst(self, fx, ev, age, r, P):
+        """CIWS: a short stream of bright tracers from the ship towards the
+        shell, plus a tiny muzzle flash on the ship."""
+        sx, sy = ev["x"], ev["y"]
+        tx, ty = ev.get("sx", sx), ev.get("sy", sy)
+        dx, dy = tx - sx, ty - sy
+        d = math.hypot(dx, dy) or 1.0
+        ux, uy = dx / d, dy / d
+        a0 = int(255 * (1 - age / CIWS_TICKS))
+        mx, my = P(sx + ux * 8, sy + uy * 8)
+        if age < 2:
+            pygame.draw.circle(fx, (255, 250, 210, 240), (int(mx), int(my)), 3)
+        for n in range(6):          # dashes of tracer, scattered a little
+            q0 = (n / 6 + age * 0.17 + r.random() * 0.05) % 1.0
+            q1 = min(1.0, q0 + 0.09)
+            jx, jy = (r.random() - 0.5) * 4, (r.random() - 0.5) * 4
+            p0 = P(sx + ux * 8 + dx * q0 + jx * q0, sy + uy * 8 + dy * q0 + jy * q0)
+            p1 = P(sx + ux * 8 + dx * q1 + jx * q1, sy + uy * 8 + dy * q1 + jy * q1)
+            pygame.draw.line(fx, (255, 170, 70, a0 // 2), p0, p1, 3)
+            pygame.draw.line(fx, (255, 245, 190, a0), p0, p1, 1)
 
     def _draw_torpedo_hit(self, fx, x, y, age, r):
         """A torpedo hit: a tall water column thrown up at the hull, plus an
@@ -542,6 +581,13 @@ class Viewer:
                     a0 = n * 6.283 / 48
                     pygame.draw.arc(fx, (150, 170, 120, 110),
                                     (x - rr, y - rr, 2 * rr, 2 * rr), a0, a0 + 0.07, 1)
+            sonar = float(stats.get("sonar_range", 0.0) or 0.0)
+            if sonar > 0:        # sonar: faint light-blue dashed ring
+                rr = sonar * scale
+                for n in range(40):
+                    a0 = n * 6.283 / 40
+                    pygame.draw.arc(fx, SONAR_COLOR + (70,),
+                                    (x - rr, y - rr, 2 * rr, 2 * rr), a0, a0 + 0.08, 1)
             heal_r = float(stats.get("heal_radius", 0.0) or 0.0)
             if heal_r > 0 and s.get("cargo", 0.0) > 0:
                 pygame.draw.circle(fx, HEAL_COLOR + (45,), (int(x), int(y)),
@@ -895,8 +941,13 @@ class Viewer:
                 cargo += f" TORP {sum(t <= 0 for t in s['tubes'])}/{len(s['tubes'])}"
             if s.get("vls") is not None and not s["dead"]:
                 cargo += " VLS RDY" if s["vls"] <= 0 else f" VLS {s['vls']:.1f}s"
-            if (agents.get(s["agent"], {}).get("stats", {}) or {}).get("satellite"):
+            st_ = agents.get(s["agent"], {}).get("stats", {}) or {}
+            if st_.get("satellite"):
                 cargo += " SAT"
+            if st_.get("sonar_range"):
+                cargo += " SONAR"
+            if st_.get("ciws") and not s["dead"]:
+                cargo += " CIWS"
             rows.append((AGENT_COLORS.get(s["agent"], (220, 220, 220)), label,
                          f"HP {math.ceil(s['hp']):>3}/{int(maxhp):<3}  "
                          f"{kn:4.1f} kn  {gun:<9}{cargo} {state}"))

@@ -459,21 +459,23 @@ class World:
                     nx, ny = sh.tx, sh.ty
                 else:
                     nx, ny = sh.x + sh.vx * dt, sh.y + sh.vy * dt
-                if _seg_dist(s.x, s.y, sh.x, sh.y, nx, ny) <= cfg.ciws_range:
-                    cands.append(sh)
-            cands.sort(key=lambda sh: sh.t_left)
+                hit = _seg_entry(s.x, s.y, cfg.ciws_range, sh.x, sh.y, nx, ny)
+                if hit is not None:
+                    cands.append((sh.t_left, len(cands), sh, hit[0], hit[1]))
+            cands.sort(key=lambda c: (c[0], c[1]))
             killed = []
-            for k, sh in zip(ready, cands):
+            for k, (_, _, sh, cx, cy) in zip(ready, cands):
                 sh.ciws_engaged = True
                 s.ciws_left[k] = cfg.ciws_cooldown
+                # sx / sy: where the burst meets the shell (it enters CIWS range)
                 events.append({"type": "ciws_fire", "agent": a, "owner": sh.owner,
                                "x": round(s.x, 2), "y": round(s.y, 2),
-                               "sx": round(sh.x, 2), "sy": round(sh.y, 2)})
+                               "sx": round(cx, 2), "sy": round(cy, 2)})
                 p = cfg.ciws_p * (0.5 if sh.calibre >= cfg.ciws_heavy_mm else 1.0)
                 if self.rng.random() < p:
                     killed.append(sh)
                     events.append({"type": "ciws_kill", "agent": a, "owner": sh.owner,
-                                   "x": round(sh.x, 2), "y": round(sh.y, 2)})
+                                   "x": round(cx, 2), "y": round(cy, 2)})
             if killed:
                 gone = {id(sh) for sh in killed}
                 self.shells = [sh for sh in self.shells if id(sh) not in gone]
@@ -923,12 +925,26 @@ def _hull_dist(s: "Ship", x: float, y: float, cfg: MatchConfig) -> float:
     return math.hypot(x - (s.x + ch * t), y - (s.y + sh * t))
 
 
-def _seg_dist(px: float, py: float, ax: float, ay: float, bx: float, by: float) -> float:
-    """Distance from point (px, py) to the segment (ax, ay)-(bx, by)."""
+def _seg_entry(px: float, py: float, r: float, ax: float, ay: float, bx: float, by: float
+               ) -> Optional[Tuple[float, float]]:
+    """The first point of segment (ax, ay)-(bx, by) within ``r`` of (px, py)
+    (``a`` itself if it is already inside), or None if it never comes that close."""
+    fx, fy = ax - px, ay - py
+    if fx * fx + fy * fy <= r * r:
+        return ax, ay
     dx, dy = bx - ax, by - ay
-    L2 = dx * dx + dy * dy
-    t = 0.0 if L2 <= 1e-12 else min(1.0, max(0.0, ((px - ax) * dx + (py - ay) * dy) / L2))
-    return math.hypot(px - (ax + t * dx), py - (ay + t * dy))
+    A = dx * dx + dy * dy
+    if A <= 1e-12:
+        return None
+    B = 2.0 * (fx * dx + fy * dy)
+    C = fx * fx + fy * fy - r * r
+    disc = B * B - 4.0 * A * C
+    if disc < 0.0:
+        return None
+    t = (-B - math.sqrt(disc)) / (2.0 * A)
+    if not 0.0 <= t <= 1.0:
+        return None
+    return ax + t * dx, ay + t * dy
 
 
 def _norm_action(act) -> Tuple[int, int, int, int, int, int, int]:

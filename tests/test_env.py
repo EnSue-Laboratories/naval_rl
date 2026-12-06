@@ -1504,7 +1504,7 @@ def test_ciws_kills_incoming_shell_with_p1():
     assert len(fire) == 1 and len(kill) == 1
     assert fire[0]["agent"] == "ship_0" and fire[0]["owner"] == "ship_1"
     assert kill[0]["agent"] == "ship_0"
-    assert math.hypot(kill[0]["x"] - s0.x, kill[0]["y"] - s0.y) <= 60.0 + 50.0
+    assert math.hypot(kill[0]["x"] - s0.x, kill[0]["y"] - s0.y) <= 60.0 + 1e-6
     assert sh not in w.shells and not _ev(w, "hit") and not _ev(w, "miss")
     assert s0.hp == s0.max_hp
 
@@ -1577,3 +1577,104 @@ def test_ciws_heavy_shells_half_chance():
             kills[cal] += len(_ev(w, "ciws_kill"))
     assert 70 <= kills[76.0] <= 130          # ~50 %
     assert 25 <= kills[406.0] <= 75          # ~25 %
+
+
+# ---------------------------------------------------------------------------
+# viewer: CIWS sound, sonar crew line, taunts 嘴炮
+# ---------------------------------------------------------------------------
+def _sfx():
+    import sys
+    from pathlib import Path
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "viewer"))
+    import sfx
+    return sfx
+
+
+def _crafted_replay(n, hp0=450.0, hp1=450.0, cls1="cruiser"):
+    """A replay of ``n`` quiet ticks, ships far apart (no sight change after
+    tick 0); tests then add events / torpedoes / HP changes."""
+    st = {"max_hp": 450.0, "radar_range": 0.0, "satellite": True, "sonar_range": 300.0}
+    st1 = st if cls1 == "cruiser" else {"max_hp": 130.0, "radar_range": 450.0}
+    ticks = []
+    for i in range(n):
+        ticks.append({"i": i, "t": i * 0.1, "events": [], "torpedoes": [], "missiles": [],
+                      "ships": [{"agent": "ship_0", "x": 100.0, "y": 500.0, "hp": hp0,
+                                 "dead": False},
+                                {"agent": "ship_1", "x": 900.0, "y": 500.0, "hp": hp1,
+                                 "dead": False}]})
+    return {"config": {"dt": 0.1, "radar_range": 450.0, "visual_range": 200.0,
+                       "torpedo_detect": 100.0},
+            "agents": {"ship_0": {"class": "cruiser", "stats": st},
+                       "ship_1": {"class": cls1, "stats": st1}},
+            "ticks": ticks}
+
+
+def _hit(rep, i, on, by, hp):
+    rep["ticks"][i]["events"].append({"type": "hit", "by": by, "on": on, "damage": 30.0,
+                                      "x": 0, "y": 0})
+    for j in range(i, len(rep["ticks"])):
+        rep["ticks"][j]["ships"][0 if on == "ship_0" else 1]["hp"] = hp
+
+
+def test_ciws_sound_and_voice_files():
+    sfx = _sfx()
+    assert "ciws" in sfx.SOUNDS and 0.2 < len(sfx.SOUNDS["ciws"]) / sfx.SR < 0.6
+    assert "ciws" in sfx.tick_sounds({"events": [{"type": "ciws_fire", "agent": "ship_0"}]})
+    assert "intercept" in sfx.tick_sounds({"events": [{"type": "ciws_kill", "agent": "ship_0"}]})
+    voices = sfx.load_voices()
+    for side in ("blue", "red"):
+        for key in ("taunt_hit", "nice_try", "just_scratch", "gg_easy"):
+            assert (side, key) in voices and key in sfx.LINE_TEXT
+    assert sfx.LINE_TEXT["gg_easy"] == "GG, easy."
+    assert sfx.LINE_TEXT["taunt_hit"] == "Is that all you've got?"
+
+
+def test_sonar_torpedo_warning_radius():
+    sfx = _sfx()
+    rep = _crafted_replay(80, cls1="patrol")
+    # an enemy torpedo 250 px from each ship: the cruiser's sonar hears it,
+    # the patrol boat (eyes only, 100 px) does not
+    for tk in rep["ticks"][40:]:
+        tk["torpedoes"] = [{"id": 1, "owner": "ship_1", "x": 350.0, "y": 500.0, "heading": 3.14},
+                           {"id": 2, "owner": "ship_0", "x": 650.0, "y": 500.0, "heading": 0.0}]
+    warn = [(i, s) for i, s, k in sfx.voice_schedule(rep) if k == "torpedo_warn"]
+    assert warn == [(40, "blue")]
+
+
+def test_taunt_lines_alternate_and_trigger():
+    sfx = _sfx()
+    rep = _crafted_replay(400)
+    # ship_0 hit at > 50 % HP four times (4 s apart): We're hit / taunt / We're hit / taunt
+    for n, i in enumerate((40, 80, 120, 160)):
+        _hit(rep, i, "ship_0", "ship_1", 450.0 - 30.0 * (n + 1))
+    # ship_1: interceptor kills alternate Splash one! / Nice try!; a CIWS kill -> Nice try!
+    # (after its "Direct hit!" lines, which outrank them)
+    for i in (280, 320):
+        rep["ticks"][i]["events"].append({"type": "intercept_kill", "agent": "ship_1",
+                                          "x": 0, "y": 0})
+    rep["ticks"][360]["events"].append({"type": "ciws_kill", "agent": "ship_1", "x": 0, "y": 0})
+    # ship_0 drops below 40 %: "Just a scratch!" (beats "We're hit!"), once only
+    _hit(rep, 200, "ship_0", "ship_1", 170.0)
+    _hit(rep, 240, "ship_0", "ship_1", 150.0)
+    sched = sfx.voice_schedule(rep)
+    blue = [(i, k) for i, s, k in sched if s == "blue" and i > 0]
+    red = [(i, k) for i, s, k in sched if s == "red" and i > 0]
+    assert blue == [(40, "hit_taken"), (80, "taunt_hit"), (120, "hit_taken"),
+                    (160, "taunt_hit"), (200, "just_scratch"), (240, "hit_taken")]
+    assert red[-3:] == [(280, "splash_one"), (320, "nice_try"), (360, "nice_try")]
+
+
+def test_gg_easy_only_with_more_than_half_hp():
+    sfx = _sfx()
+    rep = _crafted_replay(60)
+    tk = rep["ticks"][50]
+    tk["events"].append({"type": "sink", "agent": "ship_1", "by": "ship_0", "x": 0, "y": 0})
+    tk["ships"][1]["dead"] = True
+    lines = [(s, k) for i, s, k in sfx.voice_schedule(rep) if i == 50]
+    assert ("blue", "gg_easy") in lines and ("red", "abandon") in lines
+    rep = _crafted_replay(60, hp0=200.0)          # 44 %: the old line
+    tk = rep["ticks"][50]
+    tk["events"].append({"type": "sink", "agent": "ship_1", "by": "ship_0", "x": 0, "y": 0})
+    tk["ships"][1]["dead"] = True
+    lines = [(s, k) for i, s, k in sfx.voice_schedule(rep) if i == 50]
+    assert ("blue", "enemy_sunk") in lines
