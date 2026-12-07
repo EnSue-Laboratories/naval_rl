@@ -83,6 +83,8 @@ PING_TICKS = 18          # active-sonar ping ring animation
 RADAR_RING = (70, 150, 195)     # radar range ring: brighter than the sweep
 NUKE_TICKS = 90        # nuclear blast: flash, shock ring, mushroom cloud
 SUB_HULL = (26, 28, 34)          # 猫猫号: black teardrop hull
+PIRATE_WOOD = (122, 80, 42)      # 骷髅狗号: tarred oak
+GOLD = (214, 172, 58)            # 金饭碗号: gold-painted hull
 CJK_FONTS = "hiraginosansgb,stheiti,pingfangsc,notosanscjksc,wenquanyizenhei,arialunicodems"
 
 
@@ -241,6 +243,7 @@ class Viewer:
             pygame.draw.circle(world, (180, 170, 120), c, ir * scale + 3)
             pygame.draw.circle(world, ISLAND, c, ir * scale)
 
+        self._draw_port(world, P)
         self._draw_wakes(fx, P, scale)
         self._draw_oil(fx, P, scale)
         self._draw_events_under(fx, P, scale)
@@ -286,6 +289,8 @@ class Viewer:
         surf.fill(SEA)
         surf.blit(world, (ox, oy))
         self._draw_hud(surf, tick)
+        self._draw_wind(surf)
+        self._draw_boarded_banner(surf)
 
     # -- sea ------------------------------------------------------------------
     def _draw_sea(self, surf, scale, t):
@@ -483,7 +488,27 @@ class Viewer:
             x, y = P(ev["x"], ev["y"])
             typ = ev["type"]
             r = _rng(j, k)
-            if typ == "fire" and ev.get("battery") == "ciws":
+            if typ == "fire" and ev.get("battery") == "broadside":
+                if age < 3:   # each gun port flashes
+                    tb = math.atan2(ev["ty"] - ev["y"], ev["tx"] - ev["x"])
+                    mx, my = P(ev["x"] + 4 * math.cos(tb), ev["y"] + 4 * math.sin(tb))
+                    pygame.draw.circle(fx, (255, 210, 120, 230 - 70 * age),
+                                       (int(mx), int(my)), 4 - age)
+            elif typ == "broadside" and age < EXPLO_TICKS:
+                f = age / EXPLO_TICKS     # a bank of white powder smoke along that side
+                b = float(ev.get("bearing", 0.0))
+                for m in range(10):
+                    along = (m - 4.5) * 4.0
+                    wx = ev["x"] + math.cos(b) * (14 + 10 * f) - math.sin(b) * along
+                    wy = ev["y"] + math.sin(b) * (14 + 10 * f) + math.cos(b) * along
+                    px, py = P(wx, wy)
+                    pygame.draw.circle(fx, (235, 235, 230, int(200 * (1 - f))),
+                                       (int(px), int(py)), int(3 + 7 * f))
+            elif typ == "boarded" and age < EXPLO_TICKS * 2:
+                f = age / (EXPLO_TICKS * 2)
+                pygame.draw.circle(fx, (255, 80, 60, int(230 * (1 - f))), (int(x), int(y)),
+                                   int(16 + 40 * f), 3)
+            elif typ == "fire" and ev.get("battery") == "ciws":
                 pass          # 近防炮 surface burst: drawn by its ciws_fire tracer
             elif typ == "fire" and ev.get("battery") == "secondary":
                 if age < 3:   # 127 mm 副炮: small flash towards its aim point
@@ -745,6 +770,19 @@ class Viewer:
             local = [(L + 12, 0), (L - 2, B * 0.8), (L - 10, B), (-L + 2, B),
                      (-L, B * 0.85), (-L, -B * 0.85), (-L + 2, -B), (L - 10, -B),
                      (L - 2, -B * 0.8)]
+        elif cls == "pirate":   # 骷髅狗号: wooden galleon, pointed bow, high square stern
+            L = float(stats.get("draw_half_len") or stats.get("hull_half_len", 24.0))
+            B = float(stats.get("draw_beam") or stats.get("hull_beam", 8.0))
+            local = [(L + 8, 0), (L, B * 0.6), (L - 8, B), (-L + 6, B), (-L, B * 0.9),
+                     (-L - 2, B * 0.5), (-L - 2, -B * 0.5), (-L, -B * 0.9), (-L + 6, -B),
+                     (L - 8, -B), (L, -B * 0.6)]
+            color = tuple(int(0.65 * w_ + 0.35 * c) for w_, c in zip(PIRATE_WOOD, color))
+        elif cls == "freighter":   # 金饭碗号: fat gold-painted hull, blunt bow
+            L = float(stats.get("draw_half_len") or stats.get("hull_half_len", 32.0))
+            B = float(stats.get("draw_beam") or stats.get("hull_beam", 11.0))
+            local = [(L + 6, 0), (L + 2, B * 0.7), (L - 6, B), (-L + 2, B), (-L, B * 0.85),
+                     (-L, -B * 0.85), (-L + 2, -B), (L - 6, -B), (L + 2, -B * 0.7)]
+            color = GOLD
         elif cls == "supply":   # boxy cargo hull: blunt bow, square stern
             L = float(stats.get("draw_half_len") or stats.get("hull_half_len", 27.0))
             B = float(stats.get("draw_beam") or stats.get("hull_beam", 11.0))
@@ -787,6 +825,10 @@ class Viewer:
             self._draw_cruiser_deck(world, s, color, W, L, B, tb, P, stats)
         elif cls == "destroyer":
             self._draw_destroyer_deck(world, fx, s, color, W, L, B, tb, P, stats, t_now)
+        elif cls == "pirate":
+            self._draw_pirate_deck(world, fx, s, color, W, L, B, tb, P, stats, t_now)
+        elif cls == "freighter":
+            self._draw_freighter_deck(world, s, color, W, L, B)
         else:
             # superstructure + fore / aft turrets (both follow the same bearing)
             bridge = [W(lx, ly) for lx, ly in ((5, 5), (-5, 5), (-5, -5), (5, -5))]
@@ -1284,6 +1326,129 @@ class Viewer:
                 pygame.draw.circle(fx, (40, 40, 42, int(150 * (1 - ph))),
                                    (int(p_[0]), int(p_[1])), int(3 + 7 * ph))
 
+    def _draw_pirate_deck(self, world, fx, s, color, W, L, B, tb, P, stats, t_now):
+        """骷髅狗号: plank deck, gun ports along both sides (dark = reloading),
+        two masts whose square sails are braced to the wind, a black flag
+        with a white skull at the stern, grappling lines while boarding."""
+        deck = [W(L - 6, B * 0.75), W(-L + 4, B * 0.75), W(-L + 4, -B * 0.75),
+                W(L - 6, -B * 0.75)]
+        pygame.draw.polygon(world, (170, 130, 80), deck)
+        for n in range(-2, 3):                       # plank lines
+            pygame.draw.line(world, (140, 100, 60), W(L - 6, n * B * 0.3),
+                             W(-L + 4, n * B * 0.3), 1)
+        bs = s.get("bs") or [0.0, 0.0]
+        for side, k in ((1.0, 0), (-1.0, 1)):        # 5 gun ports a side (10 guns)
+            col = (25, 20, 18) if bs[k] > 0 else (240, 200, 90)
+            for n in range(5):
+                c = W(-L * 0.65 + n * L * 0.32, side * B * 0.95)
+                pygame.draw.circle(world, col, (int(c[0]), int(c[1])), 2)
+        wind = float(self.replay.get("wind") or 0.0)
+        h = s["heading"]
+        # yards square to the wind, but a ship can only brace them ~60 deg
+        # off square to the keel
+        yard = wind + math.pi / 2.0                 # square to the wind ...
+        rel = (yard - h) % math.pi                  # (a yard is a line: mod 180 deg)
+        rel = min(max(rel, math.radians(30)), math.radians(150))   # ... braced <= 60 deg
+        for mx, span in ((L * 0.35, B * 1.9), (-L * 0.25, B * 2.1)):
+            cx, cy = s["x"] + mx * math.cos(h), s["y"] + mx * math.sin(h)
+            a = h + rel
+            p0 = P(cx + span * math.cos(a), cy + span * math.sin(a))
+            p1 = P(cx - span * math.cos(a), cy - span * math.sin(a))
+            pygame.draw.line(world, (235, 228, 205), p0, p1, 5)   # canvas
+            pygame.draw.line(world, (110, 80, 50), p0, p1, 1)     # yard
+            c = P(cx, cy)
+            pygame.draw.circle(world, (80, 55, 30), (int(c[0]), int(c[1])), 2)
+        # skull flag streaming downwind from the stern
+        fx0, fy0 = s["x"] - L * 0.9 * math.cos(h), s["y"] - L * 0.9 * math.sin(h)
+        q = [P(fx0, fy0), P(fx0 + 12 * math.cos(wind), fy0 + 12 * math.sin(wind)),
+             P(fx0 + 12 * math.cos(wind) - 7 * math.sin(wind),
+               fy0 + 12 * math.sin(wind) + 7 * math.cos(wind)),
+             P(fx0 - 7 * math.sin(wind), fy0 + 7 * math.cos(wind))]
+        pygame.draw.polygon(world, (15, 15, 15), q)
+        cxf = sum(p[0] for p in q) / 4.0
+        cyf = sum(p[1] for p in q) / 4.0
+        pygame.draw.circle(world, (240, 240, 240), (int(cxf), int(cyf)), 2)
+        # boarding in progress: grappling lines + a filling ring
+        bt = float(s.get("board", 0.0) or 0.0)
+        if bt > 0.0:
+            x, y = P(s["x"], s["y"])
+            tick = self.ticks[self.i]
+            prey = [o for o in tick["ships"] if not o["dead"]
+                    and o["agent"] != s["agent"]
+                    and self.team_of.get(o["agent"], -1) != self.team_of.get(s["agent"], -2)
+                    and math.hypot(o["x"] - s["x"], o["y"] - s["y"]) < 90.0]
+            for o in prey[:1]:
+                ox, oy = P(o["x"], o["y"])
+                for d_ in (-6, 0, 6):
+                    pygame.draw.line(fx, (240, 220, 160, 220), (x, y + d_), (ox, oy + d_), 1)
+            frac = min(1.0, bt / float(self.cfg.get("board_time", 5.0) or 5.0))
+            rr = int(max(18, (L + 10) * self._scale))
+            pygame.draw.arc(fx, (255, 80, 60, 230), (x - rr, y - rr, 2 * rr, 2 * rr),
+                            math.pi / 2, math.pi / 2 + frac * 2 * math.pi, 3)
+
+    def _draw_freighter_deck(self, world, s, color, W, L, B):
+        """金饭碗号: gold hull, stacks of gold-crate cargo, bridge aft."""
+        for n in range(4):
+            x0 = L - 12 - n * 11
+            crate = [W(x0, B * 0.6), W(x0 - 8, B * 0.6), W(x0 - 8, -B * 0.6), W(x0, -B * 0.6)]
+            pygame.draw.polygon(world, (150, 105, 45), crate)
+            pygame.draw.polygon(world, (255, 225, 120), crate, 1)
+        br = [W(-L + 10, B * 0.7), W(-L + 3, B * 0.7), W(-L + 3, -B * 0.7), W(-L + 10, -B * 0.7)]
+        pygame.draw.polygon(world, (235, 235, 230), br)
+        pygame.draw.polygon(world, OUTLINE, br, 1)
+
+    def _draw_port(self, world, P):
+        esc = self.replay.get("escort")
+        if not esc or not esc.get("port"):
+            return
+        x0, y0, x1, y1 = esc["port"]
+        a, b = P(x0, y1), P(x1, y0)
+        rect = pygame.Rect(int(a[0]), int(a[1]), int(b[0] - a[0]), int(b[1] - a[1]))
+        box = pygame.Surface(rect.size, pygame.SRCALPHA)
+        box.fill((90, 200, 120, 55))
+        world.blit(box, rect.topleft)
+        pygame.draw.rect(world, (120, 230, 150), rect, 2)
+        for n in range(0, rect.height, 18):       # quay bollards
+            pygame.draw.circle(world, (200, 200, 190), (rect.right - 6, rect.top + 9 + n), 2)
+        self._fonts()
+        _text(world, self._font, "PORT", (rect.centerx, rect.top - 10), (150, 240, 170))
+
+    def _draw_wind(self, surf):
+        wind = self.replay.get("wind")
+        if wind is None or not any(
+                (a.get("stats") or {}).get("sail") for a in self.replay.get("agents", {}).values()):
+            return
+        cx, cy = 44, 74
+        pygame.draw.circle(surf, (0, 0, 0), (cx, cy), 30)
+        pygame.draw.circle(surf, (170, 190, 205), (cx, cy), 30, 1)
+        dx, dy = math.cos(wind), -math.sin(wind)     # screen y-down
+        tip = (cx + dx * 24, cy + dy * 24)
+        tail = (cx - dx * 24, cy - dy * 24)
+        pygame.draw.line(surf, (235, 240, 245), tail, tip, 3)
+        for s_ in (0.5, -0.5):
+            a = math.atan2(dy, dx) + math.pi + s_
+            pygame.draw.line(surf, (235, 240, 245), tip,
+                             (tip[0] + 9 * math.cos(a), tip[1] + 9 * math.sin(a)), 3)
+        self._fonts()
+        _text(surf, self._small, "WIND", (cx, cy + 40), (200, 215, 225))
+
+    def _draw_boarded_banner(self, surf):
+        dt_cfg = float(self.cfg.get("dt") or 0.1)
+        life = int(3.0 / dt_cfg)
+        for j in range(max(0, self.i - life), self.i + 1):
+            for ev in self.ticks[j]["events"]:
+                if ev["type"] == "boarded":
+                    f = (self.i - j) / life
+                    self._fonts()
+                    who = self._label(ev["agent"], self.replay.get("agents", {}))
+                    big = self._big if hasattr(self, "_big") else self._font
+                    _text(surf, big, "BOARDED!", (WIN_W / 2, 90), (255, 90, 70),
+                          int(255 * (1 - f)))
+                    if who:
+                        _text(surf, self._cjk if not who.isascii() else self._font,
+                              who, (WIN_W / 2, 122), (255, 230, 200), int(255 * (1 - f)))
+                    return
+
     def _draw_supply_deck(self, world, s, color, W, L, B, tb, P):
         """Cargo ship deck: crates amidships, bridge aft, one twin 30 mm
         mount on the foredeck (two short barrels on the turret bearing)."""
@@ -1466,8 +1631,10 @@ class Viewer:
             if broken:
                 state = (state + " " + broken).strip()
             left = s.get("reload_left")
-            gun = ("" if s["dead"] or left is None
+            gun = ("" if s["dead"] or left is None or left > 1e6   # no gun (sub / freighter)
                    else "GUN READY" if left <= 0 else f"GUN {left:3.1f}s")
+            if s.get("bs") is not None and not s["dead"]:
+                gun = "BROADSIDE " + "/".join("RDY" if t <= 0 else f"{t:.0f}s" for t in s["bs"])
             cargo = (f" CARGO {s['cargo']:.0f}" if s.get("cargo") is not None else "")
             if s.get("tubes") is not None and not s["dead"]:
                 cargo += f" TORP {sum(t <= 0 for t in s['tubes'])}/{len(s['tubes'])}"
