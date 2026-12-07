@@ -102,7 +102,7 @@ MAX_SHELL_SLOTS = 6     # in-flight shells tracked per side (own / enemy) per ob
 # Straight-running, ~50 kn, invisible to radar (and to the satellite: it runs
 # under water); a ship only notices an enemy torpedo within TORPEDO_DETECT.
 TORPEDO_SPEED = 20.0           # px/s (~50 kn)
-TORPEDO_MAX_RUN = 600.0        # px, then it sinks harmlessly (30 s of running)
+TORPEDO_MAX_RUN = 1500.0       # px, then it sinks harmlessly (75 s; crosses the whole map — wpd: 游行距离不够)
 TORPEDO_DAMAGE = 120.0
 TORPEDO_HIT_PAD = 4.0          # hits a hull capsule within hull_beam + this
 TORPEDO_EFFECT = 1.5           # x fire / part / detonation chances (big warhead)

@@ -805,7 +805,9 @@ def test_patrol_ignores_launch():
 
 
 def test_torpedo_kinematics_speed_and_max_run():
-    env = _cruiser_env(800.0)
+    from naval.config import TORPEDO_MAX_RUN
+    assert TORPEDO_MAX_RUN == pytest.approx(1500.0)          # default: crosses the map
+    env = _cruiser_env(800.0, torpedo_max_run=600.0)           # short run for the test
     w = env._world
     env.step({"ship_0": LAUNCH, "ship_1": HOLD6})
     (tp,) = w.torpedoes
