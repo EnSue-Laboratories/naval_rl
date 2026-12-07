@@ -72,6 +72,8 @@ CIWS_TICKS = 6         # CIWS tracer burst (ship -> shell)
 CIWS_KILL_TICKS = 12   # small air-burst of a shell the CIWS shot down
 SONAR_COLOR = (140, 200, 255)
 RADAR_RING = (70, 150, 195)     # radar range ring: brighter than the sweep
+NUKE_TICKS = 90        # nuclear blast: flash, shock ring, mushroom cloud
+SUB_HULL = (26, 28, 34)          # 猫猫号: black teardrop hull
 CJK_FONTS = "hiraginosansgb,stheiti,pingfangsc,notosanscjksc,wenquanyizenhei,arialunicodems"
 
 
@@ -140,6 +142,7 @@ class Viewer:
     # -- drawing ----------------------------------------------------------
     def draw(self, surf: pygame.Surface, scale: float) -> None:
         cfg = self.cfg
+        self._scale = scale
         tick = self.ticks[self.i]
         dt_cfg = float(cfg.get("dt") or 0.1)
         vi = self.i + (self.post if self.i == self.n - 1 else 0)   # effect clock
@@ -153,9 +156,11 @@ class Viewer:
         shake = 0.0
         for j in range(max(0, self.i - SHAKE_TICKS), self.i + 1):
             for ev in self.ticks[j]["events"]:
-                if ev["type"] in ("hit", "sink", "detonation", "torpedo_hit", "missile_hit"):
+                if ev["type"] in ("hit", "sink", "detonation", "torpedo_hit", "missile_hit",
+                                  "nuke_detonation"):
                     k = {"hit": 0.45, "sink": 1.0, "detonation": 1.8,
-                         "torpedo_hit": 1.4, "missile_hit": 1.3}[ev["type"]]
+                         "torpedo_hit": 1.4, "missile_hit": 1.3,
+                         "nuke_detonation": 4.0}[ev["type"]]
                     shake = max(shake, k * (1 - (vi - j) / SHAKE_TICKS))
         world = self._world_surf
         if world is None or world.get_size() != surf.get_size():
@@ -201,6 +206,7 @@ class Viewer:
         for s in tick["ships"]:
             self._draw_ship(world, fx, s, agents, P, scale, t_now)
         self._draw_events_over(fx, P, scale)
+        self._draw_nukes(fx, P, scale)
         world.blit(fx, (0, 0))
         self._draw_damage_numbers(world, P)
         if self.show_lines:
@@ -324,11 +330,15 @@ class Viewer:
             h = m["heading"]
             ch, sh = math.cos(h), math.sin(h)
             x, y = m["x"], m["y"]
-            L, B = (6.0, 0.9) if intc else (9.0, 1.8)
+            nuke = m.get("kind") == "nuke"
+            L, B = (6.0, 0.9) if intc else ((14.0, 3.0) if nuke else (9.0, 1.8))
             body = [P(x + lx * ch - ly * sh, y + lx * sh + ly * ch)
                     for lx, ly in ((L, 0), (L - 2.5, B), (-L, B), (-L, -B), (L - 2.5, -B))]
-            col = (255, 255, 255) if intc else MISSILE_BODY
+            col = (255, 255, 255) if intc else ((250, 215, 40) if nuke else MISSILE_BODY)
             pygame.draw.polygon(fx, col + (255,), body)
+            if nuke:
+                pygame.draw.polygon(fx, (20, 20, 20, 255), body, 1)
+                _trefoil(fx, (int(P(x, y)[0]), int(P(x, y)[1])), 3, (20, 20, 20, 255))
             tail = P(x - (L + 2.5) * ch, y - (L + 2.5) * sh)   # motor flame
             pygame.draw.circle(fx, (255, 200, 110, 230), (int(tail[0]), int(tail[1])),
                                1 if intc else 2)
@@ -648,6 +658,14 @@ class Viewer:
                      (-L, B * 0.75), (-L - 4, B * 0.3), (-L - 4, -B * 0.3), (-L, -B * 0.75),
                      (-L + 10, -B), (L - 10, -B * 0.95), (L + 1, -B * 0.45)]
             color = tuple(int(c * 0.35 + 18) for c in color)   # dark iron hull, team tint
+        elif cls == "submarine":   # 猫猫号: black teardrop, round bow, tapered tail
+            L = float(stats.get("draw_half_len") or stats.get("hull_half_len", 26.0))
+            B = float(stats.get("draw_beam") or stats.get("hull_beam", 7.0))
+            local = [(L + 4, 0), (L + 2, B * 0.55), (L - 4, B * 0.95), (L * 0.2, B),
+                     (-L * 0.5, B * 0.8), (-L, B * 0.35), (-L - 6, B * 0.15),
+                     (-L - 6, -B * 0.15), (-L, -B * 0.35), (-L * 0.5, -B * 0.8),
+                     (L * 0.2, -B), (L - 4, -B * 0.95), (L + 2, -B * 0.55)]
+            color = SUB_HULL
         elif cls == "supply":   # boxy cargo hull: blunt bow, square stern
             L = float(stats.get("draw_half_len") or stats.get("hull_half_len", 27.0))
             B = float(stats.get("draw_beam") or stats.get("hull_beam", 11.0))
@@ -670,9 +688,12 @@ class Viewer:
                 pygame.draw.circle(fx, (220, 235, 250, int(160 * (1 - sunk))),
                                    (int(bx), int(by)), 2, 1)
             return
+        tb = s.get("turret", h)
+        if cls == "submarine":
+            self._draw_submarine(world, fx, s, pts, ch, shh, L, B, tb, P, t_now)
+            return
         pygame.draw.polygon(world, color, pts)
         pygame.draw.polygon(world, OUTLINE, pts, 1)
-        tb = s.get("turret", h)
 
         def W(lx, ly):   # ship-local -> screen
             return P(s["x"] + lx * ch - ly * shh, s["y"] + lx * shh + ly * ch)
@@ -779,6 +800,140 @@ class Viewer:
             for _ in range(5):   # water pouring in
                 bx, by_ = x + (r.random() - 0.5) * 26, y + (r.random() - 0.5) * 14
                 pygame.draw.circle(fx, (120, 180, 255, 170), (int(bx), int(by_)), 2)
+
+    @staticmethod
+    def _sub_vis(s) -> float:
+        """How much of the submarine shows: 1 surfaced, ~0.22 submerged,
+        blending during the 5 s dive / surface switch."""
+        dive = float(s.get("dive", 0.0) or 0.0)
+        f = min(1.0, dive / 5.0)
+        if s.get("submerged"):
+            return 0.22
+        if s.get("dive_dir") == 1:      # diving: fading out
+            return 0.22 + 0.78 * f
+        if s.get("dive_dir") == -1:     # surfacing: coming up
+            return 1.0 - 0.78 * f
+        return 1.0
+
+    def _draw_submarine(self, world, fx, s, pts, ch, shh, L, B, tb, P, t_now):
+        """猫猫号: black teardrop hull with a sail that has cat ears and a
+        periscope (along the torpedo bearing); submerged only a faint
+        shadow with bubbles; a pulsing ring while the nuke is prepared."""
+        team = AGENT_COLORS.get(s["agent"], (200, 200, 200))
+        vis = self._sub_vis(s)
+
+        def W(lx, ly):
+            return P(s["x"] + lx * ch - ly * shh, s["y"] + lx * shh + ly * ch)
+
+        a = int(255 * vis)
+        hull = SUB_HULL if vis >= 0.99 else (40, 70, 95)
+        pygame.draw.polygon(fx, hull + (a,), pts)
+        pygame.draw.polygon(fx, team + (max(60, a),), pts, 1)
+        if vis > 0.5:
+            sa = int(255 * (vis - 0.5) / 0.5)
+            # sail (conning tower) a bit forward of the middle, with cat ears
+            sail = [W(lx, ly) for lx, ly in ((10, 4.2), (-4, 4.2), (-7, 0), (-4, -4.2),
+                                             (10, -4.2), (13, 0))]
+            pygame.draw.polygon(fx, (44, 46, 54, sa), sail)
+            pygame.draw.polygon(fx, team + (sa,), sail, 1)
+            for side in (1, -1):         # 猫耳: two little triangles on the sail
+                ear = [W(7, side * 1.0), W(3, side * 6.5), W(0, side * 1.2)]
+                pygame.draw.polygon(fx, (60, 62, 72, sa), ear)
+                pygame.draw.polygon(fx, (255, 170, 200, sa), ear, 1)
+            # periscope / torpedo bearing
+            px0, py0 = P(s["x"] + 4 * ch, s["y"] + 4 * shh)
+            px1, py1 = P(s["x"] + 4 * ch + 9 * math.cos(tb), s["y"] + 4 * shh + 9 * math.sin(tb))
+            pygame.draw.line(fx, (200, 205, 215, sa), (px0, py0), (px1, py1), 1)
+            # rear fins
+            for side in (1, -1):
+                fin = [W(-L + 2, side * B * 0.3), W(-L - 4, side * (B + 3)),
+                       W(-L - 6, side * B * 0.2)]
+                pygame.draw.polygon(fx, (40, 42, 50, sa), fin)
+        if vis < 0.99:                   # under water: bubbles trailing behind
+            r = _rng(self._vi // 3, sum(map(ord, s["agent"])))
+            for n in range(7):
+                ph = (t_now * 0.8 + n / 7) % 1.0
+                bx, by = W(-L - 4 - 30 * ph + (r.random() - 0.5) * 6, (r.random() - 0.5) * 8)
+                pygame.draw.circle(fx, (200, 230, 255, int(150 * (1 - ph))),
+                                   (int(bx), int(by)), 1 + int(2 * ph), 1)
+        x, y = P(s["x"], s["y"])
+        if float(s.get("nuke_prep", 0.0) or 0.0) > 0.0:   # launch preparation
+            pul = 0.5 + 0.5 * math.sin(t_now * 8)
+            pygame.draw.circle(fx, (255, 220, 40, int(120 + 100 * pul)), (int(x), int(y)),
+                               int(L + 10 + 6 * pul), 2)
+            top_ = max(40, int((L + 12) * self._scale + 12))
+            _trefoil(fx, (int(x + 34), int(y - top_ + 2)), 8, (255, 220, 40, 255))
+        # HP bar / name / speed like the other ships (fainter under water)
+        self._fonts()
+        agents = self.replay.get("agents", {})
+        maxhp = float(agents.get(s["agent"], {}).get("stats", {}).get("max_hp", 1.0)) or 1.0
+        frac = max(0.0, s["hp"] / maxhp)
+        top = max(40, int((L + 12) * self._scale + 12))
+        bw, bx, by = 44, int(x - 22), int(y - top)
+        pygame.draw.rect(world, (40, 40, 40), (bx, by, bw, 5))
+        pygame.draw.rect(world, team if frac > 0.3 else (255, 80, 60), (bx, by, int(bw * frac), 5))
+        pygame.draw.rect(world, OUTLINE, (bx, by, bw, 5), 1)
+        tubes = s.get("tubes") or []
+        for n, left in enumerate(tubes):   # 16 tube pips, bright = loaded
+            pc = (235, 240, 245) if left <= 0 else (70, 70, 80)
+            pygame.draw.rect(world, pc, (bx + n * 3, by + 7, 2, 3))
+        _text(world, self._small, f"{math.ceil(s['hp'])}/{int(maxhp)}", (x, by - 8),
+              (235, 240, 245))
+        name = self._label(s["agent"], agents)
+        if name:
+            _text(world, self._cjk if not name.isascii() else self._font, name,
+                  (x, by - 22), team)
+        kn = math.hypot(s["vx"], s["vy"]) * M_PER_PX * KN_PER_MS
+        low = max(30, int((L + 12) * self._scale + 4))
+        tag = "SUBMERGED" if s.get("submerged") else (
+            "DIVING" if s.get("dive_dir") == 1 else "SURFACING" if s.get("dive_dir") == -1
+            else "")
+        _text(world, self._small, f"{kn:4.1f} kn {tag}".strip(), (x, y + low), (190, 210, 225))
+
+    def _draw_nukes(self, fx, P, scale):
+        """核爆: white flash, an expanding shock ring out to the blast radius,
+        a fireball and a rising mushroom cloud."""
+        for j in range(max(0, self.i - NUKE_TICKS), self.i + 1):
+            for ev in self.ticks[j]["events"]:
+                if ev["type"] != "nuke_detonation":
+                    continue
+                age = self._vi - j
+                if age > NUKE_TICKS:
+                    continue
+                f = age / NUKE_TICKS
+                x, y = P(ev["x"], ev["y"])
+                R = float(ev.get("radius", 250.0)) * scale
+                if age < 4:                              # blinding flash
+                    pygame.draw.circle(fx, (255, 255, 240, 230 - 50 * age), (int(x), int(y)),
+                                       int(R * (0.4 + 0.2 * age)))
+                ring = min(1.0, age / 12.0)              # shock ring
+                if age < 26:
+                    pygame.draw.circle(fx, (255, 250, 230, int(220 * (1 - age / 26))),
+                                       (int(x), int(y)), int(R * ring), 3)
+                    pygame.draw.circle(fx, (255, 140, 60, int(60 * (1 - age / 26))),
+                                       (int(x), int(y)), int(R * ring))
+                fb = int(R * 0.28 * (1 - 0.5 * f))       # fireball
+                pygame.draw.circle(fx, (255, 120, 40, int(230 * (1 - f))), (int(x), int(y)), fb)
+                pygame.draw.circle(fx, (255, 230, 140, int(220 * (1 - f))), (int(x), int(y)),
+                                   max(2, fb // 2))
+                rise = R * 0.9 * min(1.0, age / 40.0)    # mushroom: stem + cap
+                stem_w = max(3, int(R * 0.08))
+                pygame.draw.line(fx, (150, 130, 120, int(200 * (1 - f))), (x, y),
+                                 (x, y - rise), stem_w)
+                cap = int(R * 0.18 + R * 0.25 * min(1.0, age / 40.0))
+                r = _rng(ev.get("id", 0), 3)
+                for n in range(14):
+                    ang = n / 14 * 6.283
+                    cx = x + math.cos(ang) * cap * 0.8 + (r.random() - 0.5) * 6
+                    cy = y - rise + math.sin(ang) * cap * 0.35 + (r.random() - 0.5) * 6
+                    pygame.draw.circle(fx, (185, 160, 140, int(190 * (1 - f))),
+                                       (int(cx), int(cy)), int(cap * 0.45))
+                pygame.draw.circle(fx, (255, 170, 90, int(150 * (1 - f))),
+                                   (int(x), int(y - rise)), int(cap * 0.5))
+
+    def _nuke_alert(self, tick) -> bool:
+        return (any(float(s.get("nuke_prep", 0.0) or 0.0) > 0 for s in tick["ships"])
+                or any(m.get("kind") == "nuke" for m in tick.get("missiles", ())))
 
     def _label(self, agent: str, agents: dict, fallback: str = "") -> str:
         """Ship label: its name, else the class display name (non-patrol
@@ -1104,6 +1259,13 @@ class Viewer:
             if s.get("vls") is not None and not s["dead"]:
                 cargo += " VLS RDY" if s["vls"] <= 0 else f" VLS {s['vls']:.1f}s"
             st_ = agents.get(s["agent"], {}).get("stats", {}) or {}
+            if st_.get("submarine") and not s["dead"]:
+                gun = ""
+                cargo += (" SUBMERGED" if s.get("submerged") else
+                          " DIVING" if s.get("dive_dir") == 1 else
+                          " SURFACING" if s.get("dive_dir") == -1 else " SURFACE")
+                if s.get("nukes"):
+                    cargo += " NUKE x1"
             if st_.get("satellite"):
                 cargo += " SAT"
             if st_.get("sonar_range"):
@@ -1125,6 +1287,16 @@ class Viewer:
             font = self._font if label.isascii() else self._cjk
             surf.blit(font.render(label, True, col), (14, yy))
             surf.blit(self._font.render(line, True, col), (14 + lw + 10, yy))
+        if self._nuke_alert(tick) and (self._vi // 4) % 2 == 0:   # blinking banner
+            msg = "NUCLEAR LAUNCH DETECTED"
+            img = self._big.render(msg, True, (255, 220, 40))
+            bw_ = img.get_width() + 70
+            bar = pygame.Surface((bw_, img.get_height() + 12), flags=pygame.SRCALPHA)
+            bar.fill((60, 0, 0, 190))
+            bx_ = WIN_W // 2 - bw_ // 2
+            surf.blit(bar, (bx_, 34))
+            _trefoil(surf, (bx_ + 28, 34 + bar.get_height() // 2), 14, (255, 220, 40, 255))
+            surf.blit(img, (bx_ + 56, 40))
         res = self.result
         if res and self.i == self.n - 1 and self.post >= POST_TICKS // 2:
             winner = res.get("winner")
@@ -1141,6 +1313,19 @@ class Viewer:
             cx, cy = WIN_W // 2 - s2.get_width() // 2, WIN_H // 2 - s2.get_height() // 2
             surf.blit(shadow, (cx + 2, cy + 2))
             surf.blit(s2, (cx, cy))
+
+
+def _trefoil(surf, center, r, color):
+    """Radiation symbol ☢ (three blades + a dot), drawn (fonts may lack it)."""
+    cx, cy = center
+    for k in range(3):
+        a0 = math.radians(90 + 120 * k - 30)
+        pts = [(cx, cy)] + [(cx + r * math.cos(a0 + t / 6 * math.radians(60)),
+                             cy - r * math.sin(a0 + t / 6 * math.radians(60)))
+                            for t in range(7)]
+        pygame.draw.polygon(surf, color, pts)
+    pygame.draw.circle(surf, (0, 0, 0, 255), (cx, cy), max(2, int(r * 0.32)))
+    pygame.draw.circle(surf, color, (cx, cy), max(1, int(r * 0.2)))
 
 
 def _text(surf, font, txt, center, color, alpha=255):

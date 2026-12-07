@@ -143,6 +143,14 @@ class ShipClass:
     missile_damage: Optional[float] = None      # None: cfg.missile_damage
     vls_per_missile: Optional[float] = None     # VLS s per missile; None: cfg value
                                                 # (a salvo is also capped at vls_cells)
+    # automatic interceptors against incoming missiles (VLS ships; a
+    # submarine's cells hold only anti-ship missiles)
+    interceptors: bool = True
+    # submarine: dives / surfaces (action "fire" = 1 means "be submerged");
+    # submerged top speed, and how many nuclear missiles it carries
+    submarine: bool = False
+    submerged_speed_kn: Optional[float] = None
+    nukes: int = 0
 
     def stats(self, cfg: MatchConfig, loadout: Optional[Loadout] = None) -> Dict:
         """Flat stats dict for ``world.Ship`` (``loadout`` needed iff
@@ -228,6 +236,11 @@ class ShipClass:
             }),
             "missile_damage": pick(self.missile_damage, cfg.missile_damage),
             "vls_per_missile": pick(self.vls_per_missile, cfg.vls_per_missile),
+            "interceptors": bool(self.interceptors),
+            "submarine": bool(self.submarine),
+            "thrust_submerged": (knots_to_px(self.submerged_speed_kn) * drag
+                                 if self.submerged_speed_kn is not None else st["thrust"]),
+            "nukes": int(self.nukes),
         })
         return st
 
@@ -419,9 +432,38 @@ STEAM = ShipClass(
     detonation_mult=0.0,          # keep the fight about its 10000 HP
 )
 
+# 猫猫号 (Kira's nuclear submarine, v1 specs decided in the TG group): dives
+# and surfaces (5 s), submerged only sonar sees it and only torpedoes hurt it;
+# 16 tubes all round, 40 VLS cells of small missiles (surfaced only, policy
+# picks the salvo 1..32 or 40), radar only surfaced, one nuclear missile.
+SUBMARINE = ShipClass(
+    name="submarine",
+    display_name="猫猫号",
+    en_name="Kitty",
+    max_hp=600.0,
+    top_speed_kn=25.0,            # surfaced
+    submerged_speed_kn=8.0,
+    turn_rate=1.0,
+    hull_half_len=26.0,           # teardrop hull
+    hull_beam=7.0,
+    draw_half_len=26.0,
+    draw_beam=7.0,
+    # no gun: the "fire" input is the dive switch; the turret is the
+    # periscope / torpedo bearing
+    gun=GunSpec(name="none", mounts=(), reload_s=1e9, max_range=1.0, turret_rate=1.2),
+    radar_range=700.0,            # only while surfaced
+    torpedo_tubes=tuple(22.5 * k for k in range(16)),   # 16 tubes, every 22.5 deg
+    vls_cells=40,
+    missile_damage=100.0,         # small missiles
+    interceptors=False,
+    sonar_range=400.0,
+    submarine=True,
+    nukes=1,
+)
+
 #: registry: class name -> ShipClass
 SHIP_CLASSES: Dict[str, ShipClass] = {c.name: c for c in (PATROL, SUPPLY, CRUISER,
-                                                          BATTLESHIP, TARGET, STEAM)}
+                                                          BATTLESHIP, TARGET, STEAM, SUBMARINE)}
 DEFAULT_CLASS = "patrol"
 
 

@@ -167,6 +167,22 @@ CIWS_SURFACE_DAMAGE = 6.0      # per burst (one 20 mm "shell" standing for the b
 CIWS_SURFACE_SPEED = 850.0     # px/s (~1100 m/s)
 CIWS_SURFACE_SPREAD = 0.02     # rad
 
+# ---- submarine 潜艇 (猫猫号) / nuclear missile 核导弹 ----------------------------
+# A submarine dives / surfaces on command; the switch takes DIVE_TIME and
+# counts as surfaced (seen, hittable) until a dive completes. Submerged it is
+# invisible to radar / satellite / eyes and seen only inside an enemy's sonar
+# range; only torpedoes hit it (shells pass over, missiles lose their lock).
+DIVE_TIME = 5.0                # s per dive or surface
+# Nuke: one per match, launched surfaced + locked after NUKE_PREP s of
+# preparation (a map-wide warning); flies like a missile, can be intercepted
+# -- and detonates anyway where it is stopped (wpd: 核导弹拦截了也会炸).
+# Blast: NUKE_DAMAGE at the centre falling linearly to 0 at NUKE_RADIUS, to
+# EVERY ship (friend, foe, the launcher); submerged ships take NUKE_SUB_FACTOR.
+NUKE_PREP = 15.0               # s
+NUKE_RADIUS = 250.0            # px
+NUKE_DAMAGE = 800.0
+NUKE_SUB_FACTOR = 0.5
+
 # ---- sonar 声呐 --------------------------------------------------------------
 # An enemy torpedo is detected within max(TORPEDO_DETECT, own sonar_range);
 # the observation normalizes torpedo offsets by this fixed value.
@@ -273,6 +289,12 @@ class MatchConfig:
     intercept_radius: float = INTERCEPT_RADIUS
     intercept_p: float = INTERCEPT_P
     missile_cost: float = 0.0         # shaping: - this per missile launched (train: 0.5)
+
+    dive_time: float = DIVE_TIME
+    nuke_prep: float = NUKE_PREP
+    nuke_radius: float = NUKE_RADIUS
+    nuke_damage: float = NUKE_DAMAGE
+    nuke_sub_factor: float = NUKE_SUB_FACTOR
 
     ciws_range: float = CIWS_RANGE
     ciws_guard: float = CIWS_GUARD

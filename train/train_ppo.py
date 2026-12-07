@@ -199,7 +199,8 @@ def torpedo_decided(event_log, winner) -> bool:
 # rollout
 # ---------------------------------------------------------------------------
 def collect(envs, seed_base, policy, opponent, steps, gamma, lam, static_opp=False,
-            reset_opts=None, random_envs=0, scripted_envs=0, exclude_opp=False):
+            reset_opts=None, random_envs=0, scripted_envs=0, exclude_opp=False,
+            mix=None):
     """Roll out ``steps`` env-steps on each env.
 
     ship_0 is driven by ``policy``, ship_1 by the frozen ``opponent`` — or,
@@ -209,14 +210,18 @@ def collect(envs, seed_base, policy, opponent, steps, gamma, lam, static_opp=Fal
     ``scripted_envs`` the scripted steam captain (both left out of the
     batch); ``exclude_opp`` also leaves out ship_1 of the remaining envs
     (a fixed ``--fixed-opp`` checkpoint, not the policy itself).
+    ``mix`` (``--opp-mix``): one ``(reset_opts, opponent)`` per env, where
+    the opponent is a fixed network or ``"random"``; overrides the above and
+    ship_1 is never trained on.
     Returns (pooled PPO arrays, rollout stats).
     """
     n_envs = len(envs)
+    env_opts = [m[0] for m in mix] if mix else [reset_opts] * n_envs
     obs_prev = {}
     ep_seed = np.zeros(n_envs, dtype=int)
     memos = [dict() for _ in range(n_envs)]     # scripted captains' memory
     for e, env in enumerate(envs):
-        o, _ = env.reset(seed=seed_base + e, options=side_opts(reset_opts, seed_base + e))
+        o, _ = env.reset(seed=seed_base + e, options=side_opts(env_opts[e], seed_base + e))
         obs_prev[e] = np.stack([o[a] for a in AGENT_IDS]).astype(np.float32)
 
     obs_buf = np.zeros((n_envs, 2, steps, OBS_DIM), dtype=np.float32)
@@ -257,6 +262,18 @@ def collect(envs, seed_base, policy, opponent, steps, gamma, lam, static_opp=Fal
             a1[e] = np.random.randint(0, ACTION_SHAPE)
         for e in range(random_envs, min(n_envs, random_envs + scripted_envs)):
             a1[e] = steam_captain_env(envs[e], AGENT_IDS[1], memos[e])
+        if mix:
+            groups = {}
+            for e, (_, opp) in enumerate(mix):
+                groups.setdefault(id(opp), (opp, []))[1].append(e)
+            for opp, idx in groups.values():
+                if isinstance(opp, str):              # "random"
+                    for e in idx:
+                        a1[e] = np.random.randint(0, ACTION_SHAPE)
+                else:
+                    with torch.no_grad():
+                        ax, _ = opp.sample(torch.tensor(obs1[idx], dtype=torch.float32))
+                    a1[idx] = ax.cpu().numpy()
         actions = np.stack([a0.cpu().numpy(), a1], axis=1)  # (E,2,5)
         for e, env in enumerate(envs):
             obs_buf[e, 0, t] = obs0[e]
@@ -303,7 +320,7 @@ def collect(envs, seed_base, policy, opponent, steps, gamma, lam, static_opp=Fal
                 if winner in AGENT_IDS and torpedo_decided(env._world.event_log, winner):
                     torp_wins[AGENT_IDS.index(winner)] += 1
                 s_ = seed_base + e + ep_seed[e] + 1
-                o, _ = env.reset(seed=s_, options=side_opts(reset_opts, s_))
+                o, _ = env.reset(seed=s_, options=side_opts(env_opts[e], s_))
                 memos[e] = {}
                 ep_seed[e] += 1
             obs_prev[e] = np.stack([o[a] for a in AGENT_IDS]).astype(np.float32)
@@ -338,7 +355,7 @@ def collect(envs, seed_base, policy, opponent, steps, gamma, lam, static_opp=Fal
     # it was played by the (frozen copy of the) policy itself
     sel = np.zeros((n_envs, 2), dtype=bool)
     sel[:, 0] = True
-    if not static_opp and not exclude_opp:
+    if not static_opp and not exclude_opp and not mix:
         sel[random_envs + scripted_envs:, 1] = True
     adv = adv[sel]
     adv = (adv - adv.mean()) / (adv.std() + 1e-8)
@@ -519,6 +536,12 @@ def main():
     ap.add_argument("--scripted-opp", type=float, default=0.0,
                     help="fraction of envs where ship_1 is the scripted steam captain "
                          "(naval/scripted.py; use with --opp-class steam)")
+    ap.add_argument("--opp-mix", default=None, metavar="SPEC",
+                    help="mixed fixed opponents, one group per comma: "
+                         "'class[@loadout]=CKPT|random:N_ENVS', e.g. 'battleship="
+                         "models/battleship4.pt:6,cruiser=models/cruiser6.pt:6,"
+                         "patrol@goz=models/goz3.pt:4' (N_ENVS must add up to --n-envs; "
+                         "ship_1 is never trained on)")
     ap.add_argument("--init", default=None, metavar="CKPT",
                     help="start from this checkpoint's weights (fine-tune), e.g. a "
                          "general model before training a --loadout specialist")
@@ -598,6 +621,32 @@ def main():
     for m in (policy, opponent):
         m.to(DEVICE)
 
+    mix = None
+    if args.opp_mix:
+        mix, nets = [], {}
+        for part in args.opp_mix.split(","):
+            spec, n = part.rsplit(":", 1)
+            cls_lo, src = spec.split("=", 1)
+            cls_name, _, lo = cls_lo.partition("@")
+            opts = dict(reset_opts or {})
+            opts["classes"] = {"ship_0": ship_cls.name, "ship_1": get_class(cls_name).name}
+            if lo:
+                from naval.loadout import parse_loadout
+                opts["loadouts"] = {"ship_1": parse_loadout(lo)[1]}
+            if src == "random":
+                opp_e = "random"
+            else:
+                if src not in nets:
+                    net = ActorCritic()
+                    load_compatible(net, torch.load(src, map_location="cpu",
+                                                    weights_only=True)["policy"])
+                    net.eval()
+                    nets[src] = net
+                opp_e = nets[src]
+            mix += [(opts, opp_e)] * int(n)
+        if len(mix) != args.n_envs:
+            ap.error(f"--opp-mix covers {len(mix)} envs, --n-envs is {args.n_envs}")
+        reset_opts = mix[0][0]          # evaluation vs random uses the first class
     envs = [NavalParallelEnv(cfg, record_replays=False) for _ in range(args.n_envs)]
     seed_base = args.seed + 10_000
 
@@ -632,7 +681,7 @@ def main():
                                static_opp=static_phase, reset_opts=reset_opts,
                                random_envs=int(round(args.random_opp * args.n_envs)),
                                scripted_envs=int(round(args.scripted_opp * args.n_envs)),
-                               exclude_opp=bool(args.fixed_opp))
+                               exclude_opp=bool(args.fixed_opp), mix=mix)
         seed_base += args.n_envs * 1000
 
         obs_t = torch.tensor(pool["obs"], dtype=torch.float32)

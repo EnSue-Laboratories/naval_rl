@@ -429,7 +429,7 @@ def test_damage_control_halves_fire_duration():
 
 def test_part_damage_effects_and_repair():
     from naval.env import OBS_DIM
-    assert OBS_DIM == 125
+    assert OBS_DIM == 133
     env = _world_env(450.0, fire_chance=0.0, detonation_chance=0.0)
     s0 = env._world.ships["ship_0"]
     hold = np.array([1, 1, 1, 0, 0])
@@ -1042,7 +1042,7 @@ def test_init_adapter_pads_inputs_and_adds_a_hold_biased_launch_head():
         old[k] = torch.randn(256, 88)
     fitted, notes = adapt_state_dict(old, dst)
     new.load_state_dict(fitted)
-    assert fitted["trunk.0.weight"].shape == (256, 125)
+    assert fitted["trunk.0.weight"].shape == (256, 133)
     assert torch.equal(fitted["trunk.0.weight"][:, :88], old["trunk.0.weight"])
     assert torch.all(fitted["trunk.0.weight"][:, 88:] == 0)
     for h in (5, 6):
@@ -1050,7 +1050,7 @@ def test_init_adapter_pads_inputs_and_adds_a_hold_biased_launch_head():
         assert b[0] == 2.0 and all(x <= -2.0 for x in b[1:])     # starts on "hold"
         assert torch.all(fitted[f"policy_heads.{h}.weight"] == 0)
     assert len(notes) == 4
-    obs = torch.zeros(4, 125)
+    obs = torch.zeros(4, 133)
     for h in (5, 6):
         probs = torch.softmax(new.policy_heads[h](new.trunk(obs)), -1)
         assert torch.all(probs[:, 0] > 0.97)
@@ -1399,7 +1399,7 @@ def test_adapter_loads_a_torpedo_era_checkpoint():
     assert torch.equal(fitted["trunk.0.weight"][:, :107], old["trunk.0.weight"])
     assert torch.all(fitted["trunk.0.weight"][:, 107:] == 0)
     assert torch.equal(fitted["policy_heads.5.bias"], old["policy_heads.5.bias"])
-    probs = torch.softmax(new.policy_heads[6](new.trunk(torch.randn(8, 125))), -1)
+    probs = torch.softmax(new.policy_heads[6](new.trunk(torch.randn(8, 133))), -1)
     assert torch.all(probs[:, 0] > 0.97)
 
 
@@ -1898,3 +1898,218 @@ def test_collect_logs_win_rate_per_starting_side():
     _, st = collect(envs, 0, pol, pol, 80, 0.99, 0.95)
     assert st["episodes_west"] > 0 and st["episodes_east"] > 0
     assert 0.0 <= st["policy_win_rate_west"] <= 1.0 and 0.0 <= st["policy_win_rate_east"] <= 1.0
+
+
+# ---------------------------------------------------------------------------
+# 猫猫号 (submarine) + nuclear missile
+# ---------------------------------------------------------------------------
+SUB_HOLD = np.array([1, 1, 1, 0, 0, 0, 0])
+SUB_DIVE = np.array([1, 1, 1, 0, 1, 0, 0])      # "fire" = be submerged
+SUB_NUKE = np.array([1, 1, 1, 4, 0, 0, 0])      # range level 4 = nuke key
+
+
+def _sub_env(gap, opp="cruiser", **cfg_kw):
+    cfg_kw.setdefault("part_damage", False)
+    cfg_kw.setdefault("fire_chance", 0.0)
+    cfg_kw.setdefault("detonation_chance", 0.0)
+    cfg_kw.setdefault("ciws_surface_range", 0.0)
+    cfg_kw.setdefault("missile_min_range", 0.0)
+    return _class_env(gap, {"ship_0": "submarine", "ship_1": opp}, **cfg_kw)
+
+
+def _run(env, n, a0, a1=SUB_HOLD):
+    for _ in range(n):
+        env.step({"ship_0": a0, "ship_1": a1})
+
+
+def test_submarine_class_stats():
+    from naval.ships import get_class, knots_to_px
+    cfg = MatchConfig()
+    st = get_class("submarine").stats(cfg)
+    assert st["max_hp"] == 600.0 and st["vls_cells"] == 40 and st["missile_damage"] == 100.0
+    assert len(st["torpedo_tubes"]) == 16 and st["torpedo_tubes"][1] == 22.5
+    assert st["submarine"] and not st["interceptors"] and st["nukes"] == 1
+    assert st["thrust_submerged"] == pytest.approx(knots_to_px(8.0) * cfg.drag)
+    assert st["radar_range"] == 700.0 and st["sonar_range"] == 400.0
+
+
+def test_submarine_dives_in_5s_visible_until_then_and_surfaces():
+    env = _sub_env(600.0)
+    w = env._world
+    s = w.ships["ship_0"]
+    env.step({"ship_0": SUB_DIVE, "ship_1": SUB_HOLD})
+    assert not s.submerged and s.dive_t > 0 and w.can_see("ship_1", "ship_0")
+    _run(env, 48, SUB_DIVE)
+    assert not s.submerged                       # 4.9 s: still on the surface
+    _run(env, 2, SUB_DIVE)
+    assert s.submerged and not w.can_see("ship_1", "ship_0")   # 600 px > sonar 300
+    assert w.lock_target("ship_1") is None
+    obs, *_ = env.step({"ship_0": SUB_DIVE, "ship_1": SUB_HOLD})
+    from naval.env import _SUB_BASE
+    assert obs["ship_0"][_SUB_BASE] == 1.0 and obs["ship_1"][12] == 0.0
+    # surfacing: seen again at once, missiles only after the 5 s switch
+    env.step({"ship_0": SUB_HOLD, "ship_1": SUB_HOLD})
+    assert not s.submerged and s.dive_t > 0 and w.can_see("ship_1", "ship_0")
+    assert not s.surfaced_steady
+    _run(env, 50, SUB_HOLD)
+    assert s.surfaced_steady
+    # a dive can be called off half way
+    _run(env, 20, SUB_DIVE)
+    env.step({"ship_0": SUB_HOLD, "ship_1": SUB_HOLD})
+    assert s.dive_t == 0.0 and not s.submerged
+    assert any(e["type"] == "dive_abort" for e in w.event_log)
+
+
+def test_submerged_submarine_seen_only_by_sonar():
+    from naval.env import _SUB_BASE
+    env = _sub_env(250.0)          # inside the cruiser's 300 px sonar
+    _run(env, 51, SUB_DIVE)
+    w = env._world
+    assert w.ships["ship_0"].submerged and w.can_see("ship_1", "ship_0")
+    obs, *_ = env.step({"ship_0": SUB_DIVE, "ship_1": SUB_HOLD})
+    assert obs["ship_1"][12] == 1.0 and obs["ship_1"][_SUB_BASE + 2] == 1.0
+    assert w.lock_target("ship_1") is None       # seen, but no missile lock
+    env = _sub_env(100.0, opp="patrol")          # no sonar: never, even this close
+    _run(env, 51, SUB_DIVE)
+    assert not env._world.can_see("ship_1", "ship_0")
+    # submerged, the sub itself sees only by sonar (400 px)
+    env = _sub_env(500.0)
+    _run(env, 51, SUB_DIVE)
+    s = env._world.ships["ship_0"]
+    assert s.sight(env.cfg) == 400.0 and not env._world.can_see("ship_0", "ship_1")
+
+
+def test_shells_and_missiles_cannot_hit_a_submerged_sub_torpedoes_can():
+    from naval.world import Missile, Shell, Torpedo
+    env = _sub_env(400.0)
+    _run(env, 51, SUB_DIVE)
+    w = env._world
+    s = w.ships["ship_0"]
+    w.shells.append(Shell("ship_1", s.x, s.y + 1, 0.0, -1.0, s.x, s.y, 0.05, damage=30.0))
+    w._missile_id += 1
+    w.missiles.append(Missile(w._missile_id, "ship_1", "missile", s.x + 50, s.y, math.pi,
+                              190.0, 1.2, 12.0, target="ship_0", damage=150.0))
+    env.step({"ship_0": SUB_DIVE, "ship_1": SUB_HOLD})
+    assert s.hp == s.max_hp
+    assert any(e["type"] == "missile_end" and e["reason"] == "target_lost"
+               for e in w.event_log)
+    w._torp_id += 1
+    w.torpedoes.append(Torpedo(w._torp_id, "ship_1", s.x + 12, s.y, math.pi, 20.0))
+    env.step({"ship_0": SUB_DIVE, "ship_1": SUB_HOLD})
+    assert s.hp < s.max_hp and any(e["type"] == "torpedo_hit" for e in w.event_log)
+
+
+def test_submarine_missiles_surfaced_only_salvo_40_and_dive_aborts():
+    env = _sub_env(500.0, opp="patrol")
+    w = env._world
+    s = w.ships["ship_0"]
+    big = np.array([1, 1, 1, 0, 0, 0, 7])        # the "90" option = empty the 40 cells
+    env.step({"ship_0": big, "ship_1": SUB_HOLD})
+    assert s.salvo_n == 40 and s.vls_left == pytest.approx(40 * 2.5)
+    assert sum(e["type"] == "missile_launch" for e in w.event_log) == 1
+    _run(env, 8, SUB_HOLD)
+    n = sum(e["type"] == "missile_launch" for e in w.event_log)
+    assert n == 2                                # rippled 0.8 s apart
+    env.step({"ship_0": SUB_DIVE, "ship_1": SUB_HOLD})   # start diving: salvo over
+    assert s.salvo_left == 0
+    _run(env, 20, SUB_DIVE)
+    assert sum(e["type"] == "missile_launch" for e in w.event_log) == n
+    # submerged: the missile key does nothing
+    env = _sub_env(500.0, opp="patrol")
+    _run(env, 51, SUB_DIVE)
+    env.step({"ship_0": np.array([1, 1, 1, 0, 1, 0, 1]), "ship_1": SUB_HOLD})
+    assert not any(e["type"] == "missile_launch" for e in env._world.event_log)
+
+
+def test_submarine_has_no_interceptors():
+    from naval.world import Missile
+    env = _sub_env(500.0)
+    w = env._world
+    w._missile_id += 1
+    w.missiles.append(Missile(w._missile_id, "ship_1", "missile", 300.0, 500.0, math.pi,
+                              190.0, 1.2, 12.0, target="ship_0"))
+    env.step({"ship_0": SUB_HOLD, "ship_1": SUB_HOLD})
+    assert not any(e["type"] == "intercept_launch" and e["agent"] == "ship_0"
+                   for e in w.event_log)
+
+
+def test_nuke_prep_warning_launch_and_alert_in_obs():
+    from naval.env import _SUB_BASE
+    env = _sub_env(600.0, opp="patrol")
+    w = env._world
+    s = w.ships["ship_0"]
+    obs, *_ = env.step({"ship_0": SUB_NUKE, "ship_1": SUB_HOLD})
+    assert s.nuke_prep_t > 0 and any(e["type"] == "nuke_warning" for e in w.event_log)
+    assert obs["ship_1"][_SUB_BASE + 3] == 1.0              # the enemy is warned ...
+    # ... and where it comes from (ship_1 starts east: mirrored, so +dx)
+    assert obs["ship_1"][_SUB_BASE + 4] == pytest.approx(600.0 / 450.0, abs=0.02)
+    assert obs["ship_0"][_SUB_BASE + 7] > 0.9 and obs["ship_0"][_SUB_BASE + 3] == 0.0
+    _run(env, 151, SUB_HOLD)
+    assert any(e["type"] == "nuke_launch" for e in w.event_log) and s.nukes_left == 0
+    obs, *_ = env.step({"ship_0": SUB_HOLD, "ship_1": SUB_HOLD})
+    assert obs["ship_1"][_SUB_BASE + 3] == 1.0
+    # a second nuke key does nothing (one per match)
+    env.step({"ship_0": SUB_NUKE, "ship_1": SUB_HOLD})
+    assert s.nuke_prep_t == 0.0
+    # diving during the preparation calls it off and keeps the nuke
+    env = _sub_env(600.0, opp="patrol")
+    env.step({"ship_0": SUB_NUKE, "ship_1": SUB_HOLD})
+    env.step({"ship_0": SUB_DIVE, "ship_1": SUB_HOLD})
+    s2 = env._world.ships["ship_0"]
+    assert s2.nuke_prep_t == 0.0 and s2.nukes_left == 1
+    assert any(e["type"] == "nuke_abort" for e in env._world.event_log)
+
+
+def test_nuke_blast_hits_everyone_linear_half_submerged_no_self_credit():
+    from naval.world import Missile
+    env = _sub_env(200.0, opp="patrol")
+    w = env._world
+    sub, pat = w.ships["ship_0"], w.ships["ship_1"]
+    pat.max_hp = pat.hp = 5000.0
+    sub.max_hp = sub.hp = 5000.0
+    m = Missile(99, "ship_0", "nuke", 0, 0, 0, 190.0, 1.2, 12.0, target="ship_1")
+    ev, dealt, taken, dead = [], {"ship_0": 0.0, "ship_1": 0.0}, \
+        {"ship_0": 0.0, "ship_1": 0.0}, set()
+    w._detonate_nuke(m, pat.x, pat.y, "hit", ev, dealt, taken, dead)
+    assert taken["ship_1"] == pytest.approx(800.0)              # ground zero
+    assert taken["ship_0"] == pytest.approx(800.0 * (1 - 200.0 / 250.0))   # 200 px away
+    assert dealt["ship_0"] == pytest.approx(800.0)              # own damage not credited
+    sub.submerged = True
+    taken = {"ship_0": 0.0, "ship_1": 0.0}
+    w._detonate_nuke(m, pat.x, pat.y, "hit", ev, dealt, taken, dead)
+    assert taken["ship_0"] == pytest.approx(0.5 * 800.0 * 0.2)
+    far = {"ship_0": 0.0, "ship_1": 0.0}
+    w._detonate_nuke(m, pat.x + 400.0, pat.y, "hit", ev, {"ship_0": 0.0, "ship_1": 0.0},
+                     far, dead)
+    assert far == {"ship_0": 0.0, "ship_1": 0.0}
+
+
+def test_intercepted_nuke_still_detonates():
+    from naval.world import Missile
+    env = _sub_env(600.0, opp="cruiser", intercept_p=1.0)
+    w = env._world
+    cr = w.ships["ship_1"]
+    w._missile_id += 1
+    w.missiles.append(Missile(w._missile_id, "ship_0", "nuke", cr.x - 380.0, cr.y, 0.0,
+                              190.0, 1.2, 12.0, target="ship_1", damage=800.0))
+    for _ in range(30):
+        env.step({"ship_0": SUB_HOLD, "ship_1": SUB_HOLD})
+        if any(e["type"] == "nuke_detonation" for e in w.event_log):
+            break
+    det = [e for e in w.event_log if e["type"] == "nuke_detonation"]
+    assert det and det[0]["how"] == "intercepted"
+    d = math.hypot(det[0]["x"] - cr.x, det[0]["y"] - cr.y)
+    if d < env.cfg.nuke_radius:
+        assert cr.hp < cr.max_hp
+
+
+def test_submarine_mirror_symmetry_of_new_fields():
+    from naval.env import _SUB_BASE
+    cfg = MatchConfig(spawn_margin=200.0, part_damage=False)
+    for swap in (False, True):
+        env = NavalParallelEnv(cfg, record_replays=False)
+        env.reset(seed=1, options={"classes": {"ship_0": "submarine", "ship_1": "submarine"},
+                                   "swap_sides": swap})
+        obs, *_ = env.step({"ship_0": SUB_NUKE, "ship_1": SUB_NUKE})
+        assert np.allclose(obs["ship_0"], obs["ship_1"], atol=1e-5)
+        assert obs["ship_0"][_SUB_BASE + 3] == 1.0 and obs["ship_0"][_SUB_BASE + 4] > 0.0

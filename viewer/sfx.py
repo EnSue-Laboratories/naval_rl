@@ -150,6 +150,10 @@ def tick_sounds(tick: dict, small_gun: Iterable[str] = ()) -> List[str]:
         names.append("torpedo")
     if "detonation" in types or "sink" in types or "missile_hit" in types:
         names.append("big")       # a missile warhead booms like a magazine
+    if "nuke_detonation" in types:
+        names += ["big", "big", "torpedo"]   # 核爆: stacked deep booms
+    if "nuke_launch" in types:
+        names.append("missile_launch")
     if "ignite" in types:
         names.append("crackle")
     if "part_damage" in types:

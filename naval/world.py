@@ -134,6 +134,8 @@ class Ship:
         "vls_cells", "vls_left", "intercept_left", "salvo_left", "salvo_t", "salvo_target", "salvo_n",
         "interceptors_left", "calibre_mm", "ciws_left", "sonar_range", "telescope",
         "rangefinder", "fire_control_arc", "armor", "sec", "sec_reload_t", "missile_damage", "vls_per_missile",
+        "interceptors", "submarine", "submerged", "dive_t", "dive_dir", "thrust_submerged",
+        "nukes_left", "nuke_prep_t",
     )
 
     def __init__(self, agent: str, stats: Dict, x: float, y: float, heading: float,
@@ -218,15 +220,33 @@ class Ship:
         self.sec_reload_t = 0.0
         self.missile_damage: float = float(stats.get("missile_damage", 150.0))
         self.vls_per_missile: float = float(stats.get("vls_per_missile", 2.5))
+        self.interceptors: bool = bool(stats.get("interceptors", True))
+        # submarine: submerged state, dive / surface switch in progress
+        # (dive_t s left; dive_dir +1 diving, -1 surfacing), nuclear missile
+        self.submarine: bool = bool(stats.get("submarine", False))
+        self.submerged = False
+        self.dive_t = 0.0
+        self.dive_dir = 0
+        self.thrust_submerged: float = float(stats.get("thrust_submerged", stats["thrust"]))
+        self.nukes_left: int = int(stats.get("nukes", 0))
+        self.nuke_prep_t = 0.0       # s of launch preparation left (0 = none)
 
     @property
     def has_vls(self) -> bool:
         return self.vls_cells > 0
 
+    @property
+    def surfaced_steady(self) -> bool:
+        """On the surface and not switching (a submarine can launch missiles
+        only then; any other ship always is)."""
+        return not self.submerged and self.dive_t <= 0.0
+
     def sight(self, cfg) -> float:
         """Detection radius for surface ships: the whole map with a satellite
         link, else radar, or only the visual range while it is down (or for
         a ship without radar)."""
+        if self.submarine and self.submerged:
+            return self.sonar_range        # under water: sonar only
         if self.satellite:
             return math.hypot(cfg.map_size, cfg.map_size)
         eyes = max(cfg.visual_range, self.telescope)
@@ -271,7 +291,7 @@ class Ship:
         k = 0.5 if self.parts["engine"] > 0.0 else 1.0
         if self.parts["flooding"] > 0.0:
             k *= 0.8
-        return self.thrust * k
+        return (self.thrust_submerged if self.submerged else self.thrust) * k
 
 
 class World:
@@ -380,13 +400,16 @@ class World:
                     events.append({"type": "torpedo_launch", "agent": a, "id": tp.id,
                                    "tube": k, "x": round(tx, 2), "y": round(ty, 2),
                                    "heading": round(tp.heading, 4)})
+            if s.submarine:
+                self._step_dive(a, s, fire == 1, s.range_level == RANGE_LEVELS - 1, dt, events)
             # VLS: one salvo per launch, only at an enemy in sight (lock)
             if s.has_vls:
                 left = s.vls_left - dt
                 s.vls_left = left if left > 1e-6 else 0.0
                 left = s.intercept_left - dt
                 s.intercept_left = left if left > 1e-6 else 0.0
-                if fire_msl >= 1 and s.vls_left <= 0.0 and s.salvo_left == 0:
+                if (fire_msl >= 1 and s.vls_left <= 0.0 and s.salvo_left == 0
+                        and s.surfaced_steady):
                     tgt = self.lock_target(a)
                     if tgt is not None and self._too_close(a, tgt):
                         tgt = None          # inside the missile minimum range: no launch
@@ -401,8 +424,10 @@ class World:
                     s.salvo_t -= dt
                     tgt = s.salvo_target
                     if tgt not in self.ships or self.ships[tgt].dead \
-                            or self.lock_target(a) != tgt or self._too_close(a, tgt):
+                            or self.lock_target(a) != tgt or self._too_close(a, tgt) \
+                            or not s.surfaced_steady:
                         s.salvo_left = 0             # target gone / lock lost / too close
+                                                     # / the submarine dives
                     elif s.salvo_t <= 1e-9:
                         ts = self.ships[tgt]
                         n = max(1, s.salvo_n)
@@ -435,6 +460,111 @@ class World:
                 "damage_taken": taken, "newly_dead": newly_dead}
 
     # ------------------------------------------------------------------
+    def _step_dive(self, a: str, s: "Ship", want_down: bool, want_nuke: bool, dt: float,
+                   events: List[dict]) -> None:
+        """Submarine: dive / surface switch (``cfg.dive_time``; it counts as
+        surfaced until a dive completes, and a dive can be called off) and
+        the nuclear missile's launch preparation."""
+        cfg = self.cfg
+        if s.dive_t > 0.0:
+            if s.dive_dir > 0 and not want_down:          # call the dive off
+                s.dive_t, s.dive_dir = 0.0, 0
+                events.append({"type": "dive_abort", "agent": a, "x": s.x, "y": s.y})
+            else:
+                s.dive_t = max(0.0, s.dive_t - dt)
+                if s.dive_t <= 1e-9:
+                    s.dive_t = 0.0
+                    if s.dive_dir > 0:
+                        s.submerged = True
+                        events.append({"type": "submerged", "agent": a, "x": s.x, "y": s.y})
+                    else:
+                        events.append({"type": "surfaced", "agent": a, "x": s.x, "y": s.y})
+                    s.dive_dir = 0
+        elif want_down and not s.submerged:
+            s.dive_t, s.dive_dir = cfg.dive_time, 1
+            events.append({"type": "dive", "agent": a, "x": s.x, "y": s.y})
+        elif not want_down and s.submerged:
+            s.submerged = False                           # seen again from now on
+            s.dive_t, s.dive_dir = cfg.dive_time, -1
+            events.append({"type": "surface", "agent": a, "x": s.x, "y": s.y})
+        # nuclear missile: 15 s of preparation (everyone is warned), surfaced
+        if s.nuke_prep_t > 0.0:
+            if not s.surfaced_steady:
+                s.nuke_prep_t = 0.0
+                events.append({"type": "nuke_abort", "agent": a, "reason": "dived",
+                               "x": s.x, "y": s.y})
+                return
+            s.nuke_prep_t = max(0.0, s.nuke_prep_t - dt)
+            if s.nuke_prep_t <= 1e-9:
+                s.nuke_prep_t = 0.0
+                tgt = self.lock_target(a)
+                if tgt is None:
+                    events.append({"type": "nuke_abort", "agent": a, "reason": "no_lock",
+                                   "x": s.x, "y": s.y})
+                    return
+                ts = self.ships[tgt]
+                self._missile_id += 1
+                m = Missile(self._missile_id, a, "nuke", s.x, s.y,
+                            math.atan2(ts.y - s.y, ts.x - s.x), cfg.missile_speed,
+                            cfg.missile_turn_rate, cfg.missile_max_flight, target=tgt,
+                            damage=cfg.nuke_damage)
+                self.missiles.append(m)
+                s.nukes_left -= 1
+                events.append({"type": "nuke_launch", "agent": a, "id": m.id, "target": tgt,
+                               "x": round(s.x, 2), "y": round(s.y, 2)})
+        elif (want_nuke and s.nukes_left > 0 and s.surfaced_steady
+              and self.lock_target(a) is not None):
+            s.nuke_prep_t = cfg.nuke_prep
+            events.append({"type": "nuke_warning", "agent": a,
+                           "x": round(s.x, 2), "y": round(s.y, 2)})
+
+    def nuke_threat(self, a: str):
+        """(alert, x, y) of the nuclear threat to ``a``: an enemy nuke being
+        prepared (at its launcher) or in flight (map-wide warning), else None."""
+        s = self.ships[a]
+        for m in self.missiles:
+            if m.kind == "nuke" and self.ships[m.owner].team != s.team:
+                return m.x, m.y
+        for b, o in self.ships.items():
+            if o.team != s.team and not o.dead and o.nuke_prep_t > 0.0:
+                return o.x, o.y
+        return None
+
+    def _detonate_nuke(self, m: "Missile", x: float, y: float, how: str, events: List[dict],
+                       dealt: Dict[str, float], taken: Dict[str, float],
+                       newly_dead: Set[str]) -> None:
+        """核爆: every live ship within ``nuke_radius`` (friend, foe and the
+        launcher) takes ``nuke_damage`` x (1 - d / radius), half if submerged."""
+        cfg = self.cfg
+        events.append({"type": "nuke_detonation", "agent": m.owner, "id": m.id, "how": how,
+                       "x": round(x, 2), "y": round(y, 2), "radius": cfg.nuke_radius})
+        for t_a, ts in self.ships.items():
+            if ts.dead:
+                continue
+            d = math.hypot(ts.x - x, ts.y - y)
+            if d >= cfg.nuke_radius:
+                continue
+            dmg = cfg.nuke_damage * (1.0 - d / cfg.nuke_radius)
+            if ts.submerged:
+                dmg *= cfg.nuke_sub_factor
+            before = dealt[m.owner]
+            self._apply_hit(t_a, m.owner, dmg, cfg.missile_effect, ts.x, ts.y, events,
+                            dealt, taken, newly_dead, det_cap=cfg.missile_det_cap,
+                            extra={"weapon": "nuke"})
+            if t_a == m.owner:
+                dealt[m.owner] = before    # hurting yourself is not damage dealt
+
+    def can_see(self, a: str, t: str) -> bool:
+        """Whether ship ``a`` detects ship ``t`` now: within its sight, or
+        -- for a submerged submarine -- only within ``a``'s sonar range."""
+        s, ts = self.ships[a], self.ships[t]
+        if ts.dead or s.dead:
+            return False
+        d = math.hypot(ts.x - s.x, ts.y - s.y)
+        if ts.submerged:
+            return d <= s.sonar_range
+        return d <= s.sight(self.cfg)
+
     def _fire_salvo(self, a: str, s: "Ship", mounts, barrels: int, gap: float,
                     ax: float, ay: float, aim: float, spread: float, range_frac: float,
                     speed: float, damage: float, effect: float, calibre: float,
@@ -608,7 +738,7 @@ class World:
                 continue
             hit_any = False
             for t_a, ts in self.ships.items():
-                if t_a == sh.owner or ts.dead:
+                if t_a == sh.owner or ts.dead or ts.submerged:   # shells pass over a sub
                     continue
                 if _hull_dist(ts, sh.x, sh.y, cfg) <= ts.hull_beam + cfg.splash_radius:
                     hit_any = True
@@ -738,8 +868,8 @@ class World:
         s = self.ships[a]
         best, best_d = None, math.inf
         for t_a, ts in self.ships.items():
-            if t_a == a or ts.dead or ts.team == s.team:
-                continue
+            if t_a == a or ts.dead or ts.team == s.team or ts.submerged:
+                continue                   # no lock on a submerged submarine
             d = math.hypot(ts.x - s.x, ts.y - s.y)
             if d <= s.sight(self.cfg) and d < best_d:
                 best, best_d = t_a, d
@@ -755,12 +885,13 @@ class World:
         # 1) VLS ships fire an interceptor at the nearest enemy missile within
         #    range that nobody chases yet (one per intercept_cooldown)
         for a, s in self.ships.items():
-            if s.dead or not s.has_vls or s.intercept_left > 0.0:
+            if (s.dead or not s.has_vls or not s.interceptors or s.intercept_left > 0.0
+                    or s.submerged):
                 continue
             rng_ = min(cfg.intercept_range, s.sight(cfg))
             cands = sorted(
                 ((math.hypot(m.x - s.x, m.y - s.y), m.id, m) for m in self.missiles
-                 if m.kind == "missile" and not m.chased_by
+                 if m.kind in ("missile", "nuke") and not m.chased_by
                  and self.ships[m.owner].team != s.team),
                 key=lambda p: (p[0], p[1]))
             cands = [m for d, _, m in cands if d <= rng_]
@@ -793,10 +924,29 @@ class World:
             for m in self.missiles:
                 if m.id in gone:
                     continue
+                if m.kind == "nuke":
+                    ts = self.ships.get(m.target)
+                    reason = None
+                    if ts is None or ts.dead:
+                        reason = "target_lost"
+                    else:
+                        m.steer(ts.x, ts.y, h)   # homes even on a submerged sub
+                        if _hull_dist(ts, m.x, m.y, cfg) <= ts.hull_beam + cfg.missile_hit_pad:
+                            reason = "hit"
+                    if reason is None and any(math.hypot(m.x - ix, m.y - iy) < ir
+                                              for ix, iy, ir in cfg.islands):
+                        reason = "island"
+                    if reason is None and m.age >= m.max_flight - 1e-9:
+                        reason = "spent"
+                    if reason:                  # a nuke always goes off where it ends
+                        gone.add(m.id)
+                        self._detonate_nuke(m, m.x, m.y, reason, events, dealt, taken,
+                                            newly_dead)
+                    continue
                 if m.kind == "missile":
                     ts = self.ships.get(m.target)
-                    if ts is None or ts.dead:
-                        gone.add(m.id)
+                    if ts is None or ts.dead or ts.submerged:
+                        gone.add(m.id)          # (a submerged sub breaks the lock)
                         self._missile_end(m, "target_lost", events)
                         continue
                     m.steer(ts.x, ts.y, h)
@@ -837,6 +987,9 @@ class World:
                         if self.rng.random() < cfg.intercept_p:
                             gone.add(tm.id)
                             events.append({"type": "intercept_kill", **ev})
+                            if tm.kind == "nuke":   # shot down: it still goes off here
+                                self._detonate_nuke(tm, tm.x, tm.y, "intercepted", events,
+                                                    dealt, taken, newly_dead)
                         else:
                             tm.chased_by = 0          # free for the next interceptor
                             events.append({"type": "intercept_miss", "reason": "miss", **ev})

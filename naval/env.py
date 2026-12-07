@@ -24,10 +24,16 @@ Action layout — ``MultiDiscrete([3, 3, 3, 5, 2, 2, 2])``::
                    nearest enemy in sight (needs a lock and a ready VLS;
                    classes without VLS ignore it; old 6-int actions = hold)
 
+猫猫号 (submarine, no gun) reuses two inputs: ``fire`` = 1 means "be
+submerged" (dive / surface takes cfg.dive_time) and ``range_level`` = 4 is the
+nuclear key (surfaced + locked: starts the 15 s launch preparation). The turret
+is its periscope / torpedo bearing; ``missile`` options 1..7 fire 1, 2, 4, 8,
+16, 32 or 40 small missiles (capped at its 40 cells), only while surfaced.
+
 World coordinates are y-up (the viewer flips to screen y-down), so a
 positive heading change is counter-clockwise = a left turn.
 
-Observation layout — ``Box(shape=(125,), dtype=float32)``, see ``OBS_DOC``.
+Observation layout — ``Box(shape=(133,), dtype=float32)``, see ``OBS_DOC``.
 New fields are only ever appended at the end, so ``train_ppo.py --init`` can
 pad an older checkpoint's first layer with zero weights.
 """
@@ -74,8 +80,10 @@ OBS_DIM_V1 = (_DIM_SELF + _DIM_TURRET + _DIM_ENEMY
               + 2 * MAX_SHELL_SLOTS * _DIM_SHELL + _DIM_PARTS)  # = 88 (before torpedoes)
 OBS_DIM_V2 = (OBS_DIM_V1 + _DIM_TORP_OWN + MAX_ENEMY_TORPS * _DIM_ETORP
               + MAX_OWN_TORPS * _DIM_OTORP)  # = 107 (before missiles)
-OBS_DIM = (OBS_DIM_V2 + _DIM_VLS + MAX_ENEMY_MISSILES * _DIM_EMSL
-           + MAX_OWN_MISSILES * _DIM_OMSL)  # = 125
+OBS_DIM_V3 = (OBS_DIM_V2 + _DIM_VLS + MAX_ENEMY_MISSILES * _DIM_EMSL
+              + MAX_OWN_MISSILES * _DIM_OMSL)  # = 125 (before submarines)
+_DIM_SUB = 8
+OBS_DIM = OBS_DIM_V3 + _DIM_SUB   # = 133
 
 OBS_DOC = """\
 index  dim  meaning (normalized, float32)
@@ -122,6 +130,14 @@ index  dim  meaning (normalized, float32)
                                                                   (zero-padded)
 121:124 up to MAX_OWN_MISSILES (2) own missiles in flight (newest first),
         (dx, dy) / radar_range                                    (zero-padded)
+125     own submarine submerged (1 = under water; 0 surfaced or switching)
+126     own dive / surface switch time left / dive_time            [0, 1]
+127     detected enemy is a submerged submarine (seen by sonar)    [0, 1]
+128     nuclear alert: an enemy nuke is being prepared or in flight (map-wide) [0, 1]
+129:130 that threat's position (dx, dy) / radar_range: the launcher while it
+        prepares, the nuke once it flies                           (0 without one)
+131     own nuclear missiles left (0 / 1)                          [0, 1]
+132     own nuke launch preparation time left / nuke_prep          [0, 1]
 """
 
 OBS_LOW = np.full(OBS_DIM, -3.0, dtype=np.float32)
@@ -167,6 +183,11 @@ _EMSL_BASE = _VLS_BASE + _DIM_VLS                          # 109: enemy missiles
 _OMSL_BASE = _EMSL_BASE + MAX_ENEMY_MISSILES * _DIM_EMSL   # 121: own missiles
 OBS_LOW[_VLS_BASE:_EMSL_BASE] = 0.0
 OBS_HIGH[_VLS_BASE:_EMSL_BASE] = 1.0
+_SUB_BASE = OBS_DIM_V3                                     # 125: submarine / nuke
+OBS_LOW[_SUB_BASE:_SUB_BASE + 4] = 0.0
+OBS_HIGH[_SUB_BASE:_SUB_BASE + 4] = 1.0
+OBS_LOW[_SUB_BASE + 6:_SUB_BASE + 8] = 0.0
+OBS_HIGH[_SUB_BASE + 6:_SUB_BASE + 8] = 1.0
 
 
 def _mirror_obs(o: np.ndarray) -> np.ndarray:
@@ -194,6 +215,7 @@ def _mirror_obs(o: np.ndarray) -> np.ndarray:
     for k in range(MAX_OWN_MISSILES):
         b = _OMSL_BASE + _DIM_OMSL * k
         o[b] = -o[b]                  # own missile dx
+    o[_SUB_BASE + 4] = -o[_SUB_BASE + 4]   # nuclear threat dx
     return o
 
 
@@ -429,9 +451,8 @@ class NavalParallelEnv(ParallelEnv):
 
     def _enemy_in_sight(self, a: str) -> bool:
         w = self._world
-        s = w.ships[a]
-        e = next(t for k, t in w.ships.items() if k != a)
-        return (not e.dead) and math.hypot(e.x - s.x, e.y - s.y) <= s.sight(self.cfg)
+        enemy = next(k for k in w.ships if k != a)
+        return w.can_see(a, enemy)
 
     def _approach_potential(self, a: str) -> float:
         """Potential for approach shaping: -(px beyond engage_dist) / 100.
@@ -453,7 +474,7 @@ class NavalParallelEnv(ParallelEnv):
         if s.dead or e.dead:
             return 0.0
         d = math.hypot(e.x - s.x, e.y - s.y)
-        if d > s.sight(self.cfg):
+        if not w.can_see(a, next(k for k in w.ships if k != a)):
             return 0.0
         bearing = math.atan2(e.y - s.y, e.x - s.x)
         c = max(0.0, math.cos(bearing - s.turret)) ** 8      # sharp: ~0.5 at 24 deg
@@ -480,7 +501,7 @@ class NavalParallelEnv(ParallelEnv):
         enemy = next(b for b in w.ships if b != a)
         e = w.ships[enemy]
         d = math.hypot(e.x - s.x, e.y - s.y)
-        detected = (not e.dead) and d <= s.sight(cfg)
+        detected = w.can_see(a, enemy)
         o[12] = 1.0 if detected else 0.0
         if detected:
             o[13] = (e.x - s.x) / cfg.radar_range
@@ -556,6 +577,17 @@ class NavalParallelEnv(ParallelEnv):
             b = _OMSL_BASE + _DIM_OMSL * i
             o[b] = (m.x - s.x) / R
             o[b + 1] = (m.y - s.y) / R
+        # submarines and the nuclear missile
+        o[_SUB_BASE] = 1.0 if s.submerged else 0.0
+        o[_SUB_BASE + 1] = s.dive_t / max(cfg.dive_time, 1e-6)
+        o[_SUB_BASE + 2] = 1.0 if (detected and e.submerged) else 0.0
+        threat = w.nuke_threat(a)
+        if threat is not None:
+            o[_SUB_BASE + 3] = 1.0
+            o[_SUB_BASE + 4] = (threat[0] - s.x) / R
+            o[_SUB_BASE + 5] = (threat[1] - s.y) / R
+        o[_SUB_BASE + 6] = min(1.0, float(s.nukes_left))
+        o[_SUB_BASE + 7] = s.nuke_prep_t / max(cfg.nuke_prep, 1e-6)
         if self._mirror.get(a):
             o = _mirror_obs(o)
         return np.clip(o, OBS_LOW, OBS_HIGH)
@@ -625,6 +657,12 @@ class NavalParallelEnv(ParallelEnv):
             if s.has_vls:           # seconds until the next missile / interceptor
                 ships[-1]["vls"] = round(s.vls_left, 2)
                 ships[-1]["intercept"] = round(s.intercept_left, 2)
+            if s.submarine:         # under water / switching / nuke preparation
+                ships[-1]["submerged"] = s.submerged
+                ships[-1]["dive"] = round(s.dive_t, 2)
+                ships[-1]["dive_dir"] = s.dive_dir
+                ships[-1]["nuke_prep"] = round(s.nuke_prep_t, 2)
+                ships[-1]["nukes"] = s.nukes_left
         shells = [
             {"owner": sh.owner, "x": round(sh.x, 2), "y": round(sh.y, 2),
              "vx": round(sh.vx, 2), "vy": round(sh.vy, 2),
