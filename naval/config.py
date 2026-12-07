@@ -176,11 +176,16 @@ DIVE_TIME = 5.0                # s per dive or surface
 # Nuke: one per match, launched surfaced + locked after NUKE_PREP s of
 # preparation (a map-wide warning); flies like a missile, can be intercepted
 # -- and detonates anyway where it is stopped (wpd: 核导弹拦截了也会炸).
-# Blast: NUKE_DAMAGE at the centre falling linearly to 0 at NUKE_RADIUS, to
-# EVERY ship (friend, foe, the launcher); submerged ships take NUKE_SUB_FACTOR.
+# Blast (wpd, option A: percentage of max HP): every ship (friend, foe, the
+# launcher) within NUKE_KILL_RADIUS takes 100 % of its MAX HP (a sure sink,
+# even the 10000 HP steam ship); from there to NUKE_RADIUS the share falls
+# linearly to 0 %. Submerged ships take NUKE_SUB_FACTOR of that.
+# NUKE_MODE "abs" keeps the old v1 blast (NUKE_DAMAGE x (1 - d / NUKE_RADIUS)).
 NUKE_PREP = 15.0               # s
-NUKE_RADIUS = 250.0            # px
-NUKE_DAMAGE = 800.0
+NUKE_MODE = "pct"
+NUKE_KILL_RADIUS = 150.0       # px: 100 % max HP inside
+NUKE_RADIUS = 400.0            # px: 0 % at the edge
+NUKE_DAMAGE = 800.0            # "abs" mode only
 NUKE_SUB_FACTOR = 0.5
 
 # ---- sonar 声呐 --------------------------------------------------------------
@@ -299,6 +304,8 @@ class MatchConfig:
     dive_time: float = DIVE_TIME
     nuke_prep: float = NUKE_PREP
     nuke_radius: float = NUKE_RADIUS
+    nuke_kill_radius: float = NUKE_KILL_RADIUS
+    nuke_mode: str = NUKE_MODE
     nuke_damage: float = NUKE_DAMAGE
     nuke_sub_factor: float = NUKE_SUB_FACTOR
 

@@ -531,17 +531,27 @@ class World:
                        dealt: Dict[str, float], taken: Dict[str, float],
                        newly_dead: Set[str]) -> None:
         """核爆: every live ship within ``nuke_radius`` (friend, foe and the
-        launcher) takes ``nuke_damage`` x (1 - d / radius), half if submerged."""
+        launcher) is hit. "pct" mode (default, wpd option A): 100 % of its max
+        HP inside ``nuke_kill_radius``, then linearly down to 0 % at
+        ``nuke_radius``. "abs" mode (v1): ``nuke_damage`` x (1 - d / radius).
+        Submerged ships take ``nuke_sub_factor`` of it."""
         cfg = self.cfg
         events.append({"type": "nuke_detonation", "agent": m.owner, "id": m.id, "how": how,
-                       "x": round(x, 2), "y": round(y, 2), "radius": cfg.nuke_radius})
+                       "x": round(x, 2), "y": round(y, 2), "radius": cfg.nuke_radius,
+                       "kill_radius": (cfg.nuke_kill_radius if cfg.nuke_mode == "pct"
+                                       else 0.0)})
         for t_a, ts in self.ships.items():
             if ts.dead:
                 continue
             d = math.hypot(ts.x - x, ts.y - y)
             if d >= cfg.nuke_radius:
                 continue
-            dmg = cfg.nuke_damage * (1.0 - d / cfg.nuke_radius)
+            if cfg.nuke_mode == "pct":
+                k = cfg.nuke_kill_radius
+                frac = 1.0 if d <= k else 1.0 - (d - k) / max(1e-9, cfg.nuke_radius - k)
+                dmg = ts.max_hp * frac
+            else:
+                dmg = cfg.nuke_damage * (1.0 - d / cfg.nuke_radius)
             if ts.submerged:
                 dmg *= cfg.nuke_sub_factor
             before = dealt[m.owner]

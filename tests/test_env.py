@@ -2060,8 +2060,9 @@ def test_nuke_prep_warning_launch_and_alert_in_obs():
 
 
 def test_nuke_blast_hits_everyone_linear_half_submerged_no_self_credit():
+    """v1 "abs" blast (kept as an option): 800 at ground zero, linear to 0."""
     from naval.world import Missile
-    env = _sub_env(200.0, opp="patrol")
+    env = _sub_env(200.0, opp="patrol", nuke_mode="abs", nuke_radius=250.0)
     w = env._world
     sub, pat = w.ships["ship_0"], w.ships["ship_1"]
     pat.max_hp = pat.hp = 5000.0
@@ -2081,6 +2082,38 @@ def test_nuke_blast_hits_everyone_linear_half_submerged_no_self_credit():
     w._detonate_nuke(m, pat.x + 400.0, pat.y, "hit", ev, {"ship_0": 0.0, "ship_1": 0.0},
                      far, dead)
     assert far == {"ship_0": 0.0, "ship_1": 0.0}
+
+
+def test_nuke_pct_blast_is_share_of_max_hp():
+    """Default "pct" blast (wpd option A): 100 % max HP within 150 px (sinks even
+    the 10000 HP steam ship), linear to 0 % at 400 px; submerged half; self hit."""
+    from naval.world import Missile
+    env = _sub_env(300.0, opp="steam")
+    w = env._world
+    assert (env.cfg.nuke_mode, env.cfg.nuke_kill_radius, env.cfg.nuke_radius) == \
+        ("pct", 150.0, 400.0)
+    sub, st = w.ships["ship_0"], w.ships["ship_1"]
+    m = Missile(99, "ship_0", "nuke", 0, 0, 0, 190.0, 1.2, 12.0, target="ship_1")
+    ev, dealt, taken, dead = [], {"ship_0": 0.0, "ship_1": 0.0}, \
+        {"ship_0": 0.0, "ship_1": 0.0}, set()
+    w._detonate_nuke(m, st.x + 100.0, st.y, "hit", ev, dealt, taken, dead)   # 100 px
+    assert taken["ship_1"] == pytest.approx(10000.0) and "ship_1" in dead
+    d_sub = math.hypot(sub.x - st.x - 100.0, sub.y - st.y)
+    frac = max(0.0, min(1.0, 1.0 - (d_sub - 150.0) / 250.0)) if d_sub > 150 else 1.0
+    assert taken["ship_0"] == pytest.approx(sub.max_hp * frac if d_sub < 400 else 0.0)
+    det = [e for e in ev if e["type"] == "nuke_detonation"][0]
+    assert det["radius"] == 400.0 and det["kill_radius"] == 150.0
+    # 275 px out: half of max HP; submerged: a quarter
+    env = _sub_env(300.0, opp="patrol")
+    w = env._world
+    pat = w.ships["ship_1"]
+    for sub_down, share in ((False, 0.5), (True, 0.25)):
+        pat.hp = pat.max_hp
+        pat.submerged = sub_down
+        t = {"ship_0": 0.0, "ship_1": 0.0}
+        w._detonate_nuke(m, pat.x + 275.0, pat.y, "hit", [], {"ship_0": 0.0, "ship_1": 0.0},
+                         t, set())
+        assert t["ship_1"] == pytest.approx(pat.max_hp * share)
 
 
 def test_intercepted_nuke_still_detonates():

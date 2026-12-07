@@ -903,24 +903,31 @@ class Viewer:
                 f = age / NUKE_TICKS
                 x, y = P(ev["x"], ev["y"])
                 R = float(ev.get("radius", 250.0)) * scale
+                KR = float(ev.get("kill_radius", 0.0) or 0.0) * scale
                 if age < 4:                              # blinding flash
                     pygame.draw.circle(fx, (255, 255, 240, 230 - 50 * age), (int(x), int(y)),
                                        int(R * (0.4 + 0.2 * age)))
                 ring = min(1.0, age / 12.0)              # shock ring
+                if KR > 0 and age < 60:                   # sure-kill zone (100 % max HP)
+                    pygame.draw.circle(fx, (255, 60, 40, int(90 * (1 - age / 60))),
+                                       (int(x), int(y)), int(KR * min(1.0, age / 8.0)))
+                    pygame.draw.circle(fx, (255, 90, 60, int(200 * (1 - age / 60))),
+                                       (int(x), int(y)), int(KR * min(1.0, age / 8.0)), 2)
                 if age < 26:
                     pygame.draw.circle(fx, (255, 250, 230, int(220 * (1 - age / 26))),
                                        (int(x), int(y)), int(R * ring), 3)
                     pygame.draw.circle(fx, (255, 140, 60, int(60 * (1 - age / 26))),
                                        (int(x), int(y)), int(R * ring))
-                fb = int(R * 0.28 * (1 - 0.5 * f))       # fireball
+                fb = int((KR or R * 0.6) * 0.45 * (1 - 0.5 * f))   # fireball
                 pygame.draw.circle(fx, (255, 120, 40, int(230 * (1 - f))), (int(x), int(y)), fb)
                 pygame.draw.circle(fx, (255, 230, 140, int(220 * (1 - f))), (int(x), int(y)),
                                    max(2, fb // 2))
-                rise = R * 0.9 * min(1.0, age / 40.0)    # mushroom: stem + cap
-                stem_w = max(3, int(R * 0.08))
+                Rm = KR * 1.6 if KR > 0 else R           # mushroom sized like v1
+                rise = Rm * 0.9 * min(1.0, age / 40.0)   # mushroom: stem + cap
+                stem_w = max(3, int(Rm * 0.08))
                 pygame.draw.line(fx, (150, 130, 120, int(200 * (1 - f))), (x, y),
                                  (x, y - rise), stem_w)
-                cap = int(R * 0.18 + R * 0.25 * min(1.0, age / 40.0))
+                cap = int(Rm * 0.18 + Rm * 0.25 * min(1.0, age / 40.0))
                 r = _rng(ev.get("id", 0), 3)
                 for n in range(14):
                     ang = n / 14 * 6.283
