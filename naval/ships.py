@@ -158,7 +158,7 @@ class ShipClass:
     # cfg.visual_range (0 = plain eyes). Radar, if any, still wins when longer.
     telescope: float = 0.0
     # armour belt: shells below cfg.armor_min_mm calibre do cfg.armor_factor
-    # of their damage (missiles and torpedoes always do full damage)
+    # of their damage (missiles and torpedoes: ``heavy_armor``)
     armor: bool = False
     secondary: Optional[SecondarySpec] = None   # 副炮 (automatic)
     missile_damage: Optional[float] = None      # None: cfg.missile_damage
@@ -171,6 +171,14 @@ class ShipClass:
     # interceptors (auto-fired like the VLS ships', cfg intercept rules)
     point_defense: bool = False
     intercept_stock: int = 0      # 0 = cfg.interceptor_stock (0 = unlimited)
+    # 狗子号 v2 万金油 refit: the missile head becomes 1-5 = medium salvo
+    # (cfg.salvo_options[0..4]), 6 = big-missile pair, 7 = smoke screen
+    big_launchers: int = 0        # big anti-ship missile launchers (0 = none)
+    big_missile_damage: float = 300.0
+    big_cooldown: float = 30.0    # s per launcher after a big launch
+    smoke: int = 0                # smoke screens per match
+    auto_asw: bool = False        # automatic ASW rockets at a detected submerged sub
+    heavy_armor: float = 1.0      # x damage from missiles and torpedoes
     # submarine: dives / surfaces (action "fire" = 1 means "be submerged");
     # submerged top speed, and how many nuclear missiles it carries
     submarine: bool = False
@@ -272,6 +280,12 @@ class ShipClass:
             "interceptors": bool(self.interceptors),
             "point_defense": bool(self.point_defense),
             "intercept_stock": int(self.intercept_stock),
+            "big_launchers": int(self.big_launchers),
+            "big_missile_damage": float(self.big_missile_damage),
+            "big_cooldown": float(self.big_cooldown),
+            "smoke": int(self.smoke),
+            "auto_asw": bool(self.auto_asw),
+            "heavy_armor": float(self.heavy_armor),
             "submarine": bool(self.submarine),
             "thrust_submerged": (knots_to_px(self.submerged_speed_kn) * drag
                                  if self.submerged_speed_kn is not None else st["thrust"]),
@@ -372,7 +386,7 @@ BATTLESHIP = ShipClass(
     name="battleship",
     display_name="狗子号",
     en_name="Goz",
-    max_hp=1200.0,                # > dc_min_hp: damage control
+    max_hp=1500.0,                # v2 (万金油): 1200 -> 1500
     armor=True,                   # shells under 200 mm: half damage
     top_speed_kn=22.0,
     turn_rate=0.7,                # a 270 m hull turns slowly
@@ -411,11 +425,17 @@ BATTLESHIP = ShipClass(
     ),
     radar_range=800.0,            # big radar with lock boxes, not the whole map
     torpedo_tubes=(90.0, -90.0),  # 2 launchers, one per beam (anti-sub later)
-    vls_cells=2,                  # 2 big anti-ship missile launchers
-    missile_damage=300.0,
-    vls_per_missile=15.0,         # each launcher reloads 30 s (2 per 30 s)
-    ciws=4,                       # 4 CIWS, 2 per side
-    sonar_range=250.0,
+    # v2 (万金油, wpd): 32 VLS cells of medium missiles (cfg damage 150,
+    # cfg reload per missile) + interceptors; the 2 big launchers stay
+    vls_cells=32,
+    big_launchers=2,              # missile head 6: the big pair (300 each)
+    big_missile_damage=300.0,
+    big_cooldown=30.0,
+    smoke=3,                      # missile head 7: smoke screen (3 per match)
+    ciws=8,                       # v2: 4 -> 8
+    sonar_range=500.0,            # v2: towed array 250 -> 500
+    auto_asw=True,                # v2: automatic ASW rockets (<= 300 px)
+    heavy_armor=0.7,              # v2: missiles / torpedoes -30 %
 )
 
 # 大靶船 (wpd: 专门挨打的厚血量靶船, 10000 血, 没有武器): a huge unarmed hulk

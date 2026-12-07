@@ -220,6 +220,10 @@ ROCKET_SPEED = 200.0           # px/s
 ROCKET_RADIUS = 50.0           # px
 ROCKET_DAMAGE = 120.0
 ROCKET_COOLDOWN = 15.0         # s
+# smoke screen (狗子号 v2, missile head 7): blocks radar / eye sight lines
+SMOKE_RADIUS = 80.0            # px
+SMOKE_TIME = 30.0              # s
+SMOKE_GAP = 5.0                # s: at least this between two screens of one ship
 
 # ---- sonar 声呐 --------------------------------------------------------------
 # An enemy torpedo is detected within max(TORPEDO_DETECT, own sonar_range);
@@ -370,6 +374,9 @@ class MatchConfig:
     rocket_radius: float = ROCKET_RADIUS
     rocket_damage: float = ROCKET_DAMAGE
     rocket_cooldown: float = ROCKET_COOLDOWN
+    smoke_radius: float = SMOKE_RADIUS
+    smoke_time: float = SMOKE_TIME
+    smoke_gap: float = SMOKE_GAP
 
     ciws_range: float = CIWS_RANGE
     ciws_guard: float = CIWS_GUARD

@@ -108,7 +108,10 @@ OBS_DIM_V7 = OBS_DIM_V6 + _DIM_PROFILE   # = 229
 # primary enemy's threat range (sight or weapon reach) / radar_range, the
 # margin (distance - threat range) / radar_range, radar + missile ship flag
 _DIM_THREAT = 3
-OBS_DIM = OBS_DIM_V7 + _DIM_THREAT     # = 232
+OBS_DIM_V8 = OBS_DIM_V7 + _DIM_THREAT  # = 232
+# v9 (狗子号 v2 万金油): big launchers loaded, smoke left, inside smoke
+_DIM_V2 = 3
+OBS_DIM = OBS_DIM_V8 + _DIM_V2         # = 235
 SEARCH_GRID = 8                       # map split into SEARCH_GRID^2 cells for search memory
 
 OBS_DOC = """\
@@ -192,6 +195,9 @@ index  dim  meaning (normalized, float32)
         sub: sight or weapon reach) / radar_range (0 until identified)
 230     (distance - that threat range) / radar_range (0 until identified)
 231     primary enemy is a radar + missile ship (VLS)                [0, 1]
+232     v9 (狗子号 v2): share of big-missile launchers loaded          [0, 1]
+233     smoke screens left / 3                                       [0, 1]
+234     own ship inside a smoke screen                               [0, 1]
 """
 
 OBS_LOW = np.full(OBS_DIM, -3.0, dtype=np.float32)
@@ -262,6 +268,9 @@ OBS_LOW[_THREAT_BASE:_THREAT_BASE + 2] = -3.0
 OBS_HIGH[_THREAT_BASE:_THREAT_BASE + 2] = 3.0
 OBS_LOW[_THREAT_BASE + 2] = 0.0
 OBS_HIGH[_THREAT_BASE + 2] = 1.0
+_V2_BASE = OBS_DIM_V8                                      # 232: 狗子号 v2 kit
+OBS_LOW[_V2_BASE:_V2_BASE + 3] = 0.0
+OBS_HIGH[_V2_BASE:_V2_BASE + 3] = 1.0
 for _k in range(FLEET_SLOTS):
     _b = _FLEET_BASE + _DIM_FLEET * _k
     OBS_LOW[_b:_b + 2] = 0.0
@@ -958,6 +967,14 @@ class NavalParallelEnv(ParallelEnv):
             o[_THREAT_BASE] = tr / R
             o[_THREAT_BASE + 1] = (math.hypot(e.x - s.x, e.y - s.y) - tr) / R
             o[_THREAT_BASE + 2] = 1.0 if (e.has_vls and not e.submarine) else 0.0
+        if s.big_launchers > 0:                           # v9: 狗子号 v2 kit
+            o[_V2_BASE] = sum(1 for v in s.big_left if v <= 0.0) / s.big_launchers
+        if s.v2_head:
+            o[_V2_BASE + 1] = min(1.0, s.smoke_left / 3.0)
+        for sm in w.smokes:
+            if math.hypot(s.x - sm.x, s.y - sm.y) <= sm.radius:
+                o[_V2_BASE + 2] = 1.0
+                break
         if self._mirror.get(a):
             o = _mirror_obs(o)
         return np.clip(o, OBS_LOW, OBS_HIGH)
@@ -1195,6 +1212,9 @@ class NavalParallelEnv(ParallelEnv):
                 ships[-1]["bs"] = [round(t, 1) for t in s.bs_left]
             if s.boarding and s.board_t:   # boarding in progress: s alongside the prize
                 ships[-1]["board"] = round(max(s.board_t.values()), 2)
+            if s.v2_head:           # 狗子号 v2: big launchers, smoke left
+                ships[-1]["big"] = [round(t, 1) for t in s.big_left]
+                ships[-1]["smoke"] = s.smoke_left
             if s.asw:               # ASW kit cooldowns + active-ping reveal time
                 ships[-1]["ping_cd"] = round(s.ping_cd, 2)
                 ships[-1]["ping_t"] = round(s.ping_t, 2)
@@ -1221,7 +1241,10 @@ class NavalParallelEnv(ParallelEnv):
                 "charges": [{"id": c.id, "owner": c.owner, "kind": c.kind,
                              "x": round(c.x, 2), "y": round(c.y, 2),
                              "sx": round(c.sx, 2), "sy": round(c.sy, 2),
-                             "t_left": round(c.t_left, 2)} for c in w.charges]}
+                             "t_left": round(c.t_left, 2)} for c in w.charges],
+                "smokes": [{"id": sm.id, "owner": sm.owner, "x": round(sm.x, 2),
+                            "y": round(sm.y, 2), "r": sm.radius,
+                            "t_left": round(sm.t_left, 2)} for sm in w.smokes]}
 
     def _record_tick(self, events) -> None:
         if self._record and self._replay is not None:

@@ -429,7 +429,7 @@ def test_damage_control_halves_fire_duration():
 
 def test_part_damage_effects_and_repair():
     from naval.env import OBS_DIM
-    assert OBS_DIM == 232
+    assert OBS_DIM == 235
     env = _world_env(450.0, fire_chance=0.0, detonation_chance=0.0)
     s0 = env._world.ships["ship_0"]
     hold = np.array([1, 1, 1, 0, 0])
@@ -1728,14 +1728,15 @@ def test_battleship_class_stats():
     sc = get_class("battleship")
     assert sc.display_name == "狗子号" and sc.en_name == "Goz"
     st = sc.stats(MatchConfig())
-    assert st["max_hp"] == 1200.0 and st["thrust"] == pytest.approx(knots_to_px(22.0))
+    assert st["max_hp"] == 1500.0 and st["thrust"] == pytest.approx(knots_to_px(22.0))
     assert st["armor"] and st["rangefinder"] and not st["satellite"]
     assert len(st["gun_mounts"]) == 4 and st["barrels"] == 3
     assert st["shell_damage"] == 150.0 and st["reload_s"] == 15.0
     assert st["calibre_mm"] == 406.0 and st["max_range"] == 800.0
-    assert st["radar_range"] == 800.0 and st["sonar_range"] == 250.0
-    assert st["ciws"] == 4 and len(st["torpedo_tubes"]) == 2
-    assert st["vls_cells"] == 2 and st["missile_damage"] == 300.0
+    assert st["radar_range"] == 800.0 and st["sonar_range"] == 500.0   # v2
+    assert st["ciws"] == 8 and len(st["torpedo_tubes"]) == 2
+    assert st["vls_cells"] == 32 and st["missile_damage"] == 150.0     # v2 medium
+    assert st["big_launchers"] == 2 and st["big_missile_damage"] == 300.0
     assert len(st["secondary"]["mounts"]) == 4 and st["secondary"]["calibre_mm"] == 152.0
     env = _bb_env(700.0)
     s0 = env._world.ships["ship_0"]
@@ -1803,13 +1804,15 @@ def test_battleship_secondary_auto_fires_one_side():
 
 
 def test_battleship_big_missiles_capped_salvo():
+    """v2: head 5 = a 16-salvo of medium missiles (32 cells); head 6 = the
+    big pair (see tests/test_battleship_v2.py)."""
     env = _bb_env(700.0, opp="cruiser", intercept_p=0.0)
     w = env._world
-    env.step({"ship_0": np.array([1, 1, 1, 0, 0, 0, 7]), "ship_1": HOLD7})   # ask for 90
+    env.step({"ship_0": np.array([1, 1, 1, 0, 0, 0, 5]), "ship_1": HOLD7})
     s0 = w.ships["ship_0"]
-    assert s0.salvo_n == 2 and s0.vls_left == pytest.approx(30.0 - 0.0, abs=0.11)
+    assert s0.salvo_n == 16 and s0.vls_left == pytest.approx(16 * 2.5, abs=0.11)
     msl = [m for m in w.missiles if m.owner == "ship_0" and m.kind == "missile"]
-    assert msl and msl[0].damage == 300.0
+    assert msl and msl[0].damage == 150.0
 
 
 def test_battleship_smoke_matches():

@@ -276,6 +276,7 @@ class Viewer:
             self._draw_ship(world, fx, s, agents, P, scale, t_now)
         self._draw_events_over(fx, P, scale)
         self._draw_nukes(fx, P, scale)
+        self._draw_smokes(fx, tick, P, scale, t_now)
         world.blit(fx, (0, 0))
         self._draw_damage_numbers(world, P)
         if self.show_lines:
@@ -1397,6 +1398,24 @@ class Viewer:
         pygame.draw.polygon(world, (235, 235, 230), br)
         pygame.draw.polygon(world, OUTLINE, br, 1)
 
+    def _draw_smokes(self, fx, tick, P, scale, t_now):
+        """狗子号 v2 smoke screens: grey billowing puffs over the ships,
+        thinning out over their last 5 s."""
+        for sm in tick.get("smokes", ()):
+            fade = min(1.0, sm["t_left"] / 5.0)
+            r = sm["r"] * scale
+            rng = random.Random(sm["id"])
+            for k in range(14):
+                ang = rng.uniform(0, 2 * math.pi) + 0.05 * t_now
+                rad = r * math.sqrt(rng.random()) * 0.75
+                x, y = P(sm["x"] + math.cos(ang) * rad / scale,
+                         sm["y"] + math.sin(ang) * rad / scale)
+                pr = r * rng.uniform(0.35, 0.55)
+                g = rng.randint(150, 190)
+                pygame.draw.circle(fx, (g, g, g + 5, int(110 * fade)), (int(x), int(y)), int(pr))
+            cx, cy = P(sm["x"], sm["y"])
+            pygame.draw.circle(fx, (200, 200, 205, int(60 * fade)), (int(cx), int(cy)), int(r))
+
     def _draw_port(self, world, P):
         esc = self.replay.get("escort")
         if not esc or not esc.get("port"):
@@ -1640,6 +1659,9 @@ class Viewer:
                 cargo += f" TORP {sum(t <= 0 for t in s['tubes'])}/{len(s['tubes'])}"
             if s.get("vls") is not None and not s["dead"]:
                 cargo += " VLS RDY" if s["vls"] <= 0 else f" VLS {s['vls']:.1f}s"
+            if s.get("big") is not None and not s["dead"]:
+                cargo += f" BIG {sum(t <= 0 for t in s['big'])}/{len(s['big'])}"
+                cargo += f" SMOKE {s.get('smoke', 0)}"
             st_ = agents.get(s["agent"], {}).get("stats", {}) or {}
             if st_.get("submarine") and not s["dead"]:
                 gun = ""
