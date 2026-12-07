@@ -55,11 +55,15 @@ def random_actions(rng: np.random.Generator) -> np.ndarray:
 
 
 def play_match(policy, opponent_kind, opponent, cfg, seed, record, replays_dir,
-               reset_opts=None):
+               reset_opts=None, swap=None):
     env = NavalParallelEnv(cfg, record_replays=record,
                            replays_dir=replays_dir if record else "replays")
     opts = dict(reset_opts or {})
-    opts["swap_sides"] = bool(seed % 2)      # half the matches from each side
+    # half the matches from each side (seed parity), or a forced side when
+    # --paired plays every seed from both sides
+    opts["swap_sides"] = bool(seed % 2) if swap is None else bool(swap)
+    if swap is not None:
+        torch.manual_seed(seed)          # same policy sampling noise on both sides
     env.reset(seed=seed, options=opts)
     rng = np.random.default_rng(seed ^ 0x517CC1B7)
     steps = 0
@@ -125,6 +129,9 @@ def play_match(policy, opponent_kind, opponent, cfg, seed, record, replays_dir,
 def main():
     ap = argparse.ArgumentParser(description="evaluate a naval PPO checkpoint")
     ap.add_argument("--ckpt", required=True, help="checkpoint .pt of the policy")
+    ap.add_argument("--paired", action="store_true",
+                    help="play each seed from both sides (same world seed and sampling "
+                         "seed), instead of alternating sides by seed parity")
     ap.add_argument("--against", default="random",
                     help="'random', 'idle' (never moves or fires), 'steam' (scripted captain) or a second checkpoint .pt")
     ap.add_argument("--matches", type=int, default=32)
@@ -187,12 +194,23 @@ def main():
     if args.against not in ("random", "idle", "steam"):
         opponent = load_policy(args.against)
 
-    rows = [
-        play_match(policy, args.against,
-                   opponent, cfg, args.seed_base + i, args.record, args.replays_dir,
-                   reset_opts)
-        for i in range(args.matches)
-    ]
+    if args.paired:     # every seed twice: policy west, then policy east
+        rows = []
+        for i in range(args.matches // 2):
+            for sw in (False, True):
+                r = play_match(policy, args.against, opponent, cfg, args.seed_base + i,
+                               args.record, args.replays_dir, reset_opts, swap=sw)
+                r["east"] = sw
+                rows.append(r)
+    else:
+        rows = [
+            play_match(policy, args.against,
+                       opponent, cfg, args.seed_base + i, args.record, args.replays_dir,
+                       reset_opts)
+            for i in range(args.matches)
+        ]
+        for r in rows:
+            r["east"] = bool(r["seed"] % 2)
     pol_wins = sum(1 for r in rows if r["winner"] == "ship_0")
     opp_wins = sum(1 for r in rows if r["winner"] == "ship_1")
     draws = sum(1 for r in rows if r["winner"] is None)
@@ -203,8 +221,8 @@ def main():
           f"({args.matches} matches, spawn gap {cfg.map_size - 2 * cfg.spawn_margin:g})")
     print(f"policy wins {pol_wins}, opponent wins {opp_wins}, draws {draws} "
           f"| win rate {pol_wins / max(1, args.matches):.2f} | reasons: {by_reason}")
-    for side, par in (("west", 0), ("east", 1)):    # swap_sides = odd seeds: policy in the east
-        sr = [r for r in rows if r["seed"] % 2 == par]
+    for side, par in (("west", False), ("east", True)):
+        sr = [r for r in rows if r["east"] == par]
         if sr:
             print(f"  policy starting {side}: wins {sum(r['winner'] == 'ship_0' for r in sr)}, "
                   f"losses {sum(r['winner'] == 'ship_1' for r in sr)}, "
