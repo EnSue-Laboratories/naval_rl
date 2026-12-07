@@ -390,13 +390,16 @@ BATTLESHIP = ShipClass(
     armor=True,                   # shells under 200 mm: half damage
     top_speed_kn=22.0,
     turn_rate=0.7,                # a 270 m hull turns slowly
-    hull_half_len=44.0,           # the biggest hull (~115 m drawn; the map is 1.3 km)
-    hull_beam=13.0,
-    draw_half_len=44.0,
-    draw_beam=13.0,
+    # v2 (wpd: make it bigger to fit everything): 44 x 13 -> 60 x 17
+    # (~155 m drawn; a bigger hit capsule = easier to hit, the price of the kit)
+    hull_half_len=60.0,
+    hull_beam=17.0,
+    draw_half_len=60.0,
+    draw_beam=17.0,
     gun=GunSpec(
         name="406mm",
-        mounts=(30.0, 17.0, -17.0, -30.0),   # 4 triple turrets: 2 fore, 2 aft
+        mounts=(44.0, 29.0, -22.0, -36.0),   # 4 triple turrets: 2 fore, 2 aft (v2 hull;
+                                             # the stern is the helicopter deck)
         barrels=3,
         barrel_gap=2.5,
         shell_damage=150.0,
@@ -416,7 +419,9 @@ BATTLESHIP = ShipClass(
         name="152mm",
         # 4 twin 152 mm, 2 per side, amidships (wpd: 副炮射程不够长 -> 152 mm,
         # outranges the 76 mm swarms; was 127 mm / 20 / 3 s / 350 px)
-        mounts=((8.0, 10.0), (-6.0, 10.0), (8.0, -10.0), (-6.0, -10.0)),
+        # v2: 6 twin mounts, 3 per side
+        mounts=((14.0, 14.0), (0.0, 14.0), (-14.0, 14.0),
+                (14.0, -14.0), (0.0, -14.0), (-14.0, -14.0)),
         shell_damage=50.0,
         reload_s=4.0,
         max_range=600.0,
@@ -424,15 +429,15 @@ BATTLESHIP = ShipClass(
         effect_scale=0.8,
     ),
     radar_range=800.0,            # big radar with lock boxes, not the whole map
-    torpedo_tubes=(90.0, -90.0),  # 2 launchers, one per beam (anti-sub later)
-    # v2 (万金油, wpd): 32 VLS cells of medium missiles (cfg damage 150,
+    torpedo_tubes=(60.0, 75.0, 90.0, 105.0, 120.0, -60.0, -75.0, -90.0, -105.0, -120.0),
+    # v2 (万金油, wpd): 64 VLS cells of medium missiles (cfg damage 150,
     # cfg reload per missile) + interceptors; the 2 big launchers stay
-    vls_cells=32,
+    vls_cells=64,
     big_launchers=2,              # missile head 6: the big pair (300 each)
     big_missile_damage=300.0,
     big_cooldown=30.0,
     smoke=3,                      # missile head 7: smoke screen (3 per match)
-    ciws=8,                       # v2: 4 -> 8
+    ciws=12,                      # v2: 4 -> 12 (6 per side)
     sonar_range=500.0,            # v2: towed array 250 -> 500
     auto_asw=True,                # v2: automatic ASW rockets (<= 300 px)
     heavy_armor=0.7,              # v2: missiles / torpedoes -30 %

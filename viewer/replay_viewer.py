@@ -885,9 +885,10 @@ class Viewer:
             pygame.draw.rect(world, rc, (bx, by + 7, int(bw * rf), 3))
         tubes = s.get("tubes")
         if tubes:   # torpedo tubes: one pip each, bright = loaded
+            step = min(7, max(3, bw // len(tubes)))      # 狗子号 v2: 10 tubes fit
             for n, left in enumerate(tubes):
                 pc = (235, 240, 245) if left <= 0 else (70, 70, 80)
-                pygame.draw.rect(world, pc, (bx + 1 + n * 7, by + 12, 5, 3))
+                pygame.draw.rect(world, pc, (bx + 1 + n * step, by + 12, step - 2, 3))
         cmax = float(stats.get("cargo", 0.0) or 0.0)
         if cmax > 0 and s.get("cargo") is not None:   # cargo hold: crate + bar
             cf = max(0.0, s["cargo"] / cmax)
@@ -1221,19 +1222,49 @@ class Viewer:
                 pygame.draw.circle(fx, (255, 200, 120, 200), (int(x), int(y)), 6)
 
     def _draw_battleship_deck(self, world, s, color, W, L, B, tb, P, stats):
-        """狗子号: tower superstructure + funnel amidships, 4 triple 406 mm
-        turrets (2 fore, 2 aft, all on the main battery bearing), 4 small
-        twin 127 mm mounts on the beams, 4 CIWS dots, 2 torpedo launchers."""
+        """狗子号 (v2 万金油 hull, 60 x 17): tower superstructure + funnel
+        amidships flanked by the 64-cell VLS (2 rows of 16 along each beam),
+        2 big missile launchers forward of the bridge, 4 triple 406 mm turrets
+        (2 fore, 2 aft, all on the main battery bearing), 6 twin 152 mm mounts
+        on the beams, 12 CIWS, 10 torpedo tubes (5 per beam) and an (empty)
+        helicopter deck at the stern. Older replays (44 x 13 hull) scale."""
         dark = tuple(int(c * 0.6) for c in color)
-        sup = [W(14, B * 0.6), W(-12, B * 0.6), W(-16, 0), W(-12, -B * 0.6), W(14, -B * 0.6)]
+        k = L / 60.0                                       # v1 replays: smaller hull
+        sup = [W(16 * k, B * 0.42), W(-14 * k, B * 0.42), W(-18 * k, 0),
+               W(-14 * k, -B * 0.42), W(16 * k, -B * 0.42)]
         pygame.draw.polygon(world, dark, sup)
         pygame.draw.polygon(world, OUTLINE, sup, 1)
-        tower = [W(10, 4), W(3, 4), W(3, -4), W(10, -4)]
+        tower = [W(12 * k, 4), W(4 * k, 4), W(4 * k, -4), W(12 * k, -4)]
         pygame.draw.polygon(world, tuple(int(c * 0.45) for c in color), tower)
-        pygame.draw.circle(world, (60, 60, 66), [int(v) for v in W(-5, 0)], 4)   # funnel
-        pygame.draw.circle(world, OUTLINE, [int(v) for v in W(-5, 0)], 4, 1)
+        pygame.draw.circle(world, (60, 60, 66), [int(v) for v in W(-6 * k, 0)], 4)   # funnel
+        pygame.draw.circle(world, OUTLINE, [int(v) for v in W(-6 * k, 0)], 4, 1)
+        cells = int(stats.get("vls_cells", 0) or 0)
+        if cells >= 8:                                     # VLS: 2 strips of 2 rows
+            per_row = cells // 4
+            vc = tuple(int(c * 0.5) for c in color)
+            for sgn in (1.0, -1.0):
+                for row in range(2):
+                    for n in range(per_row):
+                        x0 = (-13 + 26 * n / max(per_row - 1, 1)) * k
+                        c = W(x0, sgn * (B * 0.52 + row * 2.2))
+                        pygame.draw.rect(world, vc, (int(c[0]) - 1, int(c[1]) - 1, 2, 2))
+        if stats.get("big_launchers"):                     # helicopter deck (v2)
+            deck = [W(-45, B * 0.62), W(-L + 1, B * 0.55), W(-L + 1, -B * 0.55),
+                    W(-45, -B * 0.62)]
+            pygame.draw.polygon(world, (62, 66, 70), deck)
+            pygame.draw.polygon(world, (230, 230, 230), deck, 1)
+            hc = W(-52, 0)
+            pygame.draw.circle(world, (235, 225, 120), [int(v) for v in hc], 5, 1)
+            for ly in (2.5, -2.5):                                     # "H"
+                pygame.draw.line(world, (240, 240, 240), W(-49, ly), W(-55, ly), 1)
+            pygame.draw.line(world, (240, 240, 240), W(-52, 2.5), W(-52, -2.5), 1)
+        for sgn in (1.0, -1.0) if stats.get("big_launchers") else ():   # big launchers
+            box = [W(22 * k, sgn * 2), W(17 * k, sgn * 2), W(17 * k, sgn * 7),
+                   W(22 * k, sgn * 7)]
+            pygame.draw.polygon(world, (70, 72, 78), box)
+            pygame.draw.polygon(world, OUTLINE, box, 1)
         h = s["heading"]
-        for mount in stats.get("gun_mounts") or (30.0, 17.0, -17.0, -30.0):
+        for mount in stats.get("gun_mounts") or (44.0, 29.0, -22.0, -36.0):
             mx = s["x"] + mount * math.cos(h)
             my = s["y"] + mount * math.sin(h)
             c0 = P(mx, my)
@@ -1245,20 +1276,25 @@ class Viewer:
             pygame.draw.circle(world, dark, (int(c0[0]), int(c0[1])), 4)
         sec = stats.get("secondary") or {}
         for al, ac in sec.get("mounts") or ():
-            c = W(al, ac * 0.95)
+            c = W(al, ac * 0.92)
             pygame.draw.circle(world, OUTLINE, (int(c[0]), int(c[1])), 2)
-        for al, ac in ((22.0, 7.0), (22.0, -7.0), (-22.0, 7.0), (-22.0, -7.0)):   # CIWS
-            c = W(al, ac)
-            pygame.draw.circle(world, (230, 232, 236), (int(c[0]), int(c[1])), 1)
+        ciws = ((22.0, 10.0), (-22.0, 10.0), (50.0, 6.0), (-40.0, 11.0),
+                (36.0, 11.0), (-30.0, 12.0))
+        n_ciws = int(stats.get("ciws", 4) or 0)
+        for al, ac in ciws[:max(1, n_ciws // 2)]:          # CIWS, mirrored per beam
+            for sgn in (1.0, -1.0):
+                c = W(al * k, sgn * ac * k)
+                pygame.draw.circle(world, (230, 232, 236), (int(c[0]), int(c[1])), 1)
         tubes = s.get("tubes") or []
-        hl = float(stats.get("hull_half_len", L))
         hb = float(stats.get("hull_beam", B))
         for n, a_deg in enumerate(stats.get("torpedo_tubes") or ()):
             a = math.radians(a_deg)
-            lx, ly = -24.0, math.sin(a) * hb * 0.8
+            sgn = 1.0 if a_deg > 0 else -1.0
+            lx, ly = (math.cos(a) * 24.0 - 30.0) * k, sgn * hb * 0.85
             loaded = n >= len(tubes) or tubes[n] <= 0.0
             col = (235, 240, 245) if loaded else (60, 60, 70)
-            pygame.draw.line(world, col, W(lx, ly), W(lx, ly + math.sin(a) * 5), 2)
+            ex, ey = lx + math.cos(a) * 5, ly + math.sin(a) * 5
+            pygame.draw.line(world, col, W(lx, ly), W(ex, ey), 2)
 
     def _ring_label(self, fx, x, y, rr, text, col, low=False):
         """Small label on a range ring, at the first point of the ring (from

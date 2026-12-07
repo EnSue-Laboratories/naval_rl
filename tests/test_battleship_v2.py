@@ -1,4 +1,4 @@
-"""狗子号 v2 万金油 refit (wpd): medium VLS + big pair, smoke, CIWS 8,
+"""狗子号 v2 万金油 refit (wpd): medium VLS + big pair, smoke, CIWS 12, 6 x 152 mm,
 towed sonar 500 + automatic ASW rockets, 1500 HP, heavy armour."""
 import math
 
@@ -29,11 +29,24 @@ def _duel(other, gap=600.0, cfg=None, seed=3, **opt):
 
 def test_v2_stats():
     st = get_class("battleship").stats(MatchConfig())
-    assert st["max_hp"] == 1500.0 and st["vls_cells"] == 32 and st["ciws"] == 8
+    assert st["max_hp"] == 1500.0 and st["vls_cells"] == 64 and st["ciws"] == 12
     assert st["sonar_range"] == 500.0 and st["auto_asw"] and st["smoke"] == 3
     assert st["big_launchers"] == 2 and st["big_missile_damage"] == 300.0
     assert st["missile_damage"] == MatchConfig().missile_damage == 150.0
     assert st["heavy_armor"] == pytest.approx(0.7)
+    assert sorted(st["torpedo_tubes"]) == [-120.0, -105.0, -90.0, -75.0, -60.0,
+                                           60.0, 75.0, 90.0, 105.0, 120.0]
+
+
+def test_ten_tubes_fire_one_at_a_time_along_the_turret():
+    env, _ = _duel("target", gap=700.0)
+    w = env._world
+    s = w.ships["ship_0"]
+    s.turret = s.heading + math.radians(100.0)           # off the left beam
+    env.step({"ship_0": np.array([1, 1, 1, 0, 0, 1, 0]), "ship_1": HOLD})
+    launched = [k for k, t in enumerate(s.tube_left) if t > 0.0]
+    assert len(launched) == 1 and s.torpedo_tubes[launched[0]] == pytest.approx(
+        math.radians(105.0))
 
 
 def test_head_1_to_5_fires_medium_salvos():

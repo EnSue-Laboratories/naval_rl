@@ -1734,10 +1734,10 @@ def test_battleship_class_stats():
     assert st["shell_damage"] == 150.0 and st["reload_s"] == 15.0
     assert st["calibre_mm"] == 406.0 and st["max_range"] == 800.0
     assert st["radar_range"] == 800.0 and st["sonar_range"] == 500.0   # v2
-    assert st["ciws"] == 8 and len(st["torpedo_tubes"]) == 2
-    assert st["vls_cells"] == 32 and st["missile_damage"] == 150.0     # v2 medium
+    assert st["ciws"] == 12 and len(st["torpedo_tubes"]) == 10                  # v2
+    assert st["vls_cells"] == 64 and st["missile_damage"] == 150.0     # v2 medium
     assert st["big_launchers"] == 2 and st["big_missile_damage"] == 300.0
-    assert len(st["secondary"]["mounts"]) == 4 and st["secondary"]["calibre_mm"] == 152.0
+    assert len(st["secondary"]["mounts"]) == 6 and st["secondary"]["calibre_mm"] == 152.0
     env = _bb_env(700.0)
     s0 = env._world.ships["ship_0"]
     assert s0.damage_control and s0.sight(env.cfg) == 800.0
@@ -1787,7 +1787,7 @@ def test_battleship_secondary_auto_fires_one_side():
     s0.sec_reload_t = 10.0
     env.step({"ship_0": HOLD7, "ship_1": HOLD7})
     sec = [sh for sh in w.shells if sh.battery == "secondary"]
-    assert len(sec) == 4               # 2 twin mounts on the engaged side
+    assert len(sec) == 6               # v2: 3 twin mounts on the engaged side
     ch, sh_ = math.cos(s0.heading), math.sin(s0.heading)
     sides = {round(-(sh.x - s0.x) * sh_ + (sh.y - s0.y) * ch) > 0 for sh in sec}
     assert len(sides) == 1
