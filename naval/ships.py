@@ -231,7 +231,8 @@ CRUISER = ShipClass(
         mounts=(18.0,),           # ONE single 76 mm mount on the foredeck
         barrels=1,
         shell_damage=30.0,        # same shell / ballistics as the patrol boat's 76 mm
-        reload_s=4.4,             # like a mid (20-point) patrol reload
+        reload_s=0.5,             # rapid-fire 76 mm (Super Rapido-style, ~120 rds/min)
+        rapid_fire=True,          # keep leftover reload so 0.5 s averages right
         max_range=450.0,          # like 20 range points
         turret_rate=1.0,          # like 20 turret points
     ),

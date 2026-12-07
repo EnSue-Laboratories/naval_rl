@@ -777,7 +777,7 @@ def test_cruiser_class_stats():
     st = get_class("cruiser").stats(MatchConfig())
     assert st["max_hp"] == 450.0 and st["thrust"] == pytest.approx(knots_to_px(30.0))
     assert st["gun_mounts"] == (18.0,) and st["barrels"] == 1
-    assert st["shell_damage"] == 30.0 and st["reload_s"] == pytest.approx(4.4)
+    assert st["shell_damage"] == 30.0 and st["reload_s"] == pytest.approx(0.5)
     assert st["max_range"] == 450.0 and st["shell_speed"] == MatchConfig().shell_speed
     assert sorted(st["torpedo_tubes"]) == [-120.0, -60.0, 0.0, 60.0, 120.0, 180.0]
     assert st["satellite"] and st["hull_half_len"] == 30.0 and st["hull_beam"] == 10.0
