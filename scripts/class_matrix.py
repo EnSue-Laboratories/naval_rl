@@ -98,19 +98,21 @@ def main():
     ap.add_argument("--timeout", type=float, default=120.0)
     ap.add_argument("--jobs", type=int, default=os.cpu_count() or 4)
     ap.add_argument("--json", default=None)
+    ap.add_argument("--rows", default=None, help="only these row classes (comma list)")
     args = ap.parse_args()
     specs = parse_captains(args.captain)
     names = list(specs)
+    rows = args.rows.split(",") if args.rows else names
     jobs = [(r, c, specs, args.gap, args.seed_base + k, swap, args.timeout)
-            for r in names for c in names for k in range(args.seeds) for swap in (False, True)]
-    cells = {(r, c): {"W": 0, "L": 0, "D": 0} for r in names for c in names}
+            for r in rows for c in names for k in range(args.seeds) for swap in (False, True)]
+    cells = {(r, c): {"W": 0, "L": 0, "D": 0} for r in rows for c in names}
     with Pool(args.jobs) as pool:
         for r, c, res in pool.imap_unordered(play, jobs, chunksize=4):
             cells[(r, c)][res] += 1
     w = max(len(n) for n in names)
     print(f"gap {args.gap:.0f}, {2 * args.seeds} matches per cell, row W-L-D vs column")
     print(" " * (w + 2) + "  ".join(f"{c[:9]:>9}" for c in names))
-    for r in names:
+    for r in rows:
         row = "  ".join(f"{'%d-%d-%d' % (cells[(r, c)]['W'], cells[(r, c)]['L'], cells[(r, c)]['D']):>9}"
                         for c in names)
         print(f"{r:<{w}}  {row}")
