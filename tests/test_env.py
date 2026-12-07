@@ -1888,3 +1888,13 @@ def test_steam_captain_turns_its_turret_onto_the_enemy_from_either_side():
         for _ in range(10):
             env.step({"ship_0": hold, "ship_1": ep.steam_captain_env(env, "ship_1", memo)})
         assert err() < e0 - 0.1, f"turret slewed the wrong way (swap_sides={swap})"
+
+
+def test_collect_logs_win_rate_per_starting_side():
+    from train.train_ppo import ActorCritic, collect
+    cfg = MatchConfig(spawn_margin=450.0, timeout_s=3.0)   # short matches: many episodes
+    envs = [NavalParallelEnv(cfg, record_replays=False) for _ in range(2)]
+    pol = ActorCritic()
+    _, st = collect(envs, 0, pol, pol, 80, 0.99, 0.95)
+    assert st["episodes_west"] > 0 and st["episodes_east"] > 0
+    assert 0.0 <= st["policy_win_rate_west"] <= 1.0 and 0.0 <= st["policy_win_rate_east"] <= 1.0

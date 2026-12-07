@@ -230,6 +230,8 @@ def collect(envs, seed_base, policy, opponent, steps, gamma, lam, static_opp=Fal
     ep_len = np.zeros((n_envs, 2))
     ep_win = np.zeros((n_envs, 2), dtype=int)
     ep_count = np.zeros((n_envs, 2), dtype=int)
+    side_n = np.zeros(2, dtype=int)      # policy (ship_0) episodes started west / east
+    side_win = np.zeros(2, dtype=int)
     shots = np.zeros(2, dtype=int)
     hits = np.zeros(2, dtype=int)
     torps = np.zeros(2, dtype=int)
@@ -280,6 +282,9 @@ def collect(envs, seed_base, policy, opponent, steps, gamma, lam, static_opp=Fal
                     ep_len[e, ai] += env._step_count
                     ep_count[e, ai] += 1
                     ep_win[e, ai] += int(winner == a)
+                side = int(bool(env._mirror.get(AGENT_IDS[0])))   # 0 = west, 1 = east
+                side_n[side] += 1
+                side_win[side] += int(winner == AGENT_IDS[0])
                 for ev in env._world.event_log:
                     if ev["type"] == "fire":
                         shots[AGENT_IDS.index(ev["agent"])] += 1
@@ -354,6 +359,11 @@ def collect(envs, seed_base, policy, opponent, steps, gamma, lam, static_opp=Fal
         "mean_ep_reward_opp": float(np.mean(opp_eps)) if opp_eps else 0.0,
         "policy_win_rate": float(ep_win[:, 0].sum()) / max(1, int(ep_count[:, 0].sum())),
         "opp_win_rate": float(ep_win[:, 1].sum()) / max(1, int(ep_count[:, 1].sum())),
+        # direction balance: policy win rate by starting side (west = left)
+        "policy_win_rate_west": float(side_win[0]) / max(1, int(side_n[0])),
+        "policy_win_rate_east": float(side_win[1]) / max(1, int(side_n[1])),
+        "episodes_west": int(side_n[0]),
+        "episodes_east": int(side_n[1]),
         "shots_per_ep_policy": float(shots[0]) / max(1, int(ep_count[:, 0].sum())),
         "hits_per_ep_policy": float(hits[0]) / max(1, int(ep_count[:, 0].sum())),
         "torps_per_ep_policy": float(torps[0]) / max(1, int(ep_count[:, 0].sum())),
