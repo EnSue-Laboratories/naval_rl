@@ -1212,6 +1212,8 @@ class NavalParallelEnv(ParallelEnv):
                 ships[-1]["bs"] = [round(t, 1) for t in s.bs_left]
             if s.boarding and s.board_t:   # boarding in progress: s alongside the prize
                 ships[-1]["board"] = round(max(s.board_t.values()), 2)
+            if s.light_arms:        # skiff: RPGs left
+                ships[-1]["rpg"] = s.rpg_left
             if s.v2_head:           # 狗子号 v2: big launchers, smoke left
                 ships[-1]["big"] = [round(t, 1) for t in s.big_left]
                 ships[-1]["smoke"] = s.smoke_left
@@ -1223,7 +1225,8 @@ class NavalParallelEnv(ParallelEnv):
         shells = [
             {"owner": sh.owner, "x": round(sh.x, 2), "y": round(sh.y, 2),
              "vx": round(sh.vx, 2), "vy": round(sh.vy, 2),
-             "tx": round(sh.tx, 2), "ty": round(sh.ty, 2)}
+             "tx": round(sh.tx, 2), "ty": round(sh.ty, 2),
+             **({"b": sh.battery} if sh.battery in ("rpg", "ak", "mg") else {})}
             for sh in w.shells
         ]
         torpedoes = [

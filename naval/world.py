@@ -198,7 +198,8 @@ class Ship:
         "asw", "ping_cd", "ping_t", "dc_cd", "rocket_cd", "alert_t", "alert_by", "alert_xy",
         "sail", "bs", "bs_left", "boarding", "board_t", "point_defense", "intercept_stock",
         "big_launchers", "big_damage", "big_cooldown", "big_left", "smoke_left",
-        "auto_asw", "heavy_armor", "v2_head",
+        "auto_asw", "heavy_armor", "v2_head", "light_arms", "ak_t", "rpg_t", "rpg_left",
+        "mg_mounts", "mg_t",
     )
 
     def __init__(self, agent: str, stats: Dict, x: float, y: float, heading: float,
@@ -325,6 +326,14 @@ class Ship:
         self.heavy_armor: float = float(stats.get("heavy_armor", 1.0))
         # missile head 1-5 medium salvo, 6 big pair, 7 smoke (狗子号 v2)
         self.v2_head: bool = self.big_launchers > 0 or self.smoke_left > 0
+        # skiff crew light weapons: s since the last AK burst / RPG, RPGs left
+        self.light_arms: bool = bool(stats.get("light_arms", False))
+        self.ak_t = 1e9                  # loaded at the start
+        self.rpg_t = 1e9
+        self.rpg_left = 0                # set by World from cfg.rpg_stock
+        self.mg_mounts: Tuple[Tuple[float, float], ...] = tuple(
+            tuple(m) for m in stats.get("mg_mounts", ()))
+        self.mg_t = 1e9                  # loaded at the start
 
     @property
     def has_vls(self) -> bool:
@@ -425,6 +434,8 @@ class World:
             self.ships[a].damage_control = self.ships[a].max_hp > cfg.dc_min_hp
             self.ships[a].interceptors_left = (self.ships[a].intercept_stock
                                                or int(cfg.interceptor_stock))
+            if self.ships[a].light_arms:
+                self.ships[a].rpg_left = int(cfg.rpg_stock)
 
     def spawn_ship(self, a: str, cls: Optional[str], loadout: Optional[Loadout],
                    x: float, y: float, heading: float, team: int) -> "Ship":
@@ -433,6 +444,8 @@ class World:
         s = Ship(a, sc.stats(self.cfg, loadout), x, y, heading, team=team)
         s.damage_control = s.max_hp > self.cfg.dc_min_hp
         s.interceptors_left = s.intercept_stock or int(self.cfg.interceptor_stock)
+        if s.light_arms:
+            s.rpg_left = int(self.cfg.rpg_stock)
         self.ships[a] = s
         self._tick_n += 1
         return s
@@ -632,6 +645,10 @@ class World:
                 s.reload_t = max(0.0, s.reload_t - s.reload_time) if s.rapid_fire else 0.0
             if s.sec is not None:
                 self._fire_secondary(a, s, events)
+            if s.light_arms:
+                self._fire_light_arms(a, s, dt, events)
+            if s.mg_mounts:
+                self._fire_mg(a, s, dt, events)
             if s.bs is not None:
                 self._fire_broadside(a, s, fire == 1, level, dt, events)
             # torpedo tubes reload on their own; a launch fires one torpedo
@@ -1159,6 +1176,81 @@ class World:
                          g["range_spread_frac"], g["shell_speed"], g["shell_damage"],
                          g["effect_scale"], g["calibre_mm"], "secondary", -1, events)
         s.sec_reload_t = 0.0
+
+    def _fire_light_arms(self, a: str, s: "Ship", dt: float, events: List[dict]) -> None:
+        """Skiff crew: an AK-47 burst every ``ak_reload`` s at the nearest
+        enemy in sight within ``ak_range``, and an RPG (``rpg_stock`` per
+        skiff, ``rpg_reload`` s) within ``rpg_range``. Both are shells
+        (small calibre: armour halves them; CIWS can kill an RPG in flight)."""
+        cfg = self.cfg
+        s.ak_t += dt
+        s.rpg_t += dt
+        best, bd = None, max(cfg.ak_range, cfg.rpg_range)
+        for t, ts in self.ships.items():
+            if ts.dead or ts.team == s.team or ts.submerged:
+                continue
+            d = math.hypot(ts.x - s.x, ts.y - s.y)
+            if d <= bd and self.can_see(a, t):
+                best, bd = ts, d
+        if best is None:
+            return
+        for kind, rng_, rel, spd, dmg, cal, spread in (
+                ("ak", cfg.ak_range, cfg.ak_reload, cfg.ak_speed, cfg.ak_damage, 7.62, 0.06),
+                ("rpg", cfg.rpg_range, cfg.rpg_reload, cfg.rpg_speed, cfg.rpg_damage,
+                 cfg.rpg_calibre, 0.05)):
+            if bd > rng_:
+                continue
+            if kind == "ak":
+                if s.ak_t < rel - 1e-9:
+                    continue
+                s.ak_t = 0.0
+            else:
+                if s.rpg_t < rel - 1e-9 or s.rpg_left <= 0:
+                    continue
+                s.rpg_t = 0.0
+                s.rpg_left -= 1
+            t_f = bd / spd
+            ax, ay = best.x + (best.vx - s.vx) * t_f, best.y + (best.vy - s.vy) * t_f
+            aim = math.hypot(ax - s.x, ay - s.y)
+            self._fire_salvo(a, s, ((0.0, 0.0),), 1, 0.0, ax, ay, aim, spread, 0.05,
+                             spd, dmg, 0.05 if kind == "ak" else 0.3, cal, kind, -1, events)
+
+    def _fire_mg(self, a: str, s: "Ship", dt: float, events: List[dict]) -> None:
+        """Heavy machine guns (狗子号 v2): every ``mg_reload`` s the mounts
+        on the beam facing the target fire one burst each at its predicted
+        position. Target: the nearest skiff / boarding-capable enemy within
+        ``mg_priority_range``, else the nearest surface enemy in sight
+        within ``mg_range``."""
+        cfg = self.cfg
+        s.mg_t += dt
+        if s.mg_t < cfg.mg_reload - 1e-9:
+            return
+        best, key = None, None
+        for t, ts in self.ships.items():
+            if ts.dead or ts.team == s.team or ts.submerged:
+                continue
+            d = math.hypot(ts.x - s.x, ts.y - s.y)
+            if d > cfg.mg_range or not self.can_see(a, t):
+                continue
+            pri = 0 if ((ts.ship_class == "skiff" or ts.boarding)
+                        and d <= cfg.mg_priority_range) else 1
+            k = (pri, d)
+            if key is None or k < key:
+                best, key = ts, k
+        if best is None:
+            return
+        d = key[1]
+        t_f = d / cfg.mg_speed
+        ax, ay = best.x + best.vx * t_f, best.y + best.vy * t_f
+        cross = math.cos(s.heading) * (ay - s.y) - math.sin(s.heading) * (ax - s.x)
+        side = 1.0 if cross >= 0.0 else -1.0
+        mounts = [m for m in s.mg_mounts if m[1] * side > 0.0]
+        if not mounts:
+            return
+        aim = math.hypot(ax - s.x, ay - s.y)
+        self._fire_salvo(a, s, mounts, 1, 0.0, ax, ay, aim, 0.02 + 0.0001 * aim, 0.05,
+                         cfg.mg_speed, cfg.mg_damage, 0.05, cfg.mg_calibre, "mg", -1, events)
+        s.mg_t = 0.0
 
     def _step_ciws(self, dt: float, events: List[dict]) -> None:
         """CIWS 近防炮: every ready mount of a live ship engages one incoming

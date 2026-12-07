@@ -50,7 +50,8 @@ def run(args):
         seed = args.seed_base + k
         torch.manual_seed(seed)
         opts = reset_opts(fleet, args.wave_size, args.waves, enemy_subs=args.enemy_subs,
-                          steam=args.steam, pirates=args.pirates, escort=args.escort)
+                          steam=args.steam, pirates=args.pirates, escort=args.escort,
+                          skiffs=args.skiffs)
         obs, _ = env.reset(seed=seed, options=opts)
         memo = defaultdict(dict)
         while env.agents:
@@ -119,6 +120,8 @@ def run(args):
                "missiles": msl_launch, "missile_kills": msl_kills,
                "missiles_target_lost": msl_lost,
                "boardings": m.get("boardings", 0), "winner": res.get("winner"),
+               # enemy kills per enemy class and the weapon that sank them
+               "kills_on": _kills_on(w, fleet_ag),
                "reason": res.get("reason"), "escort": m.get("escort"),
                # what is left at the end: HP per fleet ship, supply cargo
                "hp_end": {a: round(max(0.0, w.ships[a].hp), 1) for a in cls_of},
@@ -129,6 +132,25 @@ def run(args):
         if args.record and env.last_replay_path:
             print("replay:", env.last_replay_path, flush=True)
     return rows
+
+
+def _kills_on(w, fleet_ag):
+    out = defaultdict(lambda: defaultdict(int))
+    for e in w.event_log:
+        if e["type"] == "sink" and e.get("by") in fleet_ag:
+            c = e.get("cls") or w.ships[e["agent"]].ship_class
+            k = e.get("weapon") or e.get("battery") or e.get("cause") or "main"
+            out[c][k] += 1
+    return {c: dict(v) for c, v in out.items()}
+
+
+def _sum_nested(ds, n):
+    acc = defaultdict(lambda: defaultdict(int))
+    for d in ds:
+        for c, v in d.items():
+            for k, x in v.items():
+                acc[c][k] += x
+    return {c: {k: round(x / n, 2) for k, x in v.items()} for c, v in acc.items()}
 
 
 def summary(rows):
@@ -170,6 +192,7 @@ def summary(rows):
             "missiles_target_lost_share": round(sum(r["missiles_target_lost"] for r in rows)
                                                 / max(1, ml), 3),
             "boardings": mean("boardings"),
+            "kills_on": _sum_nested([r.get("kills_on") or {} for r in rows], n),
             "outcomes": {k: sum(r.get("reason") == k for r in rows)
                          for k in sorted({r.get("reason") for r in rows if r.get("reason")})},
             "escort": (None if not any(r.get("escort") for r in rows) else {
@@ -191,6 +214,9 @@ def main():
     ap.add_argument("--fleet", nargs="+", required=True, help="class=ckpt|scripted")
     ap.add_argument("--opp", default=None, help="patrol-boat checkpoint (wave opponents)")
     ap.add_argument("--pirates", action="store_true", help="pirate waves (scripted)")
+    ap.add_argument("--skiffs", type=int, default=0,
+                    help="pirate skiffs per wave (the last slots; wpd's mix: "
+                         "--wave-size 16 --skiffs 12 = 4 galleons + 12 skiffs)")
     ap.add_argument("--escort", action="store_true",
                     help="escort mode: the fleet list has a freighter=scripted")
     ap.add_argument("--timeout", type=float, default=None)

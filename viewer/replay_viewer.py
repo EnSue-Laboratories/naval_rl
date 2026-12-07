@@ -65,7 +65,8 @@ PART_LABEL = {"engine": "ENGINE", "rudder": "RUDDER", "turret": "TURRET",
 M_PER_PX = 1.3       # world scale (see naval/config.py) for the knots readout
 KN_PER_MS = 1.94384
 POST_TICKS = 50      # keep animating this long after the last tick (sinking)
-SMALL_GUN_CLASSES = {"supply"}   # 30 mm autocannon: short tracers, light flash / pop
+LIGHT_BATTERIES = ("mg", "ak")   # 狗子号 v2 machine guns, skiff crew AK-47s
+SMALL_GUN_CLASSES = {"supply", "skiff"}   # 30 mm / 12.7 mm: short tracers, small flash
 CARGO_COLOR = (205, 160, 90)
 HEAL_COLOR = (110, 230, 130)
 TORPEDO_BODY = (62, 66, 72)
@@ -256,7 +257,18 @@ class Viewer:
         # shells: glowing tracers
         for sh in tick["shells"]:
             x, y = P(sh["x"], sh["y"])
-            if sh["owner"] in self.small_gun:   # 30 mm: short, thin tracer
+            if sh.get("b") == "rpg":            # RPG: grey smoke trail + hot head
+                v = math.hypot(sh["vx"], sh["vy"]) or 1.0
+                ux, uy = sh["vx"] / v, sh["vy"] / v
+                for k in range(8):
+                    px_, py_ = P(sh["x"] - ux * 5 * (k + 1), sh["y"] - uy * 5 * (k + 1))
+                    pygame.draw.circle(fx, (190, 190, 190, max(0, 150 - 17 * k)),
+                                       (int(px_), int(py_)), 2 + k // 3)
+                pygame.draw.circle(fx, (255, 190, 80, 255), (int(x), int(y)), 3)
+                pygame.draw.circle(fx, (255, 250, 220, 255), (int(x), int(y)), 1)
+                continue
+            if sh["owner"] in self.small_gun or sh.get("b") in LIGHT_BATTERIES:
+                # 30 mm / 12.7 mm / machine guns / AK: short, thin tracer
                 tx, ty = P(sh["x"] - sh["vx"] * 0.018, sh["y"] - sh["vy"] * 0.018)
                 pygame.draw.line(fx, (255, 150, 60, 120), (tx, ty), (x, y), 2)
                 pygame.draw.line(fx, (255, 245, 200, 240), (tx, ty), (x, y), 1)
@@ -460,7 +472,8 @@ class Viewer:
                 continue
             f = age / SPLASH_TICKS
             x, y = P(ev["x"], ev["y"])
-            z = 0.4 if ev.get("agent") in self.small_gun else 1.0   # 30 mm: small splash
+            z = 0.4 if (ev.get("agent") in self.small_gun
+                        or ev.get("battery") in LIGHT_BATTERIES) else 1.0   # small splash
             if ev["type"] == "torpedo_launch":
                 z = 0.5                                            # drops in at the tube
             elif ev["type"] == "torpedo_end":
@@ -531,7 +544,8 @@ class Viewer:
                     sy_ = my - math.sin(tb) * d * 0.5 + (r.random() - 0.5) * 10
                     pygame.draw.circle(fx, (175, 175, 175, int(120 * (1 - f))),
                                        (int(sx_), int(sy_)), int(5 + 10 * f))
-            elif typ == "fire" and ev["agent"] in self.small_gun:
+            elif typ == "fire" and (ev["agent"] in self.small_gun
+                                    or ev.get("battery") in LIGHT_BATTERIES + ("rpg",)):
                 if age < 2:   # 30 mm: a quick small flash, no smoke
                     ship = self._ship_at(j, ev["agent"])
                     tb = ship.get("turret", ship["heading"])
@@ -589,7 +603,8 @@ class Viewer:
                 boom = 1.8 if typ == "detonation" else 1.0   # magazine goes up
                 if typ == "hit" and ev.get("weapon") == "missile":
                     big, boom = True, 1.35                    # 150 kg-class warhead
-                if typ == "hit" and ev.get("by") in self.small_gun:
+                if typ == "hit" and (ev.get("by") in self.small_gun
+                                     or ev.get("battery") in LIGHT_BATTERIES):
                     boom = 0.45                               # 30 mm: small bursts
                 if typ == "hit" and ev.get("battery") == "secondary":
                     boom = 0.6                                # 127 mm 副炮
@@ -778,6 +793,11 @@ class Viewer:
                      (-L - 2, B * 0.5), (-L - 2, -B * 0.5), (-L, -B * 0.9), (-L + 6, -B),
                      (L - 8, -B), (L, -B * 0.6)]
             color = tuple(int(0.65 * w_ + 0.35 * c) for w_, c in zip(PIRATE_WOOD, color))
+        elif cls == "skiff":   # 海盗快艇: a small open speedboat, sharp V bow
+            L = float(stats.get("draw_half_len") or stats.get("hull_half_len", 8.0))
+            B = float(stats.get("draw_beam") or stats.get("hull_beam", 3.0))
+            local = [(L + 4, 0), (L - 2, B), (-L, B), (-L, -B), (L - 2, -B)]
+            color = tuple(int(0.55 * w_ + 0.45 * c) for w_, c in zip((40, 44, 52), color))
         elif cls == "freighter":   # 金饭碗号: fat gold-painted hull, blunt bow
             L = float(stats.get("draw_half_len") or stats.get("hull_half_len", 32.0))
             B = float(stats.get("draw_beam") or stats.get("hull_beam", 11.0))
@@ -830,6 +850,18 @@ class Viewer:
             self._draw_pirate_deck(world, fx, s, color, W, L, B, tb, P, stats, t_now)
         elif cls == "freighter":
             self._draw_freighter_deck(world, s, color, W, L, B)
+        elif cls == "skiff":
+            pygame.draw.circle(world, (200, 200, 205), [int(v) for v in W(1, 0)], 2)  # console
+            gx, gy = W(4, 0)                                        # 12.7 mm on a pintle
+            pygame.draw.line(world, OUTLINE, (gx, gy),
+                             P(s["x"] + 4 * math.cos(s["heading"]) + 7 * math.cos(tb),
+                               s["y"] + 4 * math.sin(s["heading"]) + 7 * math.sin(tb)), 1)
+            pygame.draw.rect(world, (30, 30, 34), (*[int(v) for v in W(-L - 1, 0)], 2, 2))
+            if math.hypot(s["vx"], s["vy"]) > 8.0:                  # rooster tail spray
+                for k in range(3):
+                    c = W(-L - 3 - 3 * k, 0)
+                    pygame.draw.circle(fx, (235, 245, 255, 150 - 40 * k),
+                                       [int(v) for v in c], 2 + k)
         else:
             # superstructure + fore / aft turrets (both follow the same bearing)
             bridge = [W(lx, ly) for lx, ly in ((5, 5), (-5, 5), (-5, -5), (5, -5))]
@@ -1285,6 +1317,11 @@ class Viewer:
             for sgn in (1.0, -1.0):
                 c = W(al * k, sgn * ac * k)
                 pygame.draw.circle(world, (230, 232, 236), (int(c[0]), int(c[1])), 1)
+        for al, ac in stats.get("mg_mounts") or ():          # heavy MGs on the deck edge
+            c = W(al * k, ac * 0.95)
+            e = W(al * k, ac * 0.95 + (2.5 if ac > 0 else -2.5))
+            pygame.draw.line(world, (25, 25, 28), c, e, 1)
+            pygame.draw.circle(world, (95, 98, 104), [int(v) for v in c], 1)
         tubes = s.get("tubes") or []
         hb = float(stats.get("hull_beam", B))
         for n, a_deg in enumerate(stats.get("torpedo_tubes") or ()):

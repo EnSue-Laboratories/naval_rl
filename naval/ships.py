@@ -179,6 +179,10 @@ class ShipClass:
     smoke: int = 0                # smoke screens per match
     auto_asw: bool = False        # automatic ASW rockets at a detected submerged sub
     heavy_armor: float = 1.0      # x damage from missiles and torpedoes
+    light_arms: bool = False      # skiff crew: automatic AK-47 + RPG (cfg.ak_* / rpg_*)
+    # heavy machine guns ((along, across) px; automatic, cfg.mg_*): the
+    # mounts on the beam facing the target fire one burst each
+    mg_mounts: Tuple[Tuple[float, float], ...] = ()
     # submarine: dives / surfaces (action "fire" = 1 means "be submerged");
     # submerged top speed, and how many nuclear missiles it carries
     submarine: bool = False
@@ -286,6 +290,8 @@ class ShipClass:
             "smoke": int(self.smoke),
             "auto_asw": bool(self.auto_asw),
             "heavy_armor": float(self.heavy_armor),
+            "light_arms": bool(self.light_arms),
+            "mg_mounts": tuple(tuple(m) for m in self.mg_mounts),
             "submarine": bool(self.submarine),
             "thrust_submerged": (knots_to_px(self.submerged_speed_kn) * drag
                                  if self.submerged_speed_kn is not None else st["thrust"]),
@@ -441,6 +447,9 @@ BATTLESHIP = ShipClass(
     sonar_range=500.0,            # v2: towed array 250 -> 500
     auto_asw=True,                # v2: automatic ASW rockets (<= 300 px)
     heavy_armor=0.7,              # v2: missiles / torpedoes -30 %
+    # v2 (wpd, vs skiffs): 8 heavy machine guns, 4 per beam along the deck edge
+    mg_mounts=((50.0, 9.0), (34.0, 15.0), (-6.0, 16.0), (-30.0, 15.0),
+               (50.0, -9.0), (34.0, -15.0), (-6.0, -16.0), (-30.0, -15.0)),
 )
 
 # 大靶船 (wpd: 专门挨打的厚血量靶船, 10000 血, 没有武器): a huge unarmed hulk
@@ -609,6 +618,42 @@ PIRATE = ShipClass(
     boarding=True,
 )
 
+# 索马里海盗快艇 (wpd: pirate skiff): a tiny, very fast, very agile speedboat
+# with one 12.7 mm machine gun (a calibre the battleship's belt halves)
+# that swarms crippled ships and boards them under the pirates' rule.
+SKIFF = ShipClass(
+    name="skiff",
+    display_name="海盗快艇",
+    en_name="Skiff",
+    max_hp=80.0,                  # < dc_min_hp: no damage control
+    top_speed_kn=55.0,                # wpd: 55 kn
+    turn_rate=3.0,                # very agile
+    hull_half_len=8.0,            # tiny hull: hard to hit
+    hull_beam=3.0,
+    draw_half_len=8.0,
+    draw_beam=3.0,
+    gun=GunSpec(
+        name="12.7mm",
+        mounts=(2.0,),
+        barrels=1,
+        shell_damage=3.0,         # one burst
+        reload_s=0.3,
+        shell_speed=450.0,
+        max_range=150.0,
+        base_spread=0.03,
+        spread_per_px=0.0002,
+        range_spread_frac=0.08,
+        turret_rate=4.0,          # pintle mount: swings fast
+        calibre_mm=12.7,
+        effect_scale=0.05,        # bullets barely start fires
+        rapid_fire=True,
+    ),
+    radar_range=0.0,
+    telescope=250.0,              # eyes ~250 px
+    boarding=True,                # same rule as 骷髅狗号 (cfg.board_*)
+    light_arms=True,              # crew AK-47s + 3 RPGs (automatic)
+)
+
 # 金饭碗号 (gold freighter, wpd: 拉满黄金的货船，舰队要保护它): slow, fat,
 # unarmed; in escort mode it steams for a port on the far edge — reaching
 # it wins for the fleet, losing it (sunk or boarded) loses.
@@ -630,7 +675,7 @@ FREIGHTER = ShipClass(
 #: registry: class name -> ShipClass
 SHIP_CLASSES: Dict[str, ShipClass] = {c.name: c for c in (PATROL, SUPPLY, CRUISER,
                                                           BATTLESHIP, TARGET, STEAM, SUBMARINE,
-                                                          DESTROYER, PIRATE, FREIGHTER)}
+                                                          DESTROYER, PIRATE, FREIGHTER, SKIFF)}
 DEFAULT_CLASS = "patrol"
 
 

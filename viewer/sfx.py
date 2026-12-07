@@ -14,7 +14,7 @@ from typing import Dict, Iterable, List, Set, Tuple
 import numpy as np
 
 SR = 22050
-SMALL_GUN_CLASSES = {"supply"}   # ship classes with the 30 mm autocannon
+SMALL_GUN_CLASSES = {"supply", "skiff"}   # 30 mm autocannon / 12.7 mm machine gun
 
 
 def _env(n: int, attack: float, decay: float) -> np.ndarray:
@@ -138,10 +138,13 @@ def tick_sounds(tick: dict, small_gun: Iterable[str] = ()) -> List[str]:
     evs = tick.get("events", [])
     types = [e["type"] for e in evs]
     small = set(small_gun)
-    shooters = {e.get("agent") for e in evs if e["type"] == "fire"}
+    shooters = {e.get("agent") for e in evs if e["type"] == "fire"
+                and e.get("battery") not in ("mg", "ak", "rpg")}
+    light = any(e["type"] == "fire" and e.get("battery") in ("mg", "ak", "rpg")
+                for e in evs)
     if shooters - small:
         names.append("gun")
-    if shooters & small:
+    if (shooters & small) or light:
         names.append("gun_small")
     if "miss" in types or "splash" in types:
         names.append("splash")

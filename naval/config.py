@@ -220,6 +220,24 @@ ROCKET_SPEED = 200.0           # px/s
 ROCKET_RADIUS = 50.0           # px
 ROCKET_DAMAGE = 120.0
 ROCKET_COOLDOWN = 15.0         # s
+# skiff crews' light weapons (海盗快艇, automatic at the nearest enemy in sight)
+AK_RANGE = 80.0                # px: AK-47 bursts (mostly flavour)
+AK_DAMAGE = 1.0                # per burst (7.62 mm: armour halves it)
+AK_RELOAD = 0.5                # s
+AK_SPEED = 600.0               # px/s
+RPG_RANGE = 120.0              # px
+RPG_DAMAGE = 25.0
+RPG_RELOAD = 8.0               # s
+RPG_SPEED = 120.0              # px/s: slow (CIWS can shoot it down like a shell)
+RPG_STOCK = 3                  # rockets per skiff
+RPG_CALIBRE = 85.0             # mm: < armor_min_mm, so armour halves it
+# 狗子号 v2 heavy machine guns (automatic, vs skiffs / boarders)
+MG_RANGE = 200.0               # px
+MG_DAMAGE = 4.0                # per burst per mount (25 mm: armour halves it)
+MG_RELOAD = 0.3                # s
+MG_SPEED = 700.0               # px/s
+MG_PRIORITY_RANGE = 150.0      # px: skiffs / boarding ships this close come first
+MG_CALIBRE = 25.0
 # smoke screen (狗子号 v2, missile head 7): blocks radar / eye sight lines
 SMOKE_RADIUS = 80.0            # px
 SMOKE_TIME = 30.0              # s
@@ -374,6 +392,22 @@ class MatchConfig:
     rocket_radius: float = ROCKET_RADIUS
     rocket_damage: float = ROCKET_DAMAGE
     rocket_cooldown: float = ROCKET_COOLDOWN
+    ak_range: float = AK_RANGE
+    ak_damage: float = AK_DAMAGE
+    ak_reload: float = AK_RELOAD
+    ak_speed: float = AK_SPEED
+    rpg_range: float = RPG_RANGE
+    rpg_damage: float = RPG_DAMAGE
+    rpg_reload: float = RPG_RELOAD
+    rpg_speed: float = RPG_SPEED
+    rpg_stock: int = RPG_STOCK
+    rpg_calibre: float = RPG_CALIBRE
+    mg_range: float = MG_RANGE
+    mg_damage: float = MG_DAMAGE
+    mg_reload: float = MG_RELOAD
+    mg_speed: float = MG_SPEED
+    mg_priority_range: float = MG_PRIORITY_RANGE
+    mg_calibre: float = MG_CALIBRE
     smoke_radius: float = SMOKE_RADIUS
     smoke_time: float = SMOKE_TIME
     smoke_gap: float = SMOKE_GAP

@@ -80,25 +80,26 @@ def make_env(fleet, wave_size, record=False, replays_dir="replays/fleet"):
 
 
 def reset_opts(fleet, wave_size, waves, enemy_subs=0, steam=0, pirates=False,
-               escort=False):
+               escort=False, skiffs=0):
     """Fleet f0.. (team 0) vs wave slots w0.. (team 1): patrol boats (goz
     loadout); the last ``enemy_subs`` / ``steam`` slots are scripted enemy
     submarines / steam battleships (they respawn as the same class).
     ``pirates``: every wave slot is a scripted pirate (骷髅狗号) and the wind
     blows from their (east) side (+-60 deg), so they come in upwind.
     ``escort``: the fleet list contains a ``freighter`` that must reach the
-    port on the far (east) edge."""
+    port on the far (east) edge. ``skiffs``: with ``pirates``, the last
+    ``skiffs`` slots of every wave are pirate skiffs (海盗快艇) instead."""
     classes, teams, loadouts = {}, {}, {}
     for i, c in enumerate(fleet):
         classes[f"f{i}"], teams[f"f{i}"] = c, 0
     goz = parse_loadout("goz")[1]
     if pirates:
         for i in range(wave_size):
-            classes[f"w{i}"], teams[f"w{i}"] = "pirate", 1
+            classes[f"w{i}"] = "skiff" if i >= wave_size - skiffs else "pirate"
+            teams[f"w{i}"] = 1
         opts = {"classes": classes, "teams": teams, "loadouts": loadouts,
                 "wind_cone": (math.pi, math.radians(60.0)),
-                "waves": {"team": 1, "size": wave_size, "count": waves, "mode": "wave",
-                          "cls": "pirate"}}
+                "waves": {"team": 1, "size": wave_size, "count": waves, "mode": "wave"}}
         if escort:
             fa = next(f"f{i}" for i, c in enumerate(fleet) if c == "freighter")
             opts["escort"] = {"freighter": fa}

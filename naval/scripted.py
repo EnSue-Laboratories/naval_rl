@@ -559,6 +559,80 @@ def pirate_captain(w, me: str, memo: dict) -> np.ndarray:
     return np.array([2, turn, tur, lv, fire] + [0] * (n - 5), dtype=np.int64)
 
 
+SKIFF_ORBIT = 110.0      # px: strafing circle around the prize (MG range 150)
+
+
+def skiff_captain(w, me: str, memo: dict) -> np.ndarray:
+    """海盗快艇's scripted captain: swarm 狗子号 (wpd), else the gold
+    freighter, else the most damaged enemy in sight, else the nearest
+    afloat (a crippled ship within 120 px always comes first); circle it at
+    ``SKIFF_ORBIT`` px strafing with the machine gun (aim with a lead), and
+    once it is below the boarding threshold run in alongside and hold
+    there to grapple."""
+    s = w.ships[me]
+    cfg = w.cfg
+    n = len(ACTION_SHAPE)
+    foes = [o for k, o in w.ships.items()
+            if o.team != s.team and not o.dead and not o.submerged]
+    if not foes:
+        tx, ty = search_target(w, me, memo)
+        thr, turn = _steer(s, tx, ty)
+        return np.array([thr, turn, 1] + [0] * (n - 3), dtype=np.int64)
+
+    def dist(o):
+        return math.hypot(o.x - s.x, o.y - s.y)
+
+    # wpd: 狗子号 first, then the gold freighter / the most damaged in sight;
+    # a crippled ship close by is always grabbed (boarding opportunity)
+    prize = [o for o in foes if o.hp < cfg.board_hp_frac * o.max_hp and dist(o) < 120.0]
+    bb = [o for o in foes if o.ship_class == "battleship"]
+    gold = [o for o in foes if o.ship_class == "freighter"]
+    vis = [o for o in foes if dist(o) <= s.sight(cfg)]
+    if prize:
+        t = min(prize, key=dist)
+    elif bb:
+        t = min(bb, key=dist)
+    elif gold:
+        t = min(gold, key=dist)
+    elif vis:
+        t = min(vis, key=lambda o: (o.hp / o.max_hp, dist(o)))
+    else:
+        t = min(foes, key=dist)
+    d = dist(t)
+    if t.hp < cfg.board_hp_frac * t.max_hp:          # grapple: come alongside
+        lead = min(1.5, d / 60.0)
+        tx, ty = t.x + t.vx * lead, t.y + t.vy * lead
+        want = math.atan2(ty - s.y, tx - s.x)
+        dh = _wrap(want - s.heading)
+        turn = 0 if dh > 0.08 else (2 if dh < -0.08 else 1)
+        spd, tsp = math.hypot(s.vx, s.vy), math.hypot(t.vx, t.vy)
+        thr = 2 if (d > 50.0 or spd < tsp) else 1
+    else:                                            # strafing circle (counter-clockwise)
+        if d > SKIFF_ORBIT * 2.0:
+            tx, ty = t.x + t.vx * 2.0, t.y + t.vy * 2.0
+        else:
+            a = math.atan2(s.y - t.y, s.x - t.x) + 0.7
+            tx, ty = t.x + SKIFF_ORBIT * math.cos(a), t.y + SKIFF_ORBIT * math.sin(a)
+        want = math.atan2(ty - s.y, tx - s.x)
+        dh = _wrap(want - s.heading)
+        turn = 0 if dh > 0.08 else (2 if dh < -0.08 else 1)
+        thr = 2
+    tl = d / max(s.shell_speed, 1e-6)
+    ax, ay = t.x + (t.vx - s.vx) * tl, t.y + (t.vy - s.vy) * tl
+    aim_b = math.atan2(ay - s.y, ax - s.x)
+    dt_ = _wrap(aim_b - s.turret)
+    tur = 0 if dt_ > 0.05 else (2 if dt_ < -0.05 else 1)
+    aim_d = math.hypot(ax - s.x, ay - s.y)
+    lv = int(np.argmin([abs(r - aim_d) for r in s.shell_ranges]))
+    fire = 1 if (aim_d <= s.max_range + 10.0 and abs(dt_) < 0.15) else 0
+    return np.array([thr, turn, tur, lv, fire] + [0] * (n - 5), dtype=np.int64)
+
+
+def skiff_captain_env(env, me: str, memo: dict) -> np.ndarray:
+    """``skiff_captain`` inside ``env``, east-side mirroring pre-applied."""
+    return _mirror_inputs(env, me, skiff_captain(env._world, me, memo))
+
+
 def freighter_captain_env(env, me: str, memo: dict) -> np.ndarray:
     """金饭碗号: steam for the port zone (escort mode), mirroring pre-applied."""
     esc = getattr(env, "_escort", None)
@@ -610,7 +684,8 @@ def freighter_captain(w, me: str, memo: dict) -> np.ndarray:
 
 SCRIPTED_BY_CLASS = {"steam": steam_captain_env, "submarine": adaptive_sub_env,
                      "destroyer": asw_hunter_env, "supply": supply_captain_env,
-                     "pirate": pirate_captain_env, "freighter": freighter_captain_env}
+                     "pirate": pirate_captain_env, "freighter": freighter_captain_env,
+                     "skiff": skiff_captain_env}
 
 
 def scripted_env(env, me: str, memo: dict) -> np.ndarray:
