@@ -1953,11 +1953,10 @@ def test_submarine_dives_in_5s_visible_until_then_and_surfaces():
     assert not s.surfaced_steady
     _run(env, 50, SUB_HOLD)
     assert s.surfaced_steady
-    # a dive can be called off half way
-    _run(env, 20, SUB_DIVE)
-    env.step({"ship_0": SUB_HOLD, "ship_1": SUB_HOLD})
-    assert s.dive_t == 0.0 and not s.submerged
-    assert any(e["type"] == "dive_abort" for e in w.event_log)
+    # a started dive completes even if the input flips back at once
+    env.step({"ship_0": SUB_DIVE, "ship_1": SUB_HOLD})
+    _run(env, 50, SUB_HOLD)
+    assert s.submerged
 
 
 def test_submerged_submarine_seen_only_by_sonar():

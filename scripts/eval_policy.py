@@ -117,6 +117,11 @@ def play_match(policy, opponent_kind, opponent, cfg, seed, record, replays_dir,
         "missiles": msl,
         "missile_decided": by_msl,
         "sunk_by": how,
+        "sub": {k: sum(e["type"] == k and e.get("agent") == "ship_0" for e in log)
+                for k in ("dive", "submerged", "nuke_warning", "nuke_launch",
+                          "nuke_detonation")},
+        "nuke_self_hits": sum(e["type"] == "hit" and e.get("weapon") == "nuke"
+                              and e.get("on") == e.get("by") for e in log),
         "seed": seed,
         "winner": info["ship_0"].get("winner"),
         "reason": info["ship_0"].get("reason"),
@@ -267,6 +272,13 @@ def main():
             sunk[r["sunk_by"]] = sunk.get(r["sunk_by"], 0) + 1
     if sunk:
         print(f"sinks by cause: {sunk}")
+    if ship_class == "submarine":
+        n_ = len(rows)
+        sub = {k: sum(r["sub"][k] for r in rows) for k in rows[0]["sub"]}
+        print(f"submarine per match: dives {sub['dive'] / n_:.2f} (completed "
+              f"{sub['submerged'] / n_:.2f}), nuke preparations {sub['nuke_warning'] / n_:.2f}, "
+              f"launches {sub['nuke_launch'] / n_:.2f}, detonations "
+              f"{sub['nuke_detonation'] / n_:.2f}, self-hits {sum(r['nuke_self_hits'] for r in rows)}")
     if args.record:
         print(f"replays: {args.replays_dir}/ (view: .venv/bin/python "
               f"viewer/replay_viewer.py <file>)")

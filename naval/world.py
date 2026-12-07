@@ -463,23 +463,20 @@ class World:
     def _step_dive(self, a: str, s: "Ship", want_down: bool, want_nuke: bool, dt: float,
                    events: List[dict]) -> None:
         """Submarine: dive / surface switch (``cfg.dive_time``; it counts as
-        surfaced until a dive completes, and a dive can be called off) and
+        surfaced until a dive completes; a started switch always completes,
+        so a flickering input cannot leave it half way) and
         the nuclear missile's launch preparation."""
         cfg = self.cfg
-        if s.dive_t > 0.0:
-            if s.dive_dir > 0 and not want_down:          # call the dive off
-                s.dive_t, s.dive_dir = 0.0, 0
-                events.append({"type": "dive_abort", "agent": a, "x": s.x, "y": s.y})
-            else:
-                s.dive_t = max(0.0, s.dive_t - dt)
-                if s.dive_t <= 1e-9:
-                    s.dive_t = 0.0
-                    if s.dive_dir > 0:
-                        s.submerged = True
-                        events.append({"type": "submerged", "agent": a, "x": s.x, "y": s.y})
-                    else:
-                        events.append({"type": "surfaced", "agent": a, "x": s.x, "y": s.y})
-                    s.dive_dir = 0
+        if s.dive_t > 0.0:              # a switch, once started, runs to the end
+            s.dive_t = max(0.0, s.dive_t - dt)
+            if s.dive_t <= 1e-9:
+                s.dive_t = 0.0
+                if s.dive_dir > 0:
+                    s.submerged = True
+                    events.append({"type": "submerged", "agent": a, "x": s.x, "y": s.y})
+                else:
+                    events.append({"type": "surfaced", "agent": a, "x": s.x, "y": s.y})
+                s.dive_dir = 0
         elif want_down and not s.submerged:
             s.dive_t, s.dive_dir = cfg.dive_time, 1
             events.append({"type": "dive", "agent": a, "x": s.x, "y": s.y})
