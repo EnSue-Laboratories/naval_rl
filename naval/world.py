@@ -132,7 +132,7 @@ class Ship:
         "heal_radius", "heal_rate", "cargo", "cargo_max", "thrust_full", "thrust_empty",
         "healed", "torpedo_tubes", "tube_left", "satellite",
         "vls_cells", "vls_left", "intercept_left", "salvo_left", "salvo_t", "salvo_target", "salvo_n",
-        "interceptors_left", "calibre_mm", "ciws_left", "sonar_range",
+        "interceptors_left", "calibre_mm", "ciws_left", "sonar_range", "telescope",
         "rangefinder", "fire_control_arc", "armor", "sec", "sec_reload_t", "missile_damage", "vls_per_missile",
     )
 
@@ -210,6 +210,7 @@ class Ship:
         # CIWS: seconds until each mount can engage again (0 = ready)
         self.ciws_left: List[float] = [0.0] * int(stats.get("ciws", 0))
         self.sonar_range: float = float(stats.get("sonar_range", 0.0))
+        self.telescope: float = float(stats.get("telescope", 0.0))
         self.rangefinder: bool = bool(stats.get("rangefinder", False))
         self.fire_control_arc: float = float(stats.get("fire_control_arc", 0.0))
         self.armor: bool = bool(stats.get("armor", False))
@@ -228,9 +229,10 @@ class Ship:
         a ship without radar)."""
         if self.satellite:
             return math.hypot(cfg.map_size, cfg.map_size)
+        eyes = max(cfg.visual_range, self.telescope)
         if self.parts["radar"] > 0.0 or self.radar_range <= 0.0:
-            return cfg.visual_range
-        return max(self.radar_range, cfg.visual_range)
+            return eyes
+        return max(self.radar_range, eyes)
 
     def torpedo_detect(self, cfg) -> float:
         """Radius within which this ship notices enemy torpedoes: the eye

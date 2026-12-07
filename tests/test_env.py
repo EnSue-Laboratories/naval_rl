@@ -1859,4 +1859,5 @@ def test_steam_battleship_class_guns_only_eyes_only():
     assert st["max_hp"] == 10000.0 and len(st["gun_mounts"]) == 2
     assert st["secondary"] is not None
     c = get_class("steam")
+    assert c.telescope == 400.0
     assert c.radar_range == 0.0 and c.vls_cells == 0 and c.torpedo_tubes == () and c.ciws == 0

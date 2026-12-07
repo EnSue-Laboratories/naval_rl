@@ -606,7 +606,8 @@ class Viewer:
                 ex, ey = x + math.cos(sweep) * rr, y - math.sin(sweep) * rr
                 pygame.draw.line(fx, RADAR_COLOR + (70,), (x, y), (ex, ey), 1)
             else:   # no radar: only the eye's visual range (dotted ring)
-                rr = float(cfg.get("visual_range", 200.0)) * scale
+                rr = max(float(cfg.get("visual_range", 200.0)),
+                         float(stats.get("telescope", 0.0) or 0.0)) * scale   # 望远镜
                 for n in range(48):
                     a0 = n * 6.283 / 48
                     pygame.draw.arc(fx, (150, 170, 120, 110),

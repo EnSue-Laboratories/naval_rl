@@ -133,6 +133,9 @@ class ShipClass:
     # px; 0 = eyes only. (Submarines later: sonar will also be the only way
     # to see a submerged submarine.)
     sonar_range: float = 0.0
+    # telescope / masthead lookouts: eyes reach this far instead of
+    # cfg.visual_range (0 = plain eyes). Radar, if any, still wins when longer.
+    telescope: float = 0.0
     # armour belt: shells below cfg.armor_min_mm calibre do cfg.armor_factor
     # of their damage (missiles and torpedoes always do full damage)
     armor: bool = False
@@ -204,6 +207,7 @@ class ShipClass:
             "calibre_mm": float(g.calibre_mm),
             "ciws": int(self.ciws),
             "sonar_range": float(self.sonar_range),
+            "telescope": float(self.telescope),
             "rangefinder": bool(g.rangefinder),
             "fire_control_arc": float(g.fire_control_arc),
             "armor": bool(self.armor),
@@ -410,7 +414,8 @@ STEAM = ShipClass(
         calibre_mm=152.0,
         effect_scale=0.6,
     ),
-    radar_range=0.0,              # eyes only
+    radar_range=0.0,              # no radar ...
+    telescope=400.0,              # ... but telescopes (wpd: 给它加个望远镜): sees out to its gun range
     detonation_mult=0.0,          # keep the fight about its 10000 HP
 )
 
