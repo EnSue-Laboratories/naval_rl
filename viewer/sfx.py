@@ -258,6 +258,8 @@ def load_voices() -> Dict[Tuple[str, str], np.ndarray]:
 def voice_schedule(replay: dict) -> List[Tuple[int, str, str]]:
     """[(tick, side, line)] for a replay: events -> candidate lines, then per
     side keep the most important line and respect VOICE_GAP."""
+    if set((replay.get("agents") or {"ship_0": 1, "ship_1": 1})) != {"ship_0", "ship_1"}:
+        return []          # crew lines are written for the 1v1 duel (fleet replays: none)
     dt = float(replay["config"].get("dt") or 0.1)
     radar = float(replay["config"].get("radar_range", 450.0))
     visual = float(replay["config"].get("visual_range", 200.0))

@@ -44,6 +44,14 @@ RADAR_COLOR = (40, 90, 120)
 OUTLINE = (230, 235, 240)
 SUNKEN = (70, 70, 70)
 AGENT_COLORS = {"ship_0": (90, 160, 255), "ship_1": (255, 96, 96)}
+# fleet mode: one colour family per team, a slightly different shade per ship
+TEAM_PALETTES = [
+    [(90, 160, 255), (120, 200, 255), (70, 130, 230), (150, 180, 255), (60, 190, 230)],
+    [(255, 96, 96), (255, 140, 90), (230, 80, 120), (255, 120, 140), (220, 110, 70)],
+    [(110, 220, 120), (170, 230, 90), (80, 200, 170)],
+    [(240, 210, 90), (220, 180, 60)],
+]
+TEAM_NAMES = {0: "BLUE", 1: "RED", 2: "GREEN", 3: "GOLD"}
 FLASH_TICKS = 6      # muzzle flash + smoke
 SPLASH_TICKS = 14    # water splash rings / spray
 EXPLO_TICKS = 18     # hit / sink explosion
@@ -109,6 +117,40 @@ class Viewer:
                 self.lines = {}
         self._font = None
         agents = replay.get("agents", {})
+        # fleet mode (more than the 1v1 pair): team colours, wave / kill counters
+        self.fleet = set(agents) != {"ship_0", "ship_1"} and len(agents) > 0
+        self.colors = {}
+        seen = {}
+        for a in agents:
+            if not self.fleet and a in AGENT_COLORS:
+                self.colors[a] = AGENT_COLORS[a]
+                continue
+            t = int((agents[a] or {}).get("team", 0))
+            pal = TEAM_PALETTES[t % len(TEAM_PALETTES)]
+            self.colors[a] = pal[seen.get(t, 0) % len(pal)]
+            seen[t] = seen.get(t, 0) + 1
+        self.team_of = {a: int((agents[a] or {}).get("team", 0)) for a in agents}
+        self.waves = replay.get("waves")
+        fleet_team = min(self.team_of.values()) if self.team_of else 0
+        if self.waves:
+            fleet_team = next((t for t in sorted(set(self.team_of.values()))
+                               if t != self.waves.get("team")), fleet_team)
+        self.fleet_team = fleet_team
+        self.kills_at, self.wave_at, self.lost_at = [], [], []
+        k = lost = 0
+        wave = 1
+        for tk in self.ticks:
+            for ev in tk.get("events", ()):
+                if ev["type"] == "sink":
+                    if self.team_of.get(ev["agent"], 0) == fleet_team:
+                        lost += 1
+                    else:
+                        k += 1
+                elif ev["type"] == "wave":
+                    wave = ev.get("wave", wave + 1)
+            self.kills_at.append(k)
+            self.wave_at.append(wave)
+            self.lost_at.append(lost)
         self.small_gun = {a for a in agents if ship_class(agents, a) in SMALL_GUN_CLASSES}
         self.big_gun = {a for a in agents if ship_class(agents, a) == "battleship"}
         # torpedo id -> [(tick, x, y)] for the wakes (old replays: none)
@@ -123,6 +165,21 @@ class Viewer:
             for m in tk.get("missiles", ()):
                 self.msl_hist.setdefault(m["id"], []).append((i, m["x"], m["y"]))
                 self.msl_kind[m["id"]] = m.get("kind", "missile")
+
+    def _col(self, agent, default=(200, 200, 200)):
+        """Ship / owner colour: 1v1 blue / red, fleet mode a team shade."""
+        if agent in self.colors:
+            return self.colors[agent]
+        if isinstance(agent, str) and agent.startswith("team_"):
+            t = int(agent[5:])
+            return TEAM_PALETTES[t % len(TEAM_PALETTES)][0]
+        return AGENT_COLORS.get(agent, default)
+
+    def _ship_at(self, j, agent):
+        for sh in self.ticks[j]["ships"]:
+            if sh["agent"] == agent:
+                return sh
+        return self.ticks[j]["ships"][0]
 
     # -- playback ---------------------------------------------------------
     def advance(self, dt_real: float) -> None:
@@ -200,7 +257,7 @@ class Viewer:
                 pygame.draw.circle(fx, (255, 250, 220, 255), (int(x), int(y)), 2)
             if self.show_aim and "tx" in sh:  # aimed impact point
                 ix, iy = P(sh["tx"], sh["ty"])
-                c = AGENT_COLORS.get(sh["owner"], SHELL_COLOR) + (150,)
+                c = self._col(sh["owner"], SHELL_COLOR) + (150,)
                 pygame.draw.line(fx, c, (ix - 4, iy - 4), (ix + 4, iy + 4), 1)
                 pygame.draw.line(fx, c, (ix - 4, iy + 4), (ix + 4, iy - 4), 1)
 
@@ -244,7 +301,7 @@ class Viewer:
     def _draw_wakes(self, fx, P, scale):
         n = WAKE_TICKS
         lo = max(0, self.i - n)
-        for idx in range(2):
+        for idx in range(len(self.ticks[self.i]["ships"])):
             prev = None
             for j in range(lo, self.i + 1, 2):
                 s = self.ticks[j]["ships"][idx]
@@ -274,10 +331,15 @@ class Viewer:
                 if ev["type"] != "sink":
                     continue
                 age = (self._vi - j)
-                rad = min(70.0, 12 + age * 0.8) * scale
+                fade = 1.0
+                if self.fleet:   # many sinkings: smaller slicks that fade in ~60 s
+                    fade = max(0.0, 1.0 - age / 600.0)
+                    if fade <= 0.0:
+                        continue
+                rad = min(40.0 if self.fleet else 70.0, 12 + age * 0.8) * scale
                 x, y = P(ev["x"], ev["y"])
-                pygame.draw.circle(fx, (20, 18, 14, 140), (int(x), int(y)), int(rad))
-                pygame.draw.circle(fx, (80, 60, 110, 60), (int(x), int(y)), int(rad), 2)
+                pygame.draw.circle(fx, (20, 18, 14, int(140 * fade)), (int(x), int(y)), int(rad))
+                pygame.draw.circle(fx, (80, 60, 110, int(60 * fade)), (int(x), int(y)), int(rad), 2)
 
     def _draw_torpedoes(self, fx, tick, P):
         """Torpedoes: a thin white wake line behind a small dark-grey body."""
@@ -295,7 +357,7 @@ class Viewer:
                     for lx, ly in ((10, 0), (6, 2.4), (-8, 2.4), (-10, 0), (-8, -2.4), (6, -2.4))]
             pygame.draw.polygon(fx, TORPEDO_BODY + (255,), body)
             pygame.draw.polygon(fx, TORPEDO_EDGE + (230,), body, 1)
-            col = AGENT_COLORS.get(tp["owner"], OUTLINE)    # owner tint at the nose
+            col = self._col(tp["owner"], OUTLINE)    # owner tint at the nose
             nx, ny = P(x + 8 * ch, y + 8 * sh)
             pygame.draw.circle(fx, col + (230,), (int(nx), int(ny)), 1)
 
@@ -346,7 +408,7 @@ class Viewer:
                                1 if intc else 2)
             if not intc:                                     # owner tint at the nose
                 nx, ny = P(x + (L - 1.5) * ch, y + (L - 1.5) * sh)
-                pygame.draw.circle(fx, AGENT_COLORS.get(m["owner"], OUTLINE) + (255,),
+                pygame.draw.circle(fx, self._col(m["owner"], OUTLINE) + (255,),
                                    (int(nx), int(ny)), 2)
 
     def _draw_intercept(self, fx, x, y, age, r, kill):
@@ -438,14 +500,14 @@ class Viewer:
                                        (int(sx_), int(sy_)), int(5 + 10 * f))
             elif typ == "fire" and ev["agent"] in self.small_gun:
                 if age < 2:   # 30 mm: a quick small flash, no smoke
-                    ship = self.ticks[j]["ships"][0 if ev["agent"] == "ship_0" else 1]
+                    ship = self._ship_at(j, ev["agent"])
                     tb = ship.get("turret", ship["heading"])
                     mx, my = P(ev["x"] + 8 * math.cos(tb), ev["y"] + 8 * math.sin(tb))
                     pygame.draw.circle(fx, (255, 230, 150, 230 - 100 * age),
                                        (int(mx), int(my)), 4 - age)
             elif typ == "fire" and age < FLASH_TICKS:
                 f = age / FLASH_TICKS
-                ship = self.ticks[j]["ships"][0 if ev["agent"] == "ship_0" else 1]
+                ship = self._ship_at(j, ev["agent"])
                 tb = ship.get("turret", ship["heading"])
                 mx, my = P(ev["x"] + 12 * math.cos(tb), ev["y"] + 12 * math.sin(tb))
                 if age == 0:
@@ -594,7 +656,7 @@ class Viewer:
 
     def _draw_ship(self, world, fx, s, agents, P, scale, t_now):
         cfg = self.cfg
-        color = AGENT_COLORS.get(s["agent"], (200, 200, 200))
+        color = self._col(s["agent"], (200, 200, 200))
         x, y = P(s["x"], s["y"])
         h = s["heading"]
         ch, shh = math.cos(h), math.sin(h)
@@ -609,7 +671,9 @@ class Viewer:
                 return
         cls = ship_class(agents, s["agent"])
         radar = float(stats.get("radar_range", cfg.get("radar_range", 450.0)))
-        if self.show_radar and not s["dead"]:
+        if (self.show_radar and not s["dead"]
+                and not (self.fleet and self.team_of.get(s["agent"], 0) != self.fleet_team)):
+            # (fleet mode: sensor rings only for the defending fleet, not every attacker)
             if stats.get("satellite"):
                 pass                     # full-map satellite link: no ring (HUD says SAT)
             elif radar > 0:
@@ -829,7 +893,7 @@ class Viewer:
         """猫猫号: black teardrop hull with a sail that has cat ears and a
         periscope (along the torpedo bearing); submerged only a faint
         shadow with bubbles; a pulsing ring while the nuke is prepared."""
-        team = AGENT_COLORS.get(s["agent"], (200, 200, 200))
+        team = self._col(s["agent"], (200, 200, 200))
         vis = self._sub_vis(s)
 
         def W(lx, ly):
@@ -1296,6 +1360,17 @@ class Viewer:
                     _text(surf, self._font, f"+{rate:g}", (x - 30, y - 28 - 20 * f),
                           (110, 230, 130), int(230 * (1 - f)))
 
+    def _draw_fleet_overlay(self, surf, tick):
+        lines = _fleet_overlay_text(self, tick)
+        w_ = max(self._font.size(l)[0] for l in lines) + 16
+        h_ = 6 + 18 * len(lines)
+        box = pygame.Surface((w_, h_), flags=pygame.SRCALPHA)
+        box.fill((0, 0, 0, 150))
+        surf.blit(box, (WIN_W - w_ - 8, 28))
+        for n, l in enumerate(lines):
+            col = (250, 220, 120) if n == 0 else (220, 230, 240)
+            surf.blit(self._font.render(l, True, col), (WIN_W - w_, 31 + 18 * n))
+
     def _draw_lines(self, surf, P):
         """Crew callouts as speech bubbles next to the speaking ship."""
         dt_cfg = float(self.cfg.get("dt") or 0.1)
@@ -1358,7 +1433,11 @@ class Viewer:
         # status panel: HP, speed, fire for both ships
         agents = self.replay.get("agents", {})
         rows = []
+        if self.fleet:
+            self._draw_fleet_overlay(surf, tick)
         for s in tick["ships"]:
+            if self.fleet and self.team_of.get(s["agent"], 0) != self.fleet_team:
+                continue          # fleet mode: list only the defending fleet
             maxhp = float(agents.get(s["agent"], {}).get("stats", {}).get("max_hp", 1.0)) or 1.0
             kn = math.hypot(s["vx"], s["vy"]) * M_PER_PX * KN_PER_MS
             state = "SUNK" if s["dead"] else ("ON FIRE" if s.get("burning")
@@ -1397,7 +1476,7 @@ class Viewer:
                 cargo += " SONAR"
             if st_.get("ciws") and not s["dead"]:
                 cargo += " CIWS"
-            rows.append((AGENT_COLORS.get(s["agent"], (220, 220, 220)), label,
+            rows.append((self._col(s["agent"], (220, 220, 220)), label,
                          f"HP {math.ceil(s['hp']):>3}/{int(maxhp):<3}  "
                          f"{kn:4.1f} kn  {gun:<9}{cargo} {state}"))
         ph = 8 + 18 * len(rows)
@@ -1425,10 +1504,15 @@ class Viewer:
         res = self.result
         if res and self.i == self.n - 1 and self.post >= POST_TICKS // 2:
             winner = res.get("winner")
-            wname = (self._label(winner, self.replay.get("agents", {}), winner)
-                     if winner else None)
+            if winner and winner.startswith("team_"):
+                t = int(winner[5:])
+                wname = ("FLEET" if t == self.fleet_team and self.waves
+                         else "ATTACKERS" if self.waves else TEAM_NAMES.get(t, f"TEAM {t}"))
+            else:
+                wname = (self._label(winner, self.replay.get("agents", {}), winner)
+                         if winner else None)
             end = f"{wname} WINS" if winner else f"DRAW ({res.get('reason')})"
-            col = AGENT_COLORS.get(winner, (250, 220, 120))
+            col = self._col(winner, (250, 220, 120))
             big = self._big
             if not end.isascii() and self._has_cjk:
                 big = self._cjk_big = getattr(self, "_cjk_big", None) or pygame.font.Font(
@@ -1438,6 +1522,32 @@ class Viewer:
             cx, cy = WIN_W // 2 - s2.get_width() // 2, WIN_H // 2 - s2.get_height() // 2
             surf.blit(shadow, (cx + 2, cy + 2))
             surf.blit(s2, (cx, cy))
+
+
+def _fleet_overlay_text(v, tick):
+    """Top-right counters for fleet / wave mode."""
+    i = v.i
+    lines = []
+    alive = {}
+    for s in tick["ships"]:
+        if not s["dead"]:
+            t = v.team_of.get(s["agent"], 0)
+            alive[t] = alive.get(t, 0) + 1
+    if v.waves:
+        tot = v.waves.get("total", 0)
+        nw = -(-tot // max(1, v.waves.get("size", 1)))
+        if v.waves.get("mode") == "rolling":
+            lines.append(f"ROLLING  SUNK {v.kills_at[i]}/{tot}")
+        else:
+            lines.append(f"WAVE {v.wave_at[i]}/{nw}  SUNK {v.kills_at[i]}/{tot}")
+        lines.append(f"ENEMIES ON MAP {alive.get(v.waves.get('team', 1), 0)}")
+    else:
+        for t in sorted(set(v.team_of.values())):
+            lines.append(f"{TEAM_NAMES.get(t, f'TEAM {t}')} afloat {alive.get(t, 0)}")
+    lines.append(f"FLEET LOST {v.lost_at[i]}")
+    if v.kills_at[i] and tick["t"] > 0:
+        lines.append(f"{tick['t'] / v.kills_at[i]:.1f} s/kill")
+    return lines
 
 
 def _trefoil(surf, center, r, color):
