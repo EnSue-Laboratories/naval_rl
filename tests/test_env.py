@@ -1862,7 +1862,7 @@ def test_steam_battleship_class_guns_only_eyes_only():
     from naval.config import MatchConfig
     cfg = MatchConfig()
     st = get_class("steam").stats(cfg)
-    assert st["max_hp"] == 10000.0 and len(st["gun_mounts"]) == 2
+    assert st["max_hp"] == 1000.0 and len(st["gun_mounts"]) == 2   # wpd: 1000, was 10000
     assert st["secondary"] is not None
     c = get_class("steam")
     assert c.telescope == 400.0
@@ -2093,7 +2093,7 @@ def test_nuke_blast_hits_everyone_linear_half_submerged_no_self_credit():
 
 def test_nuke_pct_blast_is_share_of_max_hp():
     """Default "pct" blast (wpd option A): 100 % max HP within 150 px (sinks even
-    the 10000 HP steam ship), linear to 0 % at 400 px; submerged half; self hit."""
+    the steam ship), linear to 0 % at 400 px; submerged half; self hit."""
     from naval.world import Missile
     env = _sub_env(300.0, opp="steam")
     w = env._world
@@ -2104,7 +2104,7 @@ def test_nuke_pct_blast_is_share_of_max_hp():
     ev, dealt, taken, dead = [], {"ship_0": 0.0, "ship_1": 0.0}, \
         {"ship_0": 0.0, "ship_1": 0.0}, set()
     w._detonate_nuke(m, st.x + 100.0, st.y, "hit", ev, dealt, taken, dead)   # 100 px
-    assert taken["ship_1"] == pytest.approx(10000.0) and "ship_1" in dead
+    assert taken["ship_1"] == pytest.approx(st.max_hp) and "ship_1" in dead
     d_sub = math.hypot(sub.x - st.x - 100.0, sub.y - st.y)
     frac = max(0.0, min(1.0, 1.0 - (d_sub - 150.0) / 250.0)) if d_sub > 150 else 1.0
     assert taken["ship_0"] == pytest.approx(sub.max_hp * frac if d_sub < 400 else 0.0)
@@ -2178,9 +2178,10 @@ def test_shaping_norm_hp_scales_damage_by_max_hp():
         if norm == "raw":
             assert r["ship_0"] == pytest.approx(cfg.hit_reward_per_damage * 1000.0, abs=1e-6)
         else:
-            assert r["ship_0"] == pytest.approx(10.0 * 1000.0 / 10000.0, abs=1e-6)   # steam 10000 HP
+            hp1 = w.ships["ship_1"].max_hp                                  # steam: 1000 HP
+            assert r["ship_0"] == pytest.approx(10.0 * 1000.0 / hp1, abs=1e-6)
             p0 = w.ships["ship_0"].max_hp
-            assert r["ship_1"] == pytest.approx(-10.0 * 1000.0 / 10000.0, abs=1e-6)
+            assert r["ship_1"] == pytest.approx(-10.0 * 1000.0 / hp1, abs=1e-6)
 
 
 def test_sub_starts_submerged_by_default_and_surfaced_option():

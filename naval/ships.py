@@ -391,14 +391,14 @@ TARGET = ShipClass(
 )
 
 # 蒸汽战列舰 (wpd: 把大靶船做成蒸汽时代的战列舰, 只有主炮和副炮, 没有雷达,
-# 只能用目视距离): the 10000 HP hulk with a 1890s pre-dreadnought battery.
+# 只能用目视距离): the hulk with a 1890s pre-dreadnought battery (1000 HP; was 10000).
 # No radar / missiles / torpedoes / CIWS; it sees only cfg.visual_range.
 # No model: play it with ``eval_policy.py --against steam`` (a scripted captain).
 STEAM = ShipClass(
     name="steam",
     display_name="蒸汽战列舰",
     en_name="Steam Battleship",
-    max_hp=10000.0,
+    max_hp=1000.0,                # wpd: 别让它1万血了 改回1000血 (was 10000)
     armor=True,                   # thick iron belt: shells under 200 mm do half
     top_speed_kn=16.0,
     turn_rate=0.5,
@@ -439,7 +439,7 @@ STEAM = ShipClass(
     ),
     radar_range=0.0,              # no radar ...
     telescope=400.0,              # ... but telescopes (wpd: 给它加个望远镜): sees out to its gun range
-    detonation_mult=0.0,          # keep the fight about its 10000 HP
+    detonation_mult=0.0,          # keep the fight about its HP
 )
 
 # 猫猫号 (Kira's nuclear submarine, v1 specs decided in the TG group): dives

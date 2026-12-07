@@ -178,7 +178,7 @@ DIVE_TIME = 5.0                # s per dive or surface
 # -- and detonates anyway where it is stopped (wpd: 核导弹拦截了也会炸).
 # Blast (wpd, option A: percentage of max HP): every ship (friend, foe, the
 # launcher) within NUKE_KILL_RADIUS takes 100 % of its MAX HP (a sure sink,
-# even the 10000 HP steam ship); from there to NUKE_RADIUS the share falls
+# even the 10000 HP target hulk); from there to NUKE_RADIUS the share falls
 # linearly to 0 %. Submerged ships take NUKE_SUB_FACTOR of that.
 # NUKE_MODE "abs" keeps the old v1 blast (NUKE_DAMAGE x (1 - d / NUKE_RADIUS)).
 NUKE_PREP = 15.0               # s
@@ -282,7 +282,7 @@ class MatchConfig:
     shaping: bool = True  # False = pure win/lose terminal reward only
     # damage shaping scale: "raw" = hit_reward_per_damage x HP (old default);
     # "hp" = shaping_hp_scale x (dealt / enemy max HP - taken / own max HP), so a
-    # full kill is worth ~shaping_hp_scale whatever the hulls (10000 HP steam
+    # full kill is worth ~shaping_hp_scale whatever the hulls (10000 HP target
     # ship, 600 HP sub) and big hulls no longer drown the win reward.
     shaping_norm: str = "raw"
     shaping_hp_scale: float = 10.0
