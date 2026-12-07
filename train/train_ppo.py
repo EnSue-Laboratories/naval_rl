@@ -486,7 +486,7 @@ def main():
                          "'goz') or 'armor=40,speed=10,turret=10,range=30,reload=10'; "
                          "the opponent stays random. Default: random every match")
     ap.add_argument("--ship-class", default="patrol",
-                    help="ship_0's class (naval/ships.py: patrol, supply, cruiser)")
+                    help="ship_0's class (naval/ships.py: patrol, supply, cruiser, battleship)")
     ap.add_argument("--opp-class", default=None,
                     help="ship_1's class (self-play, random and target opponents); "
                          "default: same as --ship-class (mirror match)")

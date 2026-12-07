@@ -77,6 +77,9 @@ RELOAD_S_PER_POINT = 0.08
 BASE_HP = 100.0
 HP_PER_ARMOR_PT = 3.0
 
+ARMOR_MIN_MM = 200.0           # armoured ships (ShipClass.armor): shells below this calibre ...
+ARMOR_FACTOR = 0.5             # ... do only this fraction of their damage
+
 # ---- radar / rewards ----------------------------------------------------
 RADAR_RANGE = 450.0
 REWARD_WIN = 50.0
@@ -207,6 +210,8 @@ class MatchConfig:
     reload_s_per_point: float = RELOAD_S_PER_POINT
     base_hp: float = BASE_HP
     hp_per_armor_pt: float = HP_PER_ARMOR_PT
+    armor_min_mm: float = ARMOR_MIN_MM
+    armor_factor: float = ARMOR_FACTOR
 
     radar_range: float = RADAR_RANGE
     visual_range: float = VISUAL_RANGE

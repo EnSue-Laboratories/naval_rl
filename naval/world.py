@@ -42,6 +42,7 @@ class Shell:
     effect: float = 1.0       # x fire / part / detonation chances (gun calibre)
     calibre: float = 76.0     # mm (CIWS: heavy shells are harder to kill)
     ciws_engaged: bool = False   # a CIWS already fired at it (at most once per shell)
+    battery: str = "main"     # "main" (policy-fired) | "secondary" (automatic)
 
     @property
     def t_left(self) -> float:
@@ -91,6 +92,7 @@ class Missile:
     target_id: int = 0        # interceptor: the missile it chases
     age: float = 0.0
     chased_by: int = 0        # missile: id of the interceptor assigned to it (0 = none)
+    damage: float = 150.0     # missile: warhead damage (from the launcher's class)
 
     @property
     def vx(self) -> float:
@@ -131,6 +133,7 @@ class Ship:
         "healed", "torpedo_tubes", "tube_left", "satellite",
         "vls_cells", "vls_left", "intercept_left", "salvo_left", "salvo_t", "salvo_target", "salvo_n",
         "interceptors_left", "calibre_mm", "ciws_left", "sonar_range",
+        "rangefinder", "fire_control_arc", "armor", "sec", "sec_reload_t", "missile_damage", "vls_per_missile",
     )
 
     def __init__(self, agent: str, stats: Dict, x: float, y: float, heading: float,
@@ -207,6 +210,13 @@ class Ship:
         # CIWS: seconds until each mount can engage again (0 = ready)
         self.ciws_left: List[float] = [0.0] * int(stats.get("ciws", 0))
         self.sonar_range: float = float(stats.get("sonar_range", 0.0))
+        self.rangefinder: bool = bool(stats.get("rangefinder", False))
+        self.fire_control_arc: float = float(stats.get("fire_control_arc", 0.0))
+        self.armor: bool = bool(stats.get("armor", False))
+        self.sec: Optional[Dict] = stats.get("secondary")    # 副炮 spec (automatic)
+        self.sec_reload_t = 0.0
+        self.missile_damage: float = float(stats.get("missile_damage", 150.0))
+        self.vls_per_missile: float = float(stats.get("vls_per_missile", 2.5))
 
     @property
     def has_vls(self) -> bool:
@@ -327,40 +337,31 @@ class World:
                 # spread depends only on what the shooter chose (aimed
                 # distance, turret motion), never on the true enemy position
                 aim = s.shell_ranges[level]
+                bearing = s.turret
+                if s.rangefinder:      # 测距仪: aim at the locked enemy's true distance
+                    tgt = self.lock_target(a)
+                    if tgt is not None:
+                        ts = self.ships[tgt]
+                        aim = min(s.max_range, max(cfg.ship_radius * 2.0,
+                                                   math.hypot(ts.x - s.x, ts.y - s.y)))
+                        tb = math.atan2(ts.y - s.y, ts.x - s.x)
+                        if abs(_wrap(tb - s.turret)) <= s.fire_control_arc:
+                            bearing = tb   # director: laser-aimed at where it is now
                 spread = (s.base_spread
                           + s.spread_per_px * aim
                           + (s.turn_spread_penalty if s.turret_in in (0, 2) else 0.0))
                 # salvo: every mount (patrol: fore + aft turret) and barrel aims
                 # at the same point (turret bearing x aimed distance from the
                 # ship's centre), each shell with its own spread
-                ax = s.x + math.cos(s.turret) * aim
-                ay = s.y + math.sin(s.turret) * aim
-                ch, sh_ = math.cos(s.heading), math.sin(s.heading)
-                for off in s.gun_mounts:
-                    for b in range(s.barrels):
-                        side = (b - (s.barrels - 1) / 2.0) * s.barrel_gap   # across the bow
-                        px = s.x + ch * off - sh_ * side
-                        py = s.y + sh_ * off + ch * side
-                        err = float(self.rng.normal(0.0, spread))
-                        derr = float(self.rng.normal(0.0, s.range_spread_frac * aim))
-                        ang = math.atan2(ay - py, ax - px) + err
-                        dist = max(cfg.ship_radius * 1.5,
-                                   math.hypot(ax - px, ay - py) + derr)
-                        tx = px + math.cos(ang) * dist
-                        ty = py + math.sin(ang) * dist
-                        sp = s.shell_speed
-                        flight = dist / sp
-                        self.shells.append(Shell(a, px, py, sp * math.cos(ang),
-                                                 sp * math.sin(ang), tx, ty, flight,
-                                                 damage=s.shell_damage,
-                                                 effect=s.effect_scale,
-                                                 calibre=s.calibre_mm))
-                        events.append({"type": "fire", "agent": a, "level": level,
-                                       "x": px, "y": py,
-                                       "tx": round(tx, 2), "ty": round(ty, 2),
-                                       "spread": round(spread, 5), "err": round(err, 5),
-                                       "derr": round(derr, 3)})
+                ax = s.x + math.cos(bearing) * aim
+                ay = s.y + math.sin(bearing) * aim
+                mounts = [(off, 0.0) for off in s.gun_mounts]
+                self._fire_salvo(a, s, mounts, s.barrels, s.barrel_gap, ax, ay, aim, spread,
+                                 s.range_spread_frac, s.shell_speed, s.shell_damage,
+                                 s.effect_scale, s.calibre_mm, "main", level, events)
                 s.reload_t = max(0.0, s.reload_t - s.reload_time) if s.rapid_fire else 0.0
+            if s.sec is not None:
+                self._fire_secondary(a, s, events)
             # torpedo tubes reload on their own; a launch fires one torpedo
             # along the turret bearing from the closest loaded tube within the arc
             for k in range(len(s.tube_left)):
@@ -389,11 +390,11 @@ class World:
                         tgt = None          # inside the missile minimum range: no launch
                     if tgt is not None:     # start a rippled salvo of the chosen size
                         n_salvo = int(cfg.salvo_options[min(fire_msl, len(cfg.salvo_options)) - 1])
-                        s.salvo_left = max(1, n_salvo)
+                        s.salvo_left = max(1, min(n_salvo, s.vls_cells))
                         s.salvo_n = s.salvo_left
                         s.salvo_t = 0.0
                         s.salvo_target = tgt
-                        s.vls_left = cfg.vls_per_missile * s.salvo_left
+                        s.vls_left = s.vls_per_missile * s.salvo_left
                 if s.salvo_left > 0:
                     s.salvo_t -= dt
                     tgt = s.salvo_target
@@ -409,7 +410,8 @@ class World:
                         m = Missile(self._missile_id, a, "missile", s.x, s.y,
                                     math.atan2(ts.y - s.y, ts.x - s.x) + off,
                                     cfg.missile_speed, cfg.missile_turn_rate,
-                                    cfg.missile_max_flight, target=tgt)
+                                    cfg.missile_max_flight, target=tgt,
+                                    damage=s.missile_damage)
                         self.missiles.append(m)
                         events.append({"type": "missile_launch", "agent": a, "id": m.id,
                                        "target": tgt, "x": round(s.x, 2), "y": round(s.y, 2),
@@ -431,6 +433,70 @@ class World:
                 "damage_taken": taken, "newly_dead": newly_dead}
 
     # ------------------------------------------------------------------
+    def _fire_salvo(self, a: str, s: "Ship", mounts, barrels: int, gap: float,
+                    ax: float, ay: float, aim: float, spread: float, range_frac: float,
+                    speed: float, damage: float, effect: float, calibre: float,
+                    battery: str, level: int, events: List[dict]) -> None:
+        """One shell per barrel of every mount ((along, across) px on the
+        hull), each aimed from its own mount at (ax, ay) with its own spread."""
+        cfg = self.cfg
+        ch, sh_ = math.cos(s.heading), math.sin(s.heading)
+        for along, across in mounts:
+            for b in range(barrels):
+                side = across + (b - (barrels - 1) / 2.0) * gap   # across the bow
+                px = s.x + ch * along - sh_ * side
+                py = s.y + sh_ * along + ch * side
+                err = float(self.rng.normal(0.0, spread))
+                derr = float(self.rng.normal(0.0, range_frac * aim))
+                ang = math.atan2(ay - py, ax - px) + err
+                dist = max(cfg.ship_radius * 1.5, math.hypot(ax - px, ay - py) + derr)
+                tx = px + math.cos(ang) * dist
+                ty = py + math.sin(ang) * dist
+                flight = dist / speed
+                self.shells.append(Shell(a, px, py, speed * math.cos(ang),
+                                         speed * math.sin(ang), tx, ty, flight,
+                                         damage=damage, effect=effect, calibre=calibre,
+                                         battery=battery))
+                ev = {"type": "fire", "agent": a, "level": level,
+                      "x": px, "y": py, "tx": round(tx, 2), "ty": round(ty, 2),
+                      "spread": round(spread, 5), "err": round(err, 5),
+                      "derr": round(derr, 3)}
+                if battery != "main":
+                    ev["battery"] = battery
+                events.append(ev)
+
+    def _fire_secondary(self, a: str, s: "Ship", events: List[dict]) -> None:
+        """副炮: automatic fire control. When reloaded, the mounts on the side
+        facing the nearest enemy in sight (within the battery's range) fire
+        at its predicted position (lead = its velocity x flight time)."""
+        g = s.sec
+        s.sec_reload_t += self.cfg.dt
+        if s.sec_reload_t < g["reload_s"] - 1e-9:
+            return
+        tgt = self.lock_target(a)
+        if tgt is None:
+            return
+        ts = self.ships[tgt]
+        d = math.hypot(ts.x - s.x, ts.y - s.y)
+        if d > g["max_range"]:
+            return
+        t_f = d / g["shell_speed"]
+        ax, ay = ts.x + ts.vx * t_f, ts.y + ts.vy * t_f
+        aim = math.hypot(ax - s.x, ay - s.y)
+        if aim > g["max_range"]:
+            return
+        # which beam faces the target: + = left of the bow
+        cross = math.cos(s.heading) * (ay - s.y) - math.sin(s.heading) * (ax - s.x)
+        side = 1.0 if cross >= 0.0 else -1.0
+        mounts = [(al, ac) for al, ac in g["mounts"] if ac == 0.0 or ac * side > 0.0]
+        if not mounts:
+            return
+        spread = g["base_spread"] + g["spread_per_px"] * aim
+        self._fire_salvo(a, s, mounts, g["barrels"], g["barrel_gap"], ax, ay, aim, spread,
+                         g["range_spread_frac"], g["shell_speed"], g["shell_damage"],
+                         g["effect_scale"], g["calibre_mm"], "secondary", -1, events)
+        s.sec_reload_t = 0.0
+
     def _step_ciws(self, dt: float, events: List[dict]) -> None:
         """CIWS 近防炮: every ready mount of a live ship engages one incoming
         enemy shell that comes within ``ciws_range`` of the ship during this
@@ -515,14 +581,22 @@ class World:
                     continue
                 if _hull_dist(ts, sh.x, sh.y, cfg) <= ts.hull_beam + cfg.splash_radius:
                     hit_any = True
-                    self._apply_hit(t_a, sh.owner, sh.damage, sh.effect, sh.x, sh.y,
-                                    events, dealt, taken, newly_dead)
+                    dmg = sh.damage
+                    if ts.armor and sh.calibre < cfg.armor_min_mm:
+                        dmg *= cfg.armor_factor      # the belt stops small shells
+                    self._apply_hit(t_a, sh.owner, dmg, sh.effect, sh.x, sh.y,
+                                    events, dealt, taken, newly_dead,
+                                    extra=None if sh.battery == "main"
+                                    else {"battery": sh.battery})
             if not hit_any:
                 near = [math.hypot(sh.x - ts.x, sh.y - ts.y)
                         for t_a, ts in self.ships.items()
                         if t_a != sh.owner and not ts.dead]
-                events.append({"type": "miss", "agent": sh.owner, "x": sh.x, "y": sh.y,
-                               "miss_dist": round(min(near), 2) if near else None})
+                ev = {"type": "miss", "agent": sh.owner, "x": sh.x, "y": sh.y,
+                      "miss_dist": round(min(near), 2) if near else None}
+                if sh.battery != "main":
+                    ev["battery"] = sh.battery
+                events.append(ev)
         self.shells = keep
 
     def _apply_hit(self, t_a: str, by: str, dmg: float, effect: float, x: float, y: float,
@@ -700,7 +774,7 @@ class World:
                         events.append({"type": "missile_hit", "agent": m.owner,
                                        "on": m.target, "id": m.id,
                                        "x": round(m.x, 2), "y": round(m.y, 2)})
-                        self._apply_hit(m.target, m.owner, cfg.missile_damage,
+                        self._apply_hit(m.target, m.owner, m.damage,
                                         cfg.missile_effect, m.x, m.y, events, dealt, taken,
                                         newly_dead, det_cap=cfg.missile_det_cap,
                                         extra={"weapon": "missile"})

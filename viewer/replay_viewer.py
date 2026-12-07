@@ -106,6 +106,7 @@ class Viewer:
         self._font = None
         agents = replay.get("agents", {})
         self.small_gun = {a for a in agents if ship_class(agents, a) in SMALL_GUN_CLASSES}
+        self.big_gun = {a for a in agents if ship_class(agents, a) == "battleship"}
         # torpedo id -> [(tick, x, y)] for the wakes (old replays: none)
         self.torp_hist = {}
         for i, tk in enumerate(self.ticks):
@@ -400,7 +401,27 @@ class Viewer:
             x, y = P(ev["x"], ev["y"])
             typ = ev["type"]
             r = _rng(j, k)
-            if typ == "fire" and ev["agent"] in self.small_gun:
+            if typ == "fire" and ev.get("battery") == "secondary":
+                if age < 3:   # 127 mm 副炮: small flash towards its aim point
+                    tb = math.atan2(ev["ty"] - ev["y"], ev["tx"] - ev["x"])
+                    mx, my = P(ev["x"] + 6 * math.cos(tb), ev["y"] + 6 * math.sin(tb))
+                    pygame.draw.circle(fx, (255, 220, 140, 230 - 70 * age),
+                                       (int(mx), int(my)), 5 - age)
+            elif typ == "fire" and ev["agent"] in self.big_gun and age < FLASH_TICKS * 2:
+                f = age / (FLASH_TICKS * 2)   # 406 mm: huge muzzle blast + smoke
+                tb = math.atan2(ev["ty"] - ev["y"], ev["tx"] - ev["x"])
+                mx, my = P(ev["x"] + 20 * math.cos(tb), ev["y"] + 20 * math.sin(tb))
+                if age < 2:
+                    pygame.draw.circle(fx, (255, 255, 215, 255), (int(mx), int(my)), 16)
+                pygame.draw.circle(fx, (255, 170, 60, int(190 * (1 - f))),
+                                   (int(mx), int(my)), int(8 + 16 * (1 - f)))
+                for n in range(5):
+                    d = 10 + n * 7 + f * 18
+                    sx_ = mx + math.cos(tb) * d * 0.5 + (r.random() - 0.5) * 10
+                    sy_ = my - math.sin(tb) * d * 0.5 + (r.random() - 0.5) * 10
+                    pygame.draw.circle(fx, (175, 175, 175, int(120 * (1 - f))),
+                                       (int(sx_), int(sy_)), int(5 + 10 * f))
+            elif typ == "fire" and ev["agent"] in self.small_gun:
                 if age < 2:   # 30 mm: a quick small flash, no smoke
                     ship = self.ticks[j]["ships"][0 if ev["agent"] == "ship_0" else 1]
                     tb = ship.get("turret", ship["heading"])
@@ -460,6 +481,11 @@ class Viewer:
                     big, boom = True, 1.35                    # 150 kg-class warhead
                 if typ == "hit" and ev.get("by") in self.small_gun:
                     boom = 0.45                               # 30 mm: small bursts
+                if typ == "hit" and ev.get("battery") == "secondary":
+                    boom = 0.6                                # 127 mm 副炮
+                elif (typ == "hit" and ev.get("by") in self.big_gun
+                      and not ev.get("weapon")):
+                    big, boom = True, 1.25                    # 406 mm shell
                 life = int((EXPLO_TICKS if big else EXPLO_TICKS * 2 // 3) * boom)
                 if age >= life:
                     continue
@@ -599,6 +625,12 @@ class Viewer:
             local = [(L + 14, 0), (L, B * 0.7), (L - 12, B), (-L + 6, B), (-L - 1, B * 0.75),
                      (-L - 3, 0), (-L - 1, -B * 0.75), (-L + 6, -B), (L - 12, -B),
                      (L, -B * 0.7)]
+        elif cls == "battleship":   # long, broad: pointed bow, wide beam, round stern
+            L = float(stats.get("draw_half_len") or stats.get("hull_half_len", 44.0))
+            B = float(stats.get("draw_beam") or stats.get("hull_beam", 13.0))
+            local = [(L + 12, 0), (L - 6, B * 0.75), (L - 24, B), (-L + 14, B),
+                     (-L + 2, B * 0.8), (-L - 4, B * 0.35), (-L - 4, -B * 0.35),
+                     (-L + 2, -B * 0.8), (-L + 14, -B), (L - 24, -B), (L - 6, -B * 0.75)]
         elif cls == "supply":   # boxy cargo hull: blunt bow, square stern
             L = float(stats.get("draw_half_len") or stats.get("hull_half_len", 27.0))
             B = float(stats.get("draw_beam") or stats.get("hull_beam", 11.0))
@@ -630,6 +662,8 @@ class Viewer:
 
         if cls == "supply":
             self._draw_supply_deck(world, s, color, W, L, B, tb, P)
+        elif cls == "battleship":
+            self._draw_battleship_deck(world, s, color, W, L, B, tb, P, stats)
         elif cls == "cruiser":
             self._draw_cruiser_deck(world, s, color, W, L, B, tb, P, stats)
         else:
@@ -671,7 +705,8 @@ class Viewer:
                 pygame.draw.circle(fx, (255, 230, 120, 220), (int(x - 4), int(y + 2)), 2)
         # HP bar + numbers, speed readout
         self._fonts()
-        bw, bx, by = 44, int(x - 22), int(y - 40)
+        top = max(40, int((L + 12) * scale + 12))   # big hulls: bars above the bow
+        bw, bx, by = 44, int(x - 22), int(y - top)
         pygame.draw.rect(world, (40, 40, 40), (bx, by, bw, 5))
         hc = color if frac > 0.3 else (255, 80, 60)
         pygame.draw.rect(world, hc, (bx, by, int(bw * frac), 5))
@@ -713,12 +748,13 @@ class Viewer:
             _text(world, self._cjk if not name.isascii() else self._font, name,
                   (x, by - 22), color)
         kn = math.hypot(s["vx"], s["vy"]) * M_PER_PX * KN_PER_MS
-        _text(world, self._small, f"{kn:4.1f} kn", (x, y + 30), (190, 210, 225))
+        low = max(30, int((L + 12) * scale + 4))
+        _text(world, self._small, f"{kn:4.1f} kn", (x, y + low), (190, 210, 225))
         # damaged parts under the speed readout
         for n, (part, left) in enumerate(sorted((s.get("parts") or {}).items())):
             col = (120, 180, 255) if part == "flooding" else (255, 150, 90)
             _text(world, self._small, f"{PART_LABEL.get(part, part)} {left:.0f}s",
-                  (x, y + 43 + 12 * n), col)
+                  (x, y + low + 13 + 12 * n), col)
         if (s.get("parts") or {}).get("flooding"):
             r = _rng(self._vi, 77)
             for _ in range(5):   # water pouring in
@@ -766,6 +802,46 @@ class Viewer:
             loaded = n >= len(tubes) or tubes[n] <= 0.0
             col = (235, 240, 245) if loaded else (60, 60, 70)
             pygame.draw.line(world, col, W(lx, ly), W(ex, ey), 2)
+
+    def _draw_battleship_deck(self, world, s, color, W, L, B, tb, P, stats):
+        """狗子号: tower superstructure + funnel amidships, 4 triple 406 mm
+        turrets (2 fore, 2 aft, all on the main battery bearing), 4 small
+        twin 127 mm mounts on the beams, 4 CIWS dots, 2 torpedo launchers."""
+        dark = tuple(int(c * 0.6) for c in color)
+        sup = [W(14, B * 0.6), W(-12, B * 0.6), W(-16, 0), W(-12, -B * 0.6), W(14, -B * 0.6)]
+        pygame.draw.polygon(world, dark, sup)
+        pygame.draw.polygon(world, OUTLINE, sup, 1)
+        tower = [W(10, 4), W(3, 4), W(3, -4), W(10, -4)]
+        pygame.draw.polygon(world, tuple(int(c * 0.45) for c in color), tower)
+        pygame.draw.circle(world, (60, 60, 66), [int(v) for v in W(-5, 0)], 4)   # funnel
+        pygame.draw.circle(world, OUTLINE, [int(v) for v in W(-5, 0)], 4, 1)
+        h = s["heading"]
+        for mount in stats.get("gun_mounts") or (30.0, 17.0, -17.0, -30.0):
+            mx = s["x"] + mount * math.cos(h)
+            my = s["y"] + mount * math.sin(h)
+            c0 = P(mx, my)
+            for side in (-2.5, 0.0, 2.5):     # three barrels
+                sx_, sy_ = mx - math.sin(tb) * side, my + math.cos(tb) * side
+                pygame.draw.line(world, OUTLINE, P(sx_, sy_),
+                                 P(sx_ + 16 * math.cos(tb), sy_ + 16 * math.sin(tb)), 2)
+            pygame.draw.circle(world, OUTLINE, (int(c0[0]), int(c0[1])), 6)
+            pygame.draw.circle(world, dark, (int(c0[0]), int(c0[1])), 4)
+        sec = stats.get("secondary") or {}
+        for al, ac in sec.get("mounts") or ():
+            c = W(al, ac * 0.95)
+            pygame.draw.circle(world, OUTLINE, (int(c[0]), int(c[1])), 2)
+        for al, ac in ((22.0, 7.0), (22.0, -7.0), (-22.0, 7.0), (-22.0, -7.0)):   # CIWS
+            c = W(al, ac)
+            pygame.draw.circle(world, (230, 232, 236), (int(c[0]), int(c[1])), 1)
+        tubes = s.get("tubes") or []
+        hl = float(stats.get("hull_half_len", L))
+        hb = float(stats.get("hull_beam", B))
+        for n, a_deg in enumerate(stats.get("torpedo_tubes") or ()):
+            a = math.radians(a_deg)
+            lx, ly = -24.0, math.sin(a) * hb * 0.8
+            loaded = n >= len(tubes) or tubes[n] <= 0.0
+            col = (235, 240, 245) if loaded else (60, 60, 70)
+            pygame.draw.line(world, col, W(lx, ly), W(lx, ly + math.sin(a) * 5), 2)
 
     def _draw_supply_deck(self, world, s, color, W, L, B, tb, P):
         """Cargo ship deck: crates amidships, bridge aft, one twin 30 mm

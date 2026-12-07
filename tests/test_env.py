@@ -525,7 +525,7 @@ def test_ship_class_registry():
     assert {"patrol", "supply"} <= set(SHIP_CLASSES)
     assert get_class(None).name == "patrol" and get_class("Supply").name == "supply"
     with pytest.raises(ValueError):
-        get_class("battleship")
+        get_class("carrier")
     sup = get_class("supply")
     st = sup.stats(MatchConfig())
     assert st["max_hp"] == 300.0 and st["radar_range"] == 0.0 and st["barrels"] == 2
@@ -1693,3 +1693,129 @@ def test_gg_easy_only_with_more_than_half_hp():
     tk["ships"][1]["dead"] = True
     lines = [(s, k) for i, s, k in sfx.voice_schedule(rep) if i == 50]
     assert ("blue", "enemy_sunk") in lines
+
+
+# ---- 狗子号 (battleship) ------------------------------------------------------
+HOLD7 = np.array([1, 1, 1, 0, 0, 0, 0])
+
+
+def _bb_env(gap, opp="patrol", **cfg_kw):
+    cfg_kw.setdefault("part_damage", False)
+    cfg_kw.setdefault("fire_chance", 0.0)
+    cfg_kw.setdefault("detonation_chance", 0.0)
+    return _class_env(gap, {"ship_0": "battleship", "ship_1": opp}, **cfg_kw)
+
+
+def test_battleship_class_stats():
+    from naval.ships import get_class, knots_to_px
+    sc = get_class("battleship")
+    assert sc.display_name == "狗子号" and sc.en_name == "Goz"
+    st = sc.stats(MatchConfig())
+    assert st["max_hp"] == 1200.0 and st["thrust"] == pytest.approx(knots_to_px(22.0))
+    assert st["armor"] and st["rangefinder"] and not st["satellite"]
+    assert len(st["gun_mounts"]) == 4 and st["barrels"] == 3
+    assert st["shell_damage"] == 150.0 and st["reload_s"] == 15.0
+    assert st["calibre_mm"] == 406.0 and st["max_range"] == 800.0
+    assert st["radar_range"] == 800.0 and st["sonar_range"] == 250.0
+    assert st["ciws"] == 4 and len(st["torpedo_tubes"]) == 2
+    assert st["vls_cells"] == 2 and st["missile_damage"] == 300.0
+    assert len(st["secondary"]["mounts"]) == 4 and st["secondary"]["calibre_mm"] == 127.0
+    env = _bb_env(700.0)
+    s0 = env._world.ships["ship_0"]
+    assert s0.damage_control and s0.sight(env.cfg) == 800.0
+    assert get_class("cruiser").stats(MatchConfig())["missile_damage"] == 150.0
+
+
+def test_battleship_main_salvo_rangefinder():
+    """12 shells (4 triple turrets), all landing around the enemy's true
+    distance even though range level 0 aims at 400 px."""
+    env = _bb_env(700.0, base_spread=0.0)
+    env.step({"ship_0": np.array([1, 1, 1, 0, 1, 0, 0]), "ship_1": HOLD7})
+    w = env._world
+    main = [sh for sh in w.shells if sh.owner == "ship_0" and sh.battery == "main"]
+    assert len(main) == 12 and all(sh.calibre == 406.0 and sh.damage == 150.0 for sh in main)
+    e = w.ships["ship_1"]
+    for sh in main:
+        assert math.hypot(sh.tx - e.x, sh.ty - e.y) < 60.0
+    assert len({(round(sh.x, 3), round(sh.y, 3)) for sh in main}) == 12   # own barrels
+    assert w.ships["ship_0"].reload_t == 0.0
+
+
+def test_battleship_armor_halves_small_shells():
+    from naval.world import Shell
+    env = _bb_env(300.0, opp="cruiser")
+    w = env._world
+    s0 = w.ships["ship_0"]
+    for cal, dmg in ((76.0, 30.0), (406.0, 150.0)):
+        hp = s0.hp
+        w.shells.append(Shell("ship_1", s0.x, s0.y, 0.0, 0.0, s0.x, s0.y, 0.0,
+                              damage=dmg, calibre=cal))
+        w._step_shells(0.1, [], {a: 0.0 for a in w.ships}, {a: 0.0 for a in w.ships}, set())
+        assert hp - s0.hp == pytest.approx(dmg * (0.5 if cal < 200 else 1.0))
+    # unarmoured cruiser takes full damage
+    s1 = w.ships["ship_1"]
+    hp = s1.hp
+    w.shells.append(Shell("ship_0", s1.x, s1.y, 0.0, 0.0, s1.x, s1.y, 0.0, damage=20.0,
+                          calibre=127.0))
+    w._step_shells(0.1, [], {a: 0.0 for a in w.ships}, {a: 0.0 for a in w.ships}, set())
+    assert hp - s1.hp == pytest.approx(20.0)
+
+
+def test_battleship_secondary_auto_fires_one_side():
+    env = _bb_env(300.0)
+    w = env._world
+    s0 = w.ships["ship_0"]
+    s0.heading = math.pi / 2          # enemy (east) is now on one beam
+    s0.sec_reload_t = 10.0
+    env.step({"ship_0": HOLD7, "ship_1": HOLD7})
+    sec = [sh for sh in w.shells if sh.battery == "secondary"]
+    assert len(sec) == 4               # 2 twin mounts on the engaged side
+    ch, sh_ = math.cos(s0.heading), math.sin(s0.heading)
+    sides = {round(-(sh.x - s0.x) * sh_ + (sh.y - s0.y) * ch) > 0 for sh in sec}
+    assert len(sides) == 1
+    assert all(sh.calibre == 127.0 for sh in sec)
+    # out of range: no secondary fire
+    env2 = _bb_env(600.0)
+    env2._world.ships["ship_0"].sec_reload_t = 10.0
+    env2.step({"ship_0": HOLD7, "ship_1": HOLD7})
+    assert not [sh for sh in env2._world.shells if sh.battery == "secondary"]
+
+
+def test_battleship_big_missiles_capped_salvo():
+    env = _bb_env(700.0, opp="cruiser", intercept_p=0.0)
+    w = env._world
+    env.step({"ship_0": np.array([1, 1, 1, 0, 0, 0, 7]), "ship_1": HOLD7})   # ask for 90
+    s0 = w.ships["ship_0"]
+    assert s0.salvo_n == 2 and s0.vls_left == pytest.approx(30.0 - 0.0, abs=0.11)
+    msl = [m for m in w.missiles if m.owner == "ship_0" and m.kind == "missile"]
+    assert msl and msl[0].damage == 300.0
+
+
+def test_battleship_smoke_matches():
+    """Random play runs to the end against patrol and cruiser, both sides."""
+    for opp in ("patrol", "cruiser"):
+        for seed in range(2):
+            env = _class_env(800.0, {"ship_0": "battleship", "ship_1": opp}, seed=seed,
+                             timeout_s=40.0)
+            rng = np.random.default_rng(seed)
+            done = False
+            while not done:
+                acts = {a: rng.integers(0, ACTION_SHAPE) for a in env.possible_agents}
+                obs, rew, term, trunc, info = env.step(acts)
+                assert all(np.isfinite(o).all() for o in obs.values())
+                done = all(term.values())
+
+
+def test_battleship_fire_control_arc():
+    """Turret 0.1 rad off: the director still aims at the enemy; 0.3 rad off: it
+    does not (the shells follow the turret bearing)."""
+    for off, near in ((0.1, True), (0.3, False)):
+        env = _bb_env(700.0)
+        w = env._world
+        w.ships["ship_0"].turret += off
+        env.step({"ship_0": np.array([1, 1, 1, 0, 1, 0, 0]), "ship_1": HOLD7})
+        e = w.ships["ship_1"]
+        d = np.mean([math.hypot(sh.tx - e.x, sh.ty - e.y) for sh in w.shells
+                     if sh.battery == "main"])
+        assert (d < 60.0) == near
+
