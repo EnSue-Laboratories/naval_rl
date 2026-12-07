@@ -167,6 +167,10 @@ class ShipClass:
     # automatic interceptors against incoming missiles (VLS ships; a
     # submarine's cells hold only anti-ship missiles)
     interceptors: bool = True
+    # point defence without a VLS: a launcher of ``intercept_stock``
+    # interceptors (auto-fired like the VLS ships', cfg intercept rules)
+    point_defense: bool = False
+    intercept_stock: int = 0      # 0 = cfg.interceptor_stock (0 = unlimited)
     # submarine: dives / surfaces (action "fire" = 1 means "be submerged");
     # submerged top speed, and how many nuclear missiles it carries
     submarine: bool = False
@@ -266,6 +270,8 @@ class ShipClass:
             "missile_damage": pick(self.missile_damage, cfg.missile_damage),
             "vls_per_missile": pick(self.vls_per_missile, cfg.vls_per_missile),
             "interceptors": bool(self.interceptors),
+            "point_defense": bool(self.point_defense),
+            "intercept_stock": int(self.intercept_stock),
             "submarine": bool(self.submarine),
             "thrust_submerged": (knots_to_px(self.submerged_speed_kn) * drag
                                  if self.submerged_speed_kn is not None else st["thrust"]),
@@ -546,6 +552,10 @@ DESTROYER = ShipClass(
     ciws=1,                       # one close-in gun aft (shells; ships within 200 px)
     sonar_range=450.0,            # passive: hears a submerged sub before it hears you
     asw=True,
+    # wpd (option 1): self-defence interceptors — 8 rounds, auto-fired like
+    # the cruiser's (0.8 s cooldown, same p), still no anti-ship missiles
+    point_defense=True,
+    intercept_stock=8,
 )
 
 # 骷髅狗号 (pirate ship, wpd: 加点海盗船): a wooden square-rigger. No

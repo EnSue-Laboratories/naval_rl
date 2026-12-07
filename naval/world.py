@@ -174,7 +174,7 @@ class Ship:
         "interceptors", "submarine", "submerged", "dive_t", "dive_dir", "thrust_submerged",
         "nukes_left", "nuke_prep_t",
         "asw", "ping_cd", "ping_t", "dc_cd", "rocket_cd", "alert_t", "alert_by", "alert_xy",
-        "sail", "bs", "bs_left", "boarding", "board_t",
+        "sail", "bs", "bs_left", "boarding", "board_t", "point_defense", "intercept_stock",
     )
 
     def __init__(self, agent: str, stats: Dict, x: float, y: float, heading: float,
@@ -260,6 +260,9 @@ class Ship:
         self.missile_damage: float = float(stats.get("missile_damage", 150.0))
         self.vls_per_missile: float = float(stats.get("vls_per_missile", 2.5))
         self.interceptors: bool = bool(stats.get("interceptors", True))
+        # point-defence interceptors without a VLS (柯基号): limited stock
+        self.point_defense: bool = bool(stats.get("point_defense", False))
+        self.intercept_stock: int = int(stats.get("intercept_stock", 0))
         # submarine: submerged state, dive / surface switch in progress
         # (dive_t s left; dive_dir +1 diving, -1 surfacing), nuclear missile
         self.submarine: bool = bool(stats.get("submarine", False))
@@ -383,7 +386,8 @@ class World:
             sc: ShipClass = get_class(classes.get(a))
             self.ships[a] = Ship(a, sc.stats(cfg, lo), sx, sy, sh, team=teams.get(a, n))
             self.ships[a].damage_control = self.ships[a].max_hp > cfg.dc_min_hp
-            self.ships[a].interceptors_left = int(cfg.interceptor_stock)
+            self.ships[a].interceptors_left = (self.ships[a].intercept_stock
+                                               or int(cfg.interceptor_stock))
 
     def spawn_ship(self, a: str, cls: Optional[str], loadout: Optional[Loadout],
                    x: float, y: float, heading: float, team: int) -> "Ship":
@@ -391,7 +395,7 @@ class World:
         sc: ShipClass = get_class(cls)
         s = Ship(a, sc.stats(self.cfg, loadout), x, y, heading, team=team)
         s.damage_control = s.max_hp > self.cfg.dc_min_hp
-        s.interceptors_left = int(self.cfg.interceptor_stock)
+        s.interceptors_left = s.intercept_stock or int(self.cfg.interceptor_stock)
         self.ships[a] = s
         self._tick_n += 1
         return s
@@ -488,7 +492,8 @@ class World:
         through = {}
         for t in cands:
             ts = self.ships[t]
-            can_int = ts.has_vls and ts.interceptors and not ts.submerged
+            can_int = ((ts.has_vls or (ts.point_defense and ts.interceptors_left > 0))
+                       and ts.interceptors and not ts.submerged)
             through[t] = (1.0 - cfg.intercept_p) if can_int else 1.0
         exp = {t: 0.0 for t in cands}
         for m in self.missiles:
@@ -614,6 +619,9 @@ class World:
             if s.alert_t > 0.0:
                 s.alert_t = max(0.0, s.alert_t - dt)
             # VLS: one salvo per launch, only at an enemy in sight (lock)
+            if s.point_defense and not s.has_vls:
+                left = s.intercept_left - dt
+                s.intercept_left = left if left > 1e-6 else 0.0
             if s.has_vls:
                 left = s.vls_left - dt
                 s.vls_left = left if left > 1e-6 else 0.0
@@ -1295,8 +1303,8 @@ class World:
         # 1) VLS ships fire an interceptor at the nearest enemy missile within
         #    range that nobody chases yet (one per intercept_cooldown)
         for a, s in self.ships.items():
-            if (s.dead or not s.has_vls or not s.interceptors or s.intercept_left > 0.0
-                    or s.submerged):
+            if (s.dead or not (s.has_vls or s.point_defense) or not s.interceptors
+                    or s.intercept_left > 0.0 or s.submerged):
                 continue
             rng_ = min(cfg.intercept_range, s.sight(cfg))
             cands = sorted(
@@ -1306,7 +1314,7 @@ class World:
                 key=lambda p: (p[0], p[1]))
             cands = [m for d, _, m in cands if d <= rng_]
             for m in cands:    # one interceptor per incoming missile (or one per cooldown)
-                if cfg.interceptor_stock > 0:
+                if cfg.interceptor_stock > 0 or s.intercept_stock > 0:
                     if s.interceptors_left <= 0:
                         break  # magazine of interceptors is empty
                     s.interceptors_left -= 1

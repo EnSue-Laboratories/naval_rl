@@ -572,3 +572,30 @@ def test_pirate_waves_respawn_as_pirates_and_scripted_captain_plays_mirrored():
     memo = {}
     a = scripted_env(env, "w0", memo)              # east-side ship: inputs pre-flipped
     assert len(a) == 7 and a[0] == 2
+
+
+
+def test_destroyer_point_defense_intercepts_with_a_limited_stock():
+    """wpd: 柯基号 gets 8 self-defence interceptors (no VLS, no anti-ship
+    missiles), auto-fired under the cruiser's rules."""
+    from naval.ships import get_class
+    st = get_class("destroyer").stats(MatchConfig())
+    assert st["point_defense"] and st["intercept_stock"] == 8 and st["vls_cells"] == 0
+    env = NavalParallelEnv(MatchConfig(intercept_p=1.0, part_damage=False),
+                           record_replays=False)
+    env.reset(seed=2, options={"classes": {"ship_0": "submarine", "ship_1": "destroyer"},
+                               "gap": 650.0, "submerged": {"ship_0": False}})
+    w = env._world
+    d = w.ships["ship_1"]
+    assert d.interceptors_left == 8
+    fire = np.array([1, 1, 1, 0, 0, 0, 4])           # the sub: an 8-missile salvo
+    hold = np.array([1, 1, 1, 0, 0, 0, 0])
+    for _ in range(40):
+        env.step({"ship_0": fire, "ship_1": hold})
+        if not env.agents:
+            break
+    launches = [e for e in w.event_log if e["type"] == "intercept_launch"
+                and e["agent"] == "ship_1"]
+    assert 1 <= len(launches) <= 8
+    assert d.interceptors_left == 8 - len(launches)
+    assert [e for e in w.event_log if e["type"] == "intercept_kill" and e["agent"] == "ship_1"]

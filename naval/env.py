@@ -1161,6 +1161,8 @@ class NavalParallelEnv(ParallelEnv):
                 ships[-1]["healed"] = round(s.healed, 3)
             if s.torpedo_tubes:     # seconds until each tube is loaded (0 = ready)
                 ships[-1]["tubes"] = [round(t, 1) for t in s.tube_left]
+            if s.point_defense:     # point-defence interceptors left (柯基号)
+                ships[-1]["int_left"] = s.interceptors_left
             if s.has_vls:           # seconds until the next missile / interceptor
                 ships[-1]["vls"] = round(s.vls_left, 2)
                 ships[-1]["intercept"] = round(s.intercept_left, 2)
