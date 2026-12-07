@@ -256,7 +256,7 @@ FLEET_PRIORITY = {"nuke_warn": 10, "abandon": 9, "wave_cleared": 8, "magazine": 
 FLEET_LINE_GAP = 0.4    # real seconds of silence between two fleet lines
 FLEET_ROUTINE_GAP = 1.5  # extra real seconds before a routine line (priority <= 2)
 FLEET_REPEAT = {"fire": 20.0, "missile_away": 10.0, "torpedo_away": 10.0,
-                "hit_taken": 8.0, "taunt_hit": 8.0, "enemy_sunk": 4.0}  # game s per ship
+                "hit_taken": 8.0, "taunt_hit": 8.0, "enemy_sunk": 4.0, "gg_easy": 15.0}  # game s per ship
 
 
 def _read_wav(path: Path) -> np.ndarray:
