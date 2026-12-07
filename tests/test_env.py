@@ -1849,3 +1849,14 @@ def test_target_hulk_class_is_unarmed_and_tough():
     assert not [e for e in env._world.event_log if e.get("agent") == "ship_1"
                 and e["type"] in ("fire", "torpedo_launch", "missile_launch")]
 
+
+
+def test_steam_battleship_class_guns_only_eyes_only():
+    from naval.ships import get_class
+    from naval.config import MatchConfig
+    cfg = MatchConfig()
+    st = get_class("steam").stats(cfg)
+    assert st["max_hp"] == 10000.0 and len(st["gun_mounts"]) == 2
+    assert st["secondary"] is not None
+    c = get_class("steam")
+    assert not c.has_radar() and c.vls_cells == 0 and c.torpedo_tubes == () and c.ciws == 0

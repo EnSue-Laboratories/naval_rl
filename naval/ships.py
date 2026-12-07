@@ -363,9 +363,60 @@ TARGET = ShipClass(
     detonation_mult=0.0,          # no magazine on board
 )
 
+# 蒸汽战列舰 (wpd: 把大靶船做成蒸汽时代的战列舰, 只有主炮和副炮, 没有雷达,
+# 只能用目视距离): the 10000 HP hulk with a 1890s pre-dreadnought battery.
+# No radar / missiles / torpedoes / CIWS; it sees only cfg.visual_range.
+# No model: play it with ``eval_policy.py --against steam`` (a scripted captain).
+STEAM = ShipClass(
+    name="steam",
+    display_name="蒸汽战列舰",
+    en_name="Steam Battleship",
+    max_hp=10000.0,
+    armor=True,                   # thick iron belt: shells under 200 mm do half
+    top_speed_kn=16.0,
+    turn_rate=0.5,
+    hull_half_len=45.0,
+    hull_beam=14.0,
+    draw_half_len=45.0,
+    draw_beam=14.0,
+    gun=GunSpec(
+        name="305mm",
+        mounts=(25.0, -25.0),     # 2 twin 12-inch turrets, fore + aft
+        barrels=2,
+        barrel_gap=3.0,
+        shell_damage=120.0,
+        reload_s=30.0,            # slow hand-worked breech loaders
+        shell_speed=450.0,        # ~600 m/s
+        max_range=400.0,
+        base_spread=0.02,         # no rangefinder / director: wide spread
+        spread_per_px=0.00008,
+        range_spread_frac=0.06,
+        turret_rate=0.3,
+        calibre_mm=305.0,
+        effect_scale=2.0,
+    ),
+    secondary=SecondarySpec(
+        name="152mm",
+        # 6 casemate 6-inch guns, 3 per side
+        mounts=((15.0, 12.0), (0.0, 12.0), (-15.0, 12.0),
+                (15.0, -12.0), (0.0, -12.0), (-15.0, -12.0)),
+        barrels=1,
+        shell_damage=25.0,
+        reload_s=5.0,
+        shell_speed=500.0,
+        max_range=300.0,
+        base_spread=0.02,
+        spread_per_px=0.00008,
+        calibre_mm=152.0,
+        effect_scale=0.6,
+    ),
+    radar_range=0.0,              # eyes only
+    detonation_mult=0.0,          # keep the fight about its 10000 HP
+)
+
 #: registry: class name -> ShipClass
 SHIP_CLASSES: Dict[str, ShipClass] = {c.name: c for c in (PATROL, SUPPLY, CRUISER,
-                                                          BATTLESHIP, TARGET)}
+                                                          BATTLESHIP, TARGET, STEAM)}
 DEFAULT_CLASS = "patrol"
 
 

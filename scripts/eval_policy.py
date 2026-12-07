@@ -16,6 +16,7 @@ Usage (from project root):
 from __future__ import annotations
 
 import argparse
+import math
 import dataclasses
 import json
 import sys
@@ -52,6 +53,37 @@ def random_actions(rng: np.random.Generator) -> np.ndarray:
     return rng.integers(0, ACTION_SHAPE, size=len(ACTION_SHAPE), dtype=np.int64)
 
 
+def steam_captain(w, me: str, memo: dict) -> np.ndarray:
+    """蒸汽战列舰's scripted captain: only what it can see (eyes, no radar).
+    In sight: steer at the enemy, train the turrets on it, pick the range
+    level nearest the distance and fire when on target. Out of sight: steam
+    towards where it last saw the enemy, else the map centre."""
+    s = w.ships[me]
+    e = next(x for k, x in w.ships.items() if k != me)
+    d = math.hypot(e.x - s.x, e.y - s.y)
+    n = len(ACTION_SHAPE)
+    if not e.dead and d <= s.sight(w.cfg):
+        memo["seen"] = (e.x, e.y)
+        tx, ty = e.x + e.vx * d / s.shell_speed, e.y + e.vy * d / s.shell_speed
+    else:
+        tx, ty = memo.get("seen", (w.cfg.map_size / 2.0, w.cfg.map_size / 2.0))
+        if math.hypot(tx - s.x, ty - s.y) < 30.0:
+            memo.pop("seen", None)
+        want = math.atan2(ty - s.y, tx - s.x)
+        dh = (want - s.heading + math.pi) % (2 * math.pi) - math.pi
+        turn = 0 if dh > 0.05 else (2 if dh < -0.05 else 1)
+        return np.array([2, turn, 1] + [0] * (n - 3), dtype=np.int64)
+    want = math.atan2(ty - s.y, tx - s.x)
+    dh = (want - s.heading + math.pi) % (2 * math.pi) - math.pi
+    turn = 0 if dh > 0.05 else (2 if dh < -0.05 else 1)
+    dt_ = (want - s.turret + math.pi) % (2 * math.pi) - math.pi
+    tur = 0 if dt_ > 0.03 else (2 if dt_ < -0.03 else 1)
+    aim = math.hypot(tx - s.x, ty - s.y)
+    lv = int(np.argmin([abs(r - aim) for r in s.shell_ranges]))
+    fire = 1 if (abs(dt_) < 0.08 and aim <= s.shell_ranges[-1] + 30.0) else 0
+    return np.array([2, turn, tur, lv, fire] + [0] * (n - 5), dtype=np.int64)
+
+
 def play_match(policy, opponent_kind, opponent, cfg, seed, record, replays_dir,
                reset_opts=None):
     env = NavalParallelEnv(cfg, record_replays=record,
@@ -62,6 +94,7 @@ def play_match(policy, opponent_kind, opponent, cfg, seed, record, replays_dir,
     rng = np.random.default_rng(seed ^ 0x517CC1B7)
     steps = 0
     total = 0.0
+    memo: dict = {}
     while env.agents:
         obs = {a: env._obs_cache[a] for a in env.possible_agents}
         tobs = torch.tensor(np.stack([obs[a] for a in env.possible_agents]),
@@ -71,6 +104,8 @@ def play_match(policy, opponent_kind, opponent, cfg, seed, record, replays_dir,
         a_pol = a0.cpu().numpy()[0]
         if opponent_kind == "random":
             a_opp = random_actions(rng)
+        elif opponent_kind == "steam":      # scripted 1890s captain
+            a_opp = steam_captain(env._world, "ship_1", memo)
         elif opponent_kind == "idle":       # a target that just floats there
             a_opp = np.array([1, 1, 1] + [0] * (len(ACTION_SHAPE) - 3), dtype=np.int64)
         else:
@@ -121,7 +156,7 @@ def main():
     ap = argparse.ArgumentParser(description="evaluate a naval PPO checkpoint")
     ap.add_argument("--ckpt", required=True, help="checkpoint .pt of the policy")
     ap.add_argument("--against", default="random",
-                    help="'random', 'idle' (never moves or fires) or a second checkpoint .pt")
+                    help="'random', 'idle' (never moves or fires), 'steam' (scripted captain) or a second checkpoint .pt")
     ap.add_argument("--matches", type=int, default=32)
     ap.add_argument("--seed-base", type=int, default=50_000)
     ap.add_argument("--no-shaping", action="store_true",
@@ -149,7 +184,7 @@ def main():
     from naval.ships import get_class
 
     def _ckpt_cfg(path) -> dict:
-        if not path or path in ("random", "idle"):
+        if not path or path in ("random", "idle", "steam"):
             return {}
         return torch.load(path, map_location="cpu", weights_only=True).get("cfg", {})
 
@@ -158,7 +193,7 @@ def main():
 
     pol_cfg = _ckpt_cfg(args.ckpt)
     ship_class = get_class(args.ship_class or pol_cfg.get("ship_class")).name
-    opp_default = (_ckpt_cfg(args.against).get("ship_class") if args.against not in ("random", "idle")
+    opp_default = (_ckpt_cfg(args.against).get("ship_class") if args.against not in ("random", "idle", "steam")
                    else pol_cfg.get("opp_class"))
     opp_class = get_class(args.opp_class or opp_default).name
     reset_opts = {"loadouts": {}, "names": {},
@@ -179,7 +214,7 @@ def main():
         cfg = dataclasses.replace(cfg, spawn_margin=args.spawn_margin)
     policy = load_policy(args.ckpt)
     opponent = None
-    if args.against not in ("random", "idle"):
+    if args.against not in ("random", "idle", "steam"):
         opponent = load_policy(args.against)
 
     rows = [
