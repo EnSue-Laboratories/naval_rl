@@ -103,7 +103,12 @@ _DIM_PROFILE = (_N_CLS                      # own class one-hot
                 + 4                         # last known enemy: have, dx, dy, age
                 + 3                         # search: nearest unvisited cell dx, dy, explored share
                 + FLEET_SLOTS * (_N_CLS + 1))   # fleet slots: class one-hot + submerged
-OBS_DIM = OBS_DIM_V6 + _DIM_PROFILE   # = 229
+OBS_DIM_V7 = OBS_DIM_V6 + _DIM_PROFILE   # = 229
+# v8 (wpd: surfacing depends on what can SEE and HIT a surfaced sub):
+# primary enemy's threat range (sight or weapon reach) / radar_range, the
+# margin (distance - threat range) / radar_range, radar + missile ship flag
+_DIM_THREAT = 3
+OBS_DIM = OBS_DIM_V7 + _DIM_THREAT     # = 232
 SEARCH_GRID = 8                       # map split into SEARCH_GRID^2 cells for search memory
 
 OBS_DOC = """\
@@ -183,6 +188,10 @@ index  dim  meaning (normalized, float32)
         visited); the map is a SEARCH_GRID x SEARCH_GRID grid
 192     share of cells visited so far                                [0, 1]
 193:228 fleet slots 140..167 again: class one-hot (8) + submerged flag per slot
+229     primary enemy threat range (how far it can see / hit a surfaced
+        sub: sight or weapon reach) / radar_range (0 until identified)
+230     (distance - that threat range) / radar_range (0 until identified)
+231     primary enemy is a radar + missile ship (VLS)                [0, 1]
 """
 
 OBS_LOW = np.full(OBS_DIM, -3.0, dtype=np.float32)
@@ -248,6 +257,11 @@ OBS_HIGH[_PROF_BASE:OBS_DIM] = 1.0
 OBS_LOW[_PROF_LAST + 1:_PROF_LAST + 3] = -3.0
 OBS_HIGH[_PROF_LAST + 1:_PROF_LAST + 3] = 3.0
 OBS_LOW[_PROF_SEARCH:_PROF_SEARCH + 2] = -1.0
+_THREAT_BASE = OBS_DIM_V7                                  # 229: threat range
+OBS_LOW[_THREAT_BASE:_THREAT_BASE + 2] = -3.0
+OBS_HIGH[_THREAT_BASE:_THREAT_BASE + 2] = 3.0
+OBS_LOW[_THREAT_BASE + 2] = 0.0
+OBS_HIGH[_THREAT_BASE + 2] = 1.0
 for _k in range(FLEET_SLOTS):
     _b = _FLEET_BASE + _DIM_FLEET * _k
     OBS_LOW[_b:_b + 2] = 0.0
@@ -939,6 +953,11 @@ class NavalParallelEnv(ParallelEnv):
                         o[b + ti] = 1.0
                 if getattr(t, "submerged", False) and w.can_see(a, k_):
                     o[b + _N_CLS] = 1.0
+        if enemy in self._identified[a] and not e.dead:   # v8: threat range
+            tr = w.threat_range(e)
+            o[_THREAT_BASE] = tr / R
+            o[_THREAT_BASE + 1] = (math.hypot(e.x - s.x, e.y - s.y) - tr) / R
+            o[_THREAT_BASE + 2] = 1.0 if (e.has_vls and not e.submarine) else 0.0
         if self._mirror.get(a):
             o = _mirror_obs(o)
         return np.clip(o, OBS_LOW, OBS_HIGH)

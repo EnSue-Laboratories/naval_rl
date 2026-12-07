@@ -599,3 +599,20 @@ def test_destroyer_point_defense_intercepts_with_a_limited_stock():
     assert 1 <= len(launches) <= 8
     assert d.interceptors_left == 8 - len(launches)
     assert [e for e in w.event_log if e["type"] == "intercept_kill" and e["agent"] == "ship_1"]
+
+
+def test_obs_v8_threat_range_of_the_primary_enemy():
+    from naval.env import _THREAT_BASE
+    env = NavalParallelEnv(MatchConfig(), record_replays=False)
+    obs, _ = env.reset(seed=4, options={"classes": {"ship_0": "submarine",
+                                                    "ship_1": "destroyer"},
+                                        "gap": 500.0, "submerged": {"ship_0": False}})
+    R = env.cfg.radar_range
+    o = obs["ship_0"]
+    assert o[_THREAT_BASE] == pytest.approx(600.0 / R, abs=1e-4)      # its radar
+    assert o[_THREAT_BASE + 1] == pytest.approx((500.0 - 600.0) / R, abs=1e-3)
+    assert o[_THREAT_BASE + 2] == 0.0                                 # no VLS
+    env.reset(seed=4, options={"classes": {"ship_0": "submarine", "ship_1": "pirate"},
+                               "gap": 500.0, "submerged": {"ship_0": False}})
+    o = env._observe("ship_0")
+    assert o[_THREAT_BASE] == pytest.approx(300.0 / R, abs=1e-4)      # lookouts 300

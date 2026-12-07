@@ -271,21 +271,8 @@ def adaptive_sub_env(env, me: str, memo: dict) -> np.ndarray:
 
 
 def threat_range(w, o) -> float:
-    """How far enemy ``o`` can SEE and HIT a surfaced submarine (wpd): its
-    sight (radar, else eyes / telescope; a satellite link sees everything)
-    or its longest surface weapon (gun, secondaries, broadside), whichever
-    is farther. A submerged enemy sub sees only by sonar."""
-    cfg = w.cfg
-    if o.submarine and o.submerged:
-        return o.sonar_range
-    reach = o.sight(cfg)
-    if o.gun_mounts:
-        reach = max(reach, o.max_range)
-    if o.sec is not None:
-        reach = max(reach, float(o.sec["max_range"]))
-    if o.bs is not None:
-        reach = max(reach, float(o.bs["max_range"]))
-    return reach
+    """See ``World.threat_range``: how far ``o`` can see and hit a surfaced sub."""
+    return w.threat_range(o)
 
 
 def missile_ship(o) -> bool:

@@ -429,7 +429,7 @@ def test_damage_control_halves_fire_duration():
 
 def test_part_damage_effects_and_repair():
     from naval.env import OBS_DIM
-    assert OBS_DIM == 229
+    assert OBS_DIM == 232
     env = _world_env(450.0, fire_chance=0.0, detonation_chance=0.0)
     s0 = env._world.ships["ship_0"]
     hold = np.array([1, 1, 1, 0, 0])

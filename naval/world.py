@@ -942,6 +942,23 @@ class World:
                            else "starboard", "x": round(s.x, 2), "y": round(s.y, 2),
                            "bearing": round(s.turret, 4)})
 
+    def threat_range(self, o: "Ship") -> float:
+        """How far ship ``o`` can SEE and HIT a surfaced submarine (wpd):
+        its sight (radar, else eyes / telescope; a satellite sees all) or
+        its longest surface weapon (gun, secondaries, broadside), whichever
+        is farther. A submerged sub sees only by sonar."""
+        cfg = self.cfg
+        if o.submarine and o.submerged:
+            return o.sonar_range
+        reach = o.sight(cfg)
+        if o.gun_mounts:
+            reach = max(reach, o.max_range)
+        if o.sec is not None:
+            reach = max(reach, float(o.sec["max_range"]))
+        if o.bs is not None:
+            reach = max(reach, float(o.bs["max_range"]))
+        return reach
+
     def board_gap(self, s: "Ship", t: "Ship") -> float:
         """Hull gap for boarding: centre distance minus two ship radii."""
         return math.hypot(t.x - s.x, t.y - s.y) - 2.0 * self.cfg.ship_radius
