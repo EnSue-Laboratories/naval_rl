@@ -267,7 +267,10 @@ def collect(envs, seed_base, policy, opponent, steps, gamma, lam, static_opp=Fal
             for e, (_, opp) in enumerate(mix):
                 groups.setdefault(id(opp), (opp, []))[1].append(e)
             for opp, idx in groups.values():
-                if isinstance(opp, str):              # "random"
+                if opp == "scripted":                 # the steam captain
+                    for e in idx:
+                        a1[e] = steam_captain_env(envs[e], AGENT_IDS[1], memos[e])
+                elif isinstance(opp, str):            # "random"
                     for e in idx:
                         a1[e] = np.random.randint(0, ACTION_SHAPE)
                 else:
@@ -540,14 +543,16 @@ def main():
                     help="mixed fixed opponents, one group per comma: "
                          "'class[@loadout]=CKPT|random:N_ENVS', e.g. 'battleship="
                          "models/battleship4.pt:6,cruiser=models/cruiser6.pt:6,"
-                         "patrol@goz=models/goz3.pt:4' (N_ENVS must add up to --n-envs; "
+                         "patrol@goz=models/goz3.pt:4,steam=scripted:2' (scripted = the steam "
+                         "captain; N_ENVS must add up to --n-envs; "
                          "ship_1 is never trained on)")
     ap.add_argument("--shaping-norm", choices=("raw", "hp"), default="raw",
                     help="damage shaping: 'raw' = --hit-reward per HP (old); 'hp' = "
                          "--shaping-hp-scale x fraction of max HP dealt / taken")
     ap.add_argument("--shaping-hp-scale", type=float, default=10.0)
-    ap.add_argument("--sub-start-submerged", action="store_true",
-                    help="scenario: submarines start the match submerged")
+    ap.add_argument("--sub-start-surfaced", action="store_true",
+                    help="v1 scenario: submarines start the match surfaced "
+                         "(default: they start submerged)")
     ap.add_argument("--init", default=None, metavar="CKPT",
                     help="start from this checkpoint's weights (fine-tune), e.g. a "
                          "general model before training a --loadout specialist")
@@ -584,7 +589,7 @@ def main():
                            hit_reward_per_damage=args.hit_reward,
                            shaping_norm=args.shaping_norm,
                            shaping_hp_scale=args.shaping_hp_scale,
-                           sub_start_submerged=args.sub_start_submerged,
+                           sub_start_submerged=not args.sub_start_surfaced,
                            approach_reward=args.approach_reward,
                            engage_dist=(args.engage_dist if args.engage_dist is not None
                                         else MatchConfig.engage_dist if ship_cls.has_radar
@@ -642,8 +647,8 @@ def main():
             if lo:
                 from naval.loadout import parse_loadout
                 opts["loadouts"] = {"ship_1": parse_loadout(lo)[1]}
-            if src == "random":
-                opp_e = "random"
+            if src in ("random", "scripted"):     # scripted = steam captain (naval/scripted.py)
+                opp_e = src
             else:
                 if src not in nets:
                     net = ActorCritic()

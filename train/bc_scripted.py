@@ -1,4 +1,8 @@
-"""Behaviour-clone the scripted steam captain into a policy checkpoint.
+"""Behaviour-clone a scripted captain into a policy checkpoint.
+
+``--bot steam`` (default): the 蒸汽战列舰 captain; ``--bot torpsub``: 猫猫号's
+submerged torpedo captain (``naval/scripted.py``). ``--opp`` may list several
+opponents, ``class=CKPT|scripted`` comma-separated, cycled per episode.
 
 A warm start for PPO on the 蒸汽战列舰 (steam) class: the scripted captain
 (naval/scripted.py) sails ship_0 against a fixed checkpoint (ship_1), and
@@ -27,27 +31,35 @@ if str(ROOT) not in sys.path:
 
 from naval.config import MatchConfig
 from naval.env import NavalParallelEnv
-from naval.scripted import steam_captain_env
+from naval.scripted import steam_captain_env, torpedo_sub_env
+
+BOTS = {"steam": (steam_captain_env, "steam"), "torpsub": (torpedo_sub_env, "submarine")}
 from train.train_ppo import REWARD_SCALE, ActorCritic, load_compatible
 
 
-def rollouts(opp, opp_class, episodes, margins, seed0, gamma):
+def rollouts(opps, episodes, margins, seed0, gamma, bot="steam", base=None):
     obs_l, act_l, ret_l = [], [], []
     wins = 0
     for k in range(episodes):
-        cfg = dataclasses.replace(MatchConfig(), spawn_margin=margins[k % len(margins)])
+        cfg = dataclasses.replace(base or MatchConfig(), spawn_margin=margins[k % len(margins)])
         env = NavalParallelEnv(cfg, record_replays=False)
+        fn, my_class = BOTS[bot]
+        opp_class, opp = opps[(k // 2) % len(opps)]
         o, _ = env.reset(seed=seed0 + k, options={
-            "classes": {"ship_0": "steam", "ship_1": opp_class},
+            "classes": {"ship_0": my_class, "ship_1": opp_class},
             "swap_sides": bool(k % 2)})
-        memo, ep_obs, ep_act, ep_rew = {}, [], [], []
+        memo, memo1, ep_obs, ep_act, ep_rew = {}, {}, [], [], []
         while env.agents:
-            a0 = steam_captain_env(env, "ship_0", memo)
-            with torch.no_grad():
-                a1, _ = opp.sample(torch.tensor(o["ship_1"][None], dtype=torch.float32))
+            a0 = fn(env, "ship_0", memo)
+            if opp == "scripted":
+                a1 = steam_captain_env(env, "ship_1", memo1)[None]
+            else:
+                with torch.no_grad():
+                    a1, _ = opp.sample(torch.tensor(o["ship_1"][None], dtype=torch.float32))
+                a1 = a1.numpy()
             ep_obs.append(o["ship_0"])
             ep_act.append(a0)
-            o, r, _, _, info = env.step({"ship_0": a0, "ship_1": a1.numpy()[0]})
+            o, r, _, _, info = env.step({"ship_0": a0, "ship_1": a1[0]})
             ep_rew.append(r["ship_0"] * REWARD_SCALE)
         wins += info["ship_0"].get("winner") == "ship_0"
         g, rets = 0.0, []
@@ -63,8 +75,16 @@ def rollouts(opp, opp_class, episodes, margins, seed0, gamma):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--opp", required=True, help="fixed opponent checkpoint (ship_1)")
+    ap.add_argument("--opp", required=True,
+                    help="opponents, 'class=CKPT|scripted' comma-separated (or a bare CKPT "
+                         "with --opp-class)")
     ap.add_argument("--opp-class", default="battleship")
+    ap.add_argument("--bot", choices=sorted(BOTS), default="steam")
+    ap.add_argument("--action-repeat", type=int, default=1,
+                    help="decision rate the clone will be trained / evaluated at "
+                         "(train_ppo's default is 5)")
+    ap.add_argument("--shaping-norm", choices=("raw", "hp"), default="raw")
+    ap.add_argument("--torpedo-cost", type=float, default=0.0)
     ap.add_argument("--episodes", type=int, default=160)
     ap.add_argument("--margins", default="300,200,100",
                     help="spawn margins cycled over the episodes (gap = 1000 - 2 m)")
@@ -76,13 +96,23 @@ def main():
     args = ap.parse_args()
     torch.manual_seed(args.seed)
 
-    opp = ActorCritic()
-    load_compatible(opp, torch.load(args.opp, map_location="cpu", weights_only=True)["policy"],
-                    verbose=False)
-    opp.eval()
+    opps = []
+    for part in args.opp.split(","):
+        cls, _, src = part.rpartition("=")
+        cls = cls or args.opp_class
+        if src == "scripted":
+            opps.append((cls, "scripted"))
+            continue
+        net = ActorCritic()
+        load_compatible(net, torch.load(src, map_location="cpu", weights_only=True)["policy"],
+                        verbose=False)
+        net.eval()
+        opps.append((cls, net))
     margins = [float(m) for m in args.margins.split(",")]
-    obs, act, ret, wins = rollouts(opp, args.opp_class, args.episodes, margins,
-                                   90_000 + args.seed * 1000, args.gamma)
+    base = MatchConfig(action_repeat=args.action_repeat, shaping_norm=args.shaping_norm,
+                       torpedo_cost=args.torpedo_cost)
+    obs, act, ret, wins = rollouts(opps, args.episodes, margins,
+                                   90_000 + args.seed * 1000, args.gamma, args.bot, base)
     print(f"{len(obs)} samples from {args.episodes} captain episodes "
           f"(captain won {wins}/{args.episodes})", flush=True)
 
@@ -112,9 +142,9 @@ def main():
     out.parent.mkdir(parents=True, exist_ok=True)
     torch.save({"policy": pol.state_dict(), "iter": 0, "args": vars(args),
                 "cfg": {"shaping": True, "islands": False, "spawn_margin": margins[0],
-                        "action_repeat": MatchConfig().action_repeat, "stage": 0,
-                        "loadout": None, "ship_class": "steam",
-                        "opp_class": args.opp_class}}, out)
+                        "action_repeat": args.action_repeat, "stage": 0,
+                        "loadout": None, "ship_class": BOTS[args.bot][1],
+                        "opp_class": opps[0][0]}}, out)
     print(f"wrote {out}")
 
 

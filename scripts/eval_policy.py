@@ -134,8 +134,9 @@ def play_match(policy, opponent_kind, opponent, cfg, seed, record, replays_dir,
 def main():
     ap = argparse.ArgumentParser(description="evaluate a naval PPO checkpoint")
     ap.add_argument("--ckpt", required=True, help="checkpoint .pt of the policy")
-    ap.add_argument("--sub-start-submerged", action="store_true",
-                    help="scenario: submarines start the match submerged")
+    ap.add_argument("--sub-start-surfaced", action="store_true",
+                    help="v1 scenario: submarines start the match surfaced "
+                         "(default: they start submerged)")
     ap.add_argument("--paired", action="store_true",
                     help="play each seed from both sides (same world seed and sampling "
                          "seed), instead of alternating sides by seed parity")
@@ -196,8 +197,8 @@ def main():
                       action_repeat=int(ckpt_cfg.get("action_repeat", 1)))
     if args.spawn_margin is not None:
         cfg = dataclasses.replace(cfg, spawn_margin=args.spawn_margin)
-    if args.sub_start_submerged:
-        cfg = dataclasses.replace(cfg, sub_start_submerged=True)
+    if args.sub_start_surfaced:
+        cfg = dataclasses.replace(cfg, sub_start_submerged=False)
     policy = load_policy(args.ckpt)
     opponent = None
     if args.against not in ("random", "idle", "steam"):

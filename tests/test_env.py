@@ -1914,6 +1914,7 @@ def _sub_env(gap, opp="cruiser", **cfg_kw):
     cfg_kw.setdefault("detonation_chance", 0.0)
     cfg_kw.setdefault("ciws_surface_range", 0.0)
     cfg_kw.setdefault("missile_min_range", 0.0)
+    cfg_kw.setdefault("sub_start_submerged", False)   # these tests start surfaced (v1)
     return _class_env(gap, {"ship_0": "submarine", "ship_1": opp}, **cfg_kw)
 
 
@@ -2137,7 +2138,7 @@ def test_intercepted_nuke_still_detonates():
 
 def test_submarine_mirror_symmetry_of_new_fields():
     from naval.env import _SUB_BASE
-    cfg = MatchConfig(spawn_margin=200.0, part_damage=False)
+    cfg = MatchConfig(spawn_margin=200.0, part_damage=False, sub_start_submerged=False)
     for swap in (False, True):
         env = NavalParallelEnv(cfg, record_replays=False)
         env.reset(seed=1, options={"classes": {"ship_0": "submarine", "ship_1": "submarine"},
@@ -2176,17 +2177,43 @@ def test_shaping_norm_hp_scales_damage_by_max_hp():
             assert r["ship_1"] == pytest.approx(-10.0 * 1000.0 / 10000.0, abs=1e-6)
 
 
-def test_sub_start_submerged_scenario_option():
+def test_sub_starts_submerged_by_default_and_surfaced_option():
+    import dataclasses
     cfg = MatchConfig(spawn_margin=200.0)
     env = NavalParallelEnv(cfg, record_replays=False)
     env.reset(seed=0, options={"classes": {"ship_0": "submarine", "ship_1": "battleship"}})
-    assert not env._world.ships["ship_0"].submerged           # default: v1 rules
+    assert env._world.ships["ship_0"].submerged               # default: start submerged
+    assert not env._world.can_see("ship_1", "ship_0")         # 600 px: outside sonar
     env.reset(seed=0, options={"classes": {"ship_0": "submarine", "ship_1": "battleship"},
-                               "submerged": {"ship_0": True}})
-    assert env._world.ships["ship_0"].submerged
-    import dataclasses
-    env = NavalParallelEnv(dataclasses.replace(cfg, sub_start_submerged=True),
+                               "submerged": {"ship_0": False}})
+    assert not env._world.ships["ship_0"].submerged           # per-reset override
+    env = NavalParallelEnv(dataclasses.replace(cfg, sub_start_submerged=False),
                            record_replays=False)
     env.reset(seed=0, options={"classes": {"ship_0": "submarine", "ship_1": "battleship"}})
-    assert env._world.ships["ship_0"].submerged
-    assert not env._world.can_see("ship_1", "ship_0")         # 600 px: outside sonar
+    assert not env._world.ships["ship_0"].submerged           # v1 surfaced start
+
+
+def test_torpedo_sub_script_mirrors_for_the_east_side():
+    from naval.scripted import torpedo_sub, torpedo_sub_env
+    cfg = MatchConfig(spawn_margin=300.0)
+    for swap in (False, True):
+        env = NavalParallelEnv(cfg, record_replays=False)
+        env.reset(seed=2, options={"classes": {"ship_0": "submarine", "ship_1": "patrol"},
+                                   "swap_sides": swap})
+        w = env._world
+        s = w.ships["ship_0"]
+        s.heading += 0.4                   # bow off the target: the script must turn back
+        raw = torpedo_sub(w, "ship_0", {})
+        a = torpedo_sub_env(env, "ship_0", {})
+        assert a[4] == 1                   # stays submerged
+        if swap:
+            assert a[1] == 2 - raw[1] and a[2] == 2 - raw[2]
+        else:
+            assert (a == raw).all()
+        h0 = abs((math.atan2(w.ships["ship_1"].y - s.y, w.ships["ship_1"].x - s.x)
+                  - s.heading + math.pi) % (2 * math.pi) - math.pi)
+        for _ in range(5):
+            env.step({"ship_0": torpedo_sub_env(env, "ship_0", {}), "ship_1": SUB_HOLD})
+        h1 = abs((math.atan2(w.ships["ship_1"].y - s.y, w.ships["ship_1"].x - s.x)
+                  - s.heading + math.pi) % (2 * math.pi) - math.pi)
+        assert h1 < h0                     # turned towards the enemy on both sides

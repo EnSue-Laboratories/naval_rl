@@ -114,7 +114,11 @@
 - submarine2（`--shaping-norm hp` 伤害按血量比例算，从 submarine1 接着练 450 轮）：打狗子号 0:22:10（submarine1 是 0:31:1），
   打小狗子号 0:5:27，小船 32:0，蒸汽船 16:0:16；鱼雷 50 轮后就不用了（一直打不中，还有发射扣分）
 - 发现：猫猫号开局浮在水面，狗子号 800 雷达一看见就 2 发大导弹（2×300 = 600 = 猫猫号满血），5 s 还没潜完就沉；
-  场景选项 `--sub-start-submerged`（默认关）让潜艇开局就在水下：脚本"潜航靠近放鱼雷"隔 400 px 打 battleship4 16:0，隔 800 px 基本平局
+  脚本"潜航靠近放鱼雷"开局在水下时隔 400 px 打 battleship4 16:0，隔 800 px 基本平局
+- ✅ v1.1：潜艇**默认开局就在水下**（`cfg.sub_start_submerged = True`；要 v1 的水面开局用 `--sub-start-surfaced`）。
+  理由：真实潜艇本来就是潜航接敌；水面开局等于白给狗子号两发大导弹
+- v1.1 训练：先行为克隆脚本鱼雷艇长（`train/bc_scripted.py --bot torpsub`，`naval/scripted.py: torpedo_sub`，
+  只用自己声呐听得到的信息；右边出发时转向/炮塔指令预先镜像），再 PPO（`--shaping-norm hp`，鱼雷发射扣分 0.05）
 - 外观：黑色水滴形艇身，指挥塔带猫耳，潜望镜；下潜时只剩淡淡的影子加气泡；核爆有闪光、冲击波圈和蘑菇云，屏幕上方闪"NUCLEAR LAUNCH DETECTED"
 
 ### 大靶船 ✅（`--class target`，`eval_policy.py --against idle`）

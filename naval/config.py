@@ -306,9 +306,10 @@ class MatchConfig:
     nuke_radius: float = NUKE_RADIUS
     nuke_kill_radius: float = NUKE_KILL_RADIUS
     nuke_mode: str = NUKE_MODE
-    # scenario option (default off = v1 rules): submarines start the match
-    # already submerged instead of surfaced in plain sight
-    sub_start_submerged: bool = False
+    # submarines start the match already submerged (default since v1.1: a
+    # surfaced start let a battleship's opening big missiles (2 x 300) sink
+    # the 600 HP sub before its 5 s dive finished); False = v1 surfaced start
+    sub_start_submerged: bool = True
     nuke_damage: float = NUKE_DAMAGE
     nuke_sub_factor: float = NUKE_SUB_FACTOR
 
