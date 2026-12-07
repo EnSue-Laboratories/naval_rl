@@ -80,6 +80,8 @@ def run(args):
         fleet_ag = set(cls_of)
         kbc, ff_by, shells, bad = defaultdict(int), defaultdict(float), defaultdict(int), \
             defaultdict(int)
+        ff_on = defaultdict(float)
+        sunk_by_ff = defaultdict(int)
         msl_launch = sum(e["type"] == "missile_launch" and e["agent"] in fleet_ag for e in ev)
         msl_kills = sum(e["type"] == "sink" and e.get("by") in fleet_ag
                         and e.get("weapon") == "missile" for e in ev)
@@ -95,6 +97,10 @@ def run(args):
             elif t == "hit" and e.get("by") in fleet_ag and e.get("on") in fleet_ag \
                     and e["by"] != e["on"]:
                 ff_by[cls_of[e["by"]]] += e.get("damage", 0.0)
+                ff_on[cls_of[e["on"]]] += e.get("damage", 0.0)
+            elif t == "sink" and e.get("agent") in fleet_ag and e.get("by") in fleet_ag \
+                    and e["by"] != e["agent"]:
+                sunk_by_ff[cls_of[e["agent"]]] += 1
             elif t == "fire" and e.get("agent") in fleet_ag and "battery" not in e:
                 shells[cls_of[e["agent"]]] += 1
         final = res.get("final_hp", {})
@@ -103,7 +109,8 @@ def run(args):
                "s_per_kill": m.get("s_per_kill"), "shots_per_kill": m.get("shots_per_kill"),
                "kills_by_weapon": m.get("kills_by_weapon", {}),
                "kills_by_class": dict(kbc), "fleet_hp_lost": m.get("fleet_hp_lost"),
-               "friendly_fire": m.get("friendly_fire"), "ff_by_class": dict(ff_by),
+               "friendly_fire": m.get("friendly_fire"), "ff_by_class": dict(ff_by), "ff_on_class": dict(ff_on),
+               "sunk_by_ally": dict(sunk_by_ff),
                "healed": m.get("fleet_healed"), "fleet_lost": m.get("fleet_lost"),
                "survived": {cls_of[a]: bool(final.get(a, 0) > 0) for a in cls_of},
                "shells_by_class": dict(shells),
@@ -124,10 +131,12 @@ def summary(rows):
         return round(float(np.mean(v)), 2) if v else None
 
     kbw, kbc, ffc, sh = defaultdict(int), defaultdict(int), defaultdict(float), defaultdict(int)
+    ffo, sba = defaultdict(float), defaultdict(int)
     surv = defaultdict(int)
     for r in rows:
         for d, acc in ((r["kills_by_weapon"], kbw), (r["kills_by_class"], kbc),
-                       (r["ff_by_class"], ffc), (r["shells_by_class"], sh)):
+                       (r["ff_by_class"], ffc), (r["shells_by_class"], sh),
+                       (r.get("ff_on_class", {}), ffo), (r.get("sunk_by_ally", {}), sba)):
             for k, v in d.items():
                 acc[k] += v
         for c, ok in r["survived"].items():
@@ -142,6 +151,8 @@ def summary(rows):
             "kills_by_class": {k: round(v / n, 2) for k, v in kbc.items()},
             "fleet_hp_lost": mean("fleet_hp_lost"), "friendly_fire": mean("friendly_fire"),
             "ff_by_class": {k: round(v / n, 1) for k, v in ffc.items()},
+            "ff_on_class": {k: round(v / n, 1) for k, v in ffo.items()},
+            "sunk_by_ally_per_match": {k: round(v / n, 2) for k, v in sba.items()},
             "healed": mean("healed"), "fleet_lost": mean("fleet_lost"),
             "survival": {k: round(v / n, 2) for k, v in surv.items()},
             "cruiser_shells_per_cruiser_kill": round(sh.get("cruiser", 0)
