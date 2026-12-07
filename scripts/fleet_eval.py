@@ -119,7 +119,11 @@ def run(args):
                "missiles": msl_launch, "missile_kills": msl_kills,
                "missiles_target_lost": msl_lost,
                "boardings": m.get("boardings", 0), "winner": res.get("winner"),
-               "reason": res.get("reason"), "escort": m.get("escort")}
+               "reason": res.get("reason"), "escort": m.get("escort"),
+               # what is left at the end: HP per fleet ship, supply cargo
+               "hp_end": {a: round(max(0.0, w.ships[a].hp), 1) for a in cls_of},
+               "cargo_left": {a: round(w.ships[a].cargo, 1) for a in cls_of
+                              if w.ships[a].cargo_max > 0.0}}
         rows.append(row)
         print(json.dumps({k_: v for k_, v in row.items()}, ensure_ascii=False), flush=True)
         if args.record and env.last_replay_path:
