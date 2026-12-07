@@ -636,6 +636,13 @@ class Viewer:
             local = [(L + 12, 0), (L - 6, B * 0.75), (L - 24, B), (-L + 14, B),
                      (-L + 2, B * 0.8), (-L - 4, B * 0.35), (-L - 4, -B * 0.35),
                      (-L + 2, -B * 0.8), (-L + 14, -B), (L - 24, -B), (L - 6, -B * 0.75)]
+        elif cls == "steam":   # 1890s pre-dreadnought: ram bow, straight sides, round stern
+            L = float(stats.get("draw_half_len") or stats.get("hull_half_len", 45.0))
+            B = float(stats.get("draw_beam") or stats.get("hull_beam", 14.0))
+            local = [(L + 6, 0), (L + 1, B * 0.45), (L - 10, B * 0.95), (-L + 10, B),
+                     (-L, B * 0.75), (-L - 4, B * 0.3), (-L - 4, -B * 0.3), (-L, -B * 0.75),
+                     (-L + 10, -B), (L - 10, -B * 0.95), (L + 1, -B * 0.45)]
+            color = tuple(int(c * 0.35 + 18) for c in color)   # dark iron hull, team tint
         elif cls == "supply":   # boxy cargo hull: blunt bow, square stern
             L = float(stats.get("draw_half_len") or stats.get("hull_half_len", 27.0))
             B = float(stats.get("draw_beam") or stats.get("hull_beam", 11.0))
@@ -669,6 +676,8 @@ class Viewer:
             self._draw_supply_deck(world, s, color, W, L, B, tb, P)
         elif cls == "battleship":
             self._draw_battleship_deck(world, s, color, W, L, B, tb, P, stats)
+        elif cls == "steam":
+            self._draw_steam_deck(world, fx, s, color, W, L, B, tb, P, stats, t_now)
         elif cls == "cruiser":
             self._draw_cruiser_deck(world, s, color, W, L, B, tb, P, stats)
         else:
@@ -847,6 +856,54 @@ class Viewer:
             loaded = n >= len(tubes) or tubes[n] <= 0.0
             col = (235, 240, 245) if loaded else (60, 60, 70)
             pygame.draw.line(world, col, W(lx, ly), W(lx, ly + math.sin(a) * 5), 2)
+
+    def _draw_steam_deck(self, world, fx, s, color, W, L, B, tb, P, stats, t_now):
+        """蒸汽战列舰 (1890s pre-dreadnought): dark hull, 2 twin 305 mm turrets
+        fore / aft on the main battery bearing, 2 tall funnels trailing coal
+        smoke, a central superstructure with 2 masts, 3 casemate 152 mm guns
+        per side pointing out of the hull."""
+        wood = (150, 128, 96)
+        deck = [W(L - 8, B * 0.7), W(-L + 8, B * 0.7), W(-L + 8, -B * 0.7), W(L - 8, -B * 0.7)]
+        pygame.draw.polygon(world, wood, deck)
+        sup = [W(14, B * 0.55), W(-14, B * 0.55), W(-14, -B * 0.55), W(14, -B * 0.55)]
+        pygame.draw.polygon(world, (70, 70, 74), sup)
+        pygame.draw.polygon(world, OUTLINE, sup, 1)
+        for mx in (16.0, -16.0):                     # masts with fighting tops
+            c = W(mx, 0)
+            pygame.draw.circle(world, (45, 40, 35), (int(c[0]), int(c[1])), 3)
+        # casemates: 3 short barrels per side, square to the hull
+        sec = stats.get("secondary") or {}
+        for al, ac in sec.get("mounts") or ():
+            sgn = 1.0 if ac > 0 else -1.0
+            pygame.draw.line(world, OUTLINE, W(al, ac * 0.85), W(al, ac * 0.85 + sgn * 7), 2)
+            c = W(al, ac * 0.8)
+            pygame.draw.circle(world, (55, 55, 60), (int(c[0]), int(c[1])), 2)
+        # 2 twin turrets fore / aft
+        h = s["heading"]
+        for mount in stats.get("gun_mounts") or (25.0, -25.0):
+            mx = s["x"] + mount * math.cos(h)
+            my = s["y"] + mount * math.sin(h)
+            c0 = P(mx, my)
+            for side in (-2.0, 2.0):                 # two barrels
+                sx_, sy_ = mx - math.sin(tb) * side, my + math.cos(tb) * side
+                pygame.draw.line(world, OUTLINE, P(sx_, sy_),
+                                 P(sx_ + 14 * math.cos(tb), sy_ + 14 * math.sin(tb)), 3)
+            pygame.draw.circle(world, OUTLINE, (int(c0[0]), int(c0[1])), 7)
+            pygame.draw.circle(world, (85, 85, 92), (int(c0[0]), int(c0[1])), 5)
+        # 2 tall funnels + coal smoke drifting aft
+        r = _rng(1, sum(map(ord, s["agent"])))
+        for fx_l in (6.0, -6.0):
+            c = W(fx_l, 0)
+            pygame.draw.ellipse(world, (35, 32, 30),
+                                (int(c[0]) - 4, int(c[1]) - 4, 8, 8))
+            pygame.draw.ellipse(world, (180, 60, 40),
+                                (int(c[0]) - 4, int(c[1]) - 4, 8, 8), 1)
+            for m in range(6):
+                ph = (t_now * 0.6 + m / 6 + fx_l * 0.01) % 1.0
+                d = 6 + 34 * ph
+                p_ = W(fx_l - d, (r.random() - 0.5) * 4 + 6 * ph)
+                pygame.draw.circle(fx, (40, 40, 42, int(150 * (1 - ph))),
+                                   (int(p_[0]), int(p_[1])), int(3 + 7 * ph))
 
     def _draw_supply_deck(self, world, s, color, W, L, B, tb, P):
         """Cargo ship deck: crates amidships, bridge aft, one twin 30 mm
