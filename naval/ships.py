@@ -94,6 +94,27 @@ class SecondarySpec:
 
 
 @dataclass(frozen=True)
+class BroadsideSpec:
+    """舷炮: a sailing ship's broadside — ``cannons`` guns per side along the
+    hull, fixed on the beam (+-90 deg off the bow) with a small training arc.
+    A side fires all its guns at once (the "fire" input; the turret bearing
+    is the aim bearing, it must lie within ``arc_deg`` of that beam) and
+    then reloads on its own for ``reload_s``."""
+
+    cannons: int = 10
+    shell_damage: float = 15.0
+    reload_s: float = 20.0
+    shell_speed: float = 300.0     # px/s: round shot, slow
+    max_range: float = 250.0
+    arc_deg: float = 25.0
+    base_spread: float = 0.06      # rad: smoothbores, no sights
+    spread_per_px: float = 0.0001
+    range_spread_frac: float = 0.10
+    calibre_mm: float = 120.0      # ~24-pounder round shot
+    effect_scale: float = 0.3
+
+
+@dataclass(frozen=True)
 class ShipClass:
     """A hull type. ``None`` = take the value from MatchConfig / Loadout."""
 
@@ -154,6 +175,11 @@ class ShipClass:
     # anti-submarine kit (柯基号): active sonar ping, depth charges, ASW
     # rockets — driven by the "missile" input (1 ping, 2 depth charge, 3 rocket)
     asw: bool = False
+    # pirates (骷髅狗号): sails (top speed follows the wind, cfg.sail_*),
+    # broadsides instead of a turret gun, and boarding (cfg.board_*)
+    sail: bool = False
+    broadside: Optional[BroadsideSpec] = None
+    boarding: bool = False
 
     def stats(self, cfg: MatchConfig, loadout: Optional[Loadout] = None) -> Dict:
         """Flat stats dict for ``world.Ship`` (``loadout`` needed iff
@@ -245,6 +271,21 @@ class ShipClass:
                                  if self.submerged_speed_kn is not None else st["thrust"]),
             "nukes": int(self.nukes),
             "asw": bool(self.asw),
+            "sail": bool(self.sail),
+            "boarding": bool(self.boarding),
+            "broadside": (None if self.broadside is None else {
+                "cannons": self.broadside.cannons,
+                "shell_damage": self.broadside.shell_damage,
+                "reload_s": self.broadside.reload_s,
+                "shell_speed": self.broadside.shell_speed,
+                "max_range": self.broadside.max_range,
+                "arc_deg": self.broadside.arc_deg,
+                "base_spread": self.broadside.base_spread,
+                "spread_per_px": self.broadside.spread_per_px,
+                "range_spread_frac": self.broadside.range_spread_frac,
+                "calibre_mm": self.broadside.calibre_mm,
+                "effect_scale": self.broadside.effect_scale,
+            }),
         })
         return st
 
@@ -507,10 +548,54 @@ DESTROYER = ShipClass(
     asw=True,
 )
 
+# 骷髅狗号 (pirate ship, wpd: 加点海盗船): a wooden square-rigger. No
+# radar / missiles / torpedoes / CIWS / sonar; lookouts see 300 px. Its speed
+# follows the wind (20 kn downwind or reaching, ~6 kn close-hauled, ~4 kn in
+# the no-go zone), it fights with 10-gun broadsides per side and it wins by
+# BOARDING: alongside a crippled enemy (< 30 % HP) for 5 s captures it.
+PIRATE = ShipClass(
+    name="pirate",
+    display_name="骷髅狗号",
+    en_name="Skull Dog",
+    max_hp=600.0,
+    top_speed_kn=20.0,            # with a fair wind (see cfg.sail_*)
+    turn_rate=0.8,
+    hull_half_len=24.0,
+    hull_beam=8.0,
+    draw_half_len=24.0,
+    draw_beam=8.0,
+    # no turret gun: the turret is the broadside aim bearing; "fire" fires a side
+    gun=GunSpec(name="broadside", mounts=(), reload_s=1e9, max_range=250.0,
+                turret_rate=1.5),
+    radar_range=0.0,              # lookouts only ...
+    telescope=300.0,              # ... out to 300 px
+    sail=True,
+    broadside=BroadsideSpec(),
+    boarding=True,
+)
+
+# 金饭碗号 (gold freighter, wpd: 拉满黄金的货船，舰队要保护它): slow, fat,
+# unarmed; in escort mode it steams for a port on the far edge — reaching
+# it wins for the fleet, losing it (sunk or boarded) loses.
+FREIGHTER = ShipClass(
+    name="freighter",
+    display_name="金饭碗号",
+    en_name="Golden Bowl",
+    max_hp=800.0,
+    top_speed_kn=14.0,
+    turn_rate=0.6,
+    hull_half_len=32.0,
+    hull_beam=11.0,
+    draw_half_len=32.0,
+    draw_beam=11.0,
+    gun=GunSpec(name="none", mounts=(), reload_s=1e9, max_range=1.0, turret_rate=0.5),
+    radar_range=0.0,              # eyes only
+)
+
 #: registry: class name -> ShipClass
 SHIP_CLASSES: Dict[str, ShipClass] = {c.name: c for c in (PATROL, SUPPLY, CRUISER,
                                                           BATTLESHIP, TARGET, STEAM, SUBMARINE,
-                                                          DESTROYER)}
+                                                          DESTROYER, PIRATE, FREIGHTER)}
 DEFAULT_CLASS = "patrol"
 
 

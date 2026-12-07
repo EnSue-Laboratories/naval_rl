@@ -396,13 +396,24 @@ def test_search_shaping_rewards_new_cells_only_without_contact():
     assert env._visited["ship_0"].sum() == 2
 
 
-def test_adaptive_sub_surfaces_against_safe_classes_only():
-    from naval.scripted import adaptive_sub_env
+def test_adaptive_sub_surfaces_only_beyond_what_can_see_and_hit_her():
+    """wpd: surface when the distance exceeds the enemy's sight / weapon
+    reach and it has no radar + missiles; stay down vs missile ships and
+    inside an enemy's reach."""
+    from naval.scripted import adaptive_sub_env, threat_range
     cfg = MatchConfig()
-    for enemy, surfaces in (("patrol", True), ("destroyer", True), ("battleship", False)):
+    cases = (("patrol", 650.0, True), ("destroyer", 660.0, True),
+             ("battleship", 650.0, False), ("patrol", 300.0, False),
+             ("destroyer", 300.0, False))
+    for enemy, gap, surfaces in cases:
         env = NavalParallelEnv(cfg, record_replays=False)
         env.reset(seed=5, options={"classes": {"ship_0": "submarine", "ship_1": enemy},
-                                   "gap": 300.0})
+                                   "gap": gap, "submerged": {"ship_0": False}})
+        if gap <= 400.0:
+            env._world.ships["ship_0"].submerged = True
+        w = env._world
+        if enemy == "destroyer":
+            assert threat_range(w, w.ships["ship_1"]) == 600.0
         memo = {}
         dive = []
         for _ in range(6):
@@ -411,4 +422,153 @@ def test_adaptive_sub_surfaces_against_safe_classes_only():
             env.step({"ship_0": a, "ship_1": np.array([1, 1, 1, 0, 0, 0, 0])})
             if not env.agents:
                 break
-        assert (0 in dive) == surfaces, (enemy, dive)
+        assert (0 in dive) == surfaces, (enemy, gap, dive)
+
+
+
+# ---------------------------------------------------------------------------
+# pirates (骷髅狗号) + gold freighter (金饭碗号)
+# ---------------------------------------------------------------------------
+def _pirate_env(classes, teams, spawns, **opts):
+    agents = list(classes)
+    env = NavalParallelEnv(MatchConfig(fire_chance=0.0, detonation_chance=0.0,
+                                       part_damage=False),
+                           record_replays=False, agents=agents)
+    o = {"classes": classes, "teams": teams, "spawns": spawns}
+    o.update(opts)
+    env.reset(seed=3, options=o)
+    return env
+
+
+def test_sail_polar_curve():
+    from naval.world import sail_factor
+    cfg = MatchConfig()
+    wind = 0.0                                    # blowing toward +x
+    assert sail_factor(cfg, 0.0, wind) == 1.0     # running
+    assert sail_factor(cfg, math.radians(90), wind) == 1.0   # beam reach
+    assert sail_factor(cfg, math.radians(140), wind) == pytest.approx(0.30)   # close-hauled
+    assert sail_factor(cfg, math.pi, wind) == pytest.approx(0.20)   # head to wind: no-go
+    assert sail_factor(cfg, math.radians(-160), wind) == pytest.approx(0.20)
+    mid = sail_factor(cfg, math.radians(120), wind)
+    assert 0.30 < mid < 1.0
+    # top speed actually follows it: downwind ~ 20 kn, upwind ~ 4 kn
+    from naval.ships import knots_to_px
+    speeds = {}
+    for name, head in (("down", math.pi), ("up", 0.0)):
+        env = _pirate_env({"p": "pirate", "x": "target"}, {"p": 1, "x": 0},
+                          {"p": ((500.0, 500.0), head), "x": ((100.0, 100.0), 0.0)},
+                          wind=math.pi)
+        for _ in range(40):
+            env.step({"p": np.array([2, 1, 1, 0, 0, 0, 0])})
+        s = env._world.ships["p"]
+        speeds[name] = math.hypot(s.vx, s.vy)
+    assert speeds["down"] == pytest.approx(knots_to_px(20.0), rel=0.05)
+    assert speeds["up"] == pytest.approx(knots_to_px(4.0), rel=0.1)
+
+
+def test_broadside_fires_only_on_a_beam_within_the_arc_and_reloads():
+    env = _pirate_env({"p": "pirate", "x": "target"}, {"p": 1, "x": 0},
+                      {"p": ((500.0, 500.0), 0.0), "x": ((500.0, 700.0), 0.0)}, wind=0.0)
+    w = env._world
+    p = w.ships["p"]
+    p.turret = 0.0                                 # along the bow: no side bears
+    env._tick({"p": np.array([1, 1, 1, 4, 1, 0, 0])})
+    assert not [e for e in w.event_log if e["type"] == "broadside"]
+    p.turret = math.pi / 2 + math.radians(20)      # port beam (+90) within 25 deg
+    env._tick({"p": np.array([1, 1, 1, 4, 1, 0, 0])})
+    bs = [e for e in w.event_log if e["type"] == "broadside"]
+    assert len(bs) == 1 and bs[0]["side"] == "port"
+    fires = [e for e in w.event_log if e["type"] == "fire" and e.get("battery") == "broadside"]
+    assert len(fires) == 10
+    assert p.bs_left[0] == pytest.approx(20.0) and p.bs_left[1] == 0.0
+    env._tick({"p": np.array([1, 1, 1, 4, 1, 0, 0])})   # port is reloading: nothing
+    assert len([e for e in w.event_log if e["type"] == "broadside"]) == 1
+    p.turret = -math.pi / 2                         # starboard still loaded
+    env._tick({"p": np.array([1, 1, 1, 4, 1, 0, 0])})
+    bs = [e for e in w.event_log if e["type"] == "broadside"]
+    assert len(bs) == 2 and bs[1]["side"] == "starboard"
+
+
+def test_boarding_needs_a_crippled_prize_alongside_for_5_s():
+    env = _pirate_env({"p": "pirate", "f": "freighter", "b": "battleship"},
+                      {"p": 1, "f": 0, "b": 0},
+                      {"p": ((500.0, 500.0), 0.0), "f": ((500.0, 560.0), 0.0),
+                       "b": ((100.0, 100.0), 0.0)},
+                      wind=0.0, escort={"freighter": "f"})
+    w = env._world
+    f = w.ships["f"]
+    hold = {"p": np.array([1, 1, 1, 0, 0, 0, 0]), "f": np.array([1, 1, 1, 0, 0, 0, 0]),
+            "b": np.array([1, 1, 1, 0, 0, 0, 0])}
+    for _ in range(60):                           # healthy prize: no boarding
+        env._tick(hold)
+    assert not f.dead and not w.ships["p"].board_t
+    f.hp = 0.25 * f.max_hp                        # crippled, 60 px apart (gap 24 <= 30)
+    for k in range(49):
+        env._tick(hold)
+        assert not f.dead, k
+    env._tick(hold)                               # 50 ticks = 5 s
+    assert f.dead
+    assert [e for e in w.event_log if e["type"] == "boarded" and e["agent"] == "f"]
+    assert env._result["reason"] == "freighter_boarded"
+    assert env._result["winner"] == "team_1"
+    assert env.metrics()["boardings"] == 1
+
+
+def test_boarding_timer_resets_and_subs_cannot_be_boarded():
+    env = _pirate_env({"p": "pirate", "s": "submarine", "x": "target"},
+                      {"p": 1, "s": 0, "x": 0},
+                      {"p": ((500.0, 500.0), 0.0), "s": ((500.0, 560.0), 0.0),
+                       "x": ((100.0, 100.0), 0.0)}, wind=0.0)
+    w = env._world
+    sub = w.ships["s"]
+    sub.hp = 0.1 * sub.max_hp
+    sub.submerged = True
+    down = {"s": np.array([1, 1, 1, 0, 1, 0, 0])}       # "fire" = stay submerged
+    for _ in range(80):
+        env._tick(down)
+    assert not sub.dead and not w.ships["p"].board_t      # submerged: out of reach
+    sub.submerged = False
+    up = {"s": np.array([1, 1, 1, 0, 0, 0, 0])}
+    for _ in range(30):
+        env._tick(up)
+    assert w.ships["p"].board_t["s"] == pytest.approx(3.0, abs=0.11)
+    sub.hp = 0.5 * sub.max_hp                              # patched up: timer resets
+    env._tick(up)
+    assert "s" not in w.ships["p"].board_t
+
+
+def test_freighter_reaching_port_wins_the_escort():
+    env = _pirate_env({"f": "freighter", "p": "pirate"}, {"f": 0, "p": 1},
+                      {"f": ((900.0, 500.0), 0.0), "p": ((100.0, 900.0), 0.0)},
+                      wind=0.0, escort={"freighter": "f", "port": [950.0, 300.0, 1000.0, 700.0]})
+    for _ in range(200):
+        env.step({"f": np.array([2, 1, 1, 0, 0, 0, 0])})
+        if not env.agents:
+            break
+    assert env._result["reason"] == "port" and env._result["winner"] == "team_0"
+    assert env.metrics()["escort"]["arrived"]
+
+
+def test_pirate_waves_respawn_as_pirates_and_scripted_captain_plays_mirrored():
+    from naval.scripted import scripted_env
+    from train.train_fleet import reset_opts, make_env
+    fleet = ["battleship", "supply"]
+    env = make_env(fleet, 3)
+    opts = reset_opts(fleet, 3, 2, pirates=True)
+    env.reset(seed=11, options=opts)
+    w = env._world
+    assert all(w.ships[f"w{i}"].ship_class == "pirate" for i in range(3))
+    # the wind blows from the pirates' (east) side, +-60 deg
+    assert abs(math.atan2(math.sin(w.wind - math.pi), math.cos(w.wind - math.pi))) \
+        <= math.radians(60.0) + 1e-9
+    for a in ("w0", "w1", "w2"):                  # kill the first wave by hand
+        w.ships[a].hp = 1.0
+        w._apply_hit(a, "f0", 5.0, 0.0, 0.0, 0.0, [], {k: 0.0 for k in w.ships},
+                     {k: 0.0 for k in w.ships}, set())
+    env._tick({})
+    assert env._waves["wave"] == 2
+    assert all(w.ships[f"w{i}"].ship_class == "pirate" and not w.ships[f"w{i}"].dead
+               for i in range(3))
+    memo = {}
+    a = scripted_env(env, "w0", memo)              # east-side ship: inputs pre-flipped
+    assert len(a) == 7 and a[0] == 2

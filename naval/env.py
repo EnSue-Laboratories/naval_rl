@@ -355,6 +355,7 @@ class NavalParallelEnv(ParallelEnv):
         self._match_seed: int = 0
         self._step_count: int = 0
         self._waves: Optional[dict] = None      # wave mode state (see reset)
+        self._escort: Optional[dict] = None     # escort mode state (see reset)
         self._metrics: Optional[dict] = None    # fleet / wave efficiency metrics
 
     # ------------------------- PettingZoo parallel API ----------------------
@@ -440,6 +441,36 @@ class NavalParallelEnv(ParallelEnv):
         for a, s in self._world.ships.items():
             if s.submarine and bool(sub_spec.get(a, cfg.sub_start_submerged)):
                 s.submerged = True
+        # wind (sailing ships): pinned by the option ``wind`` (rad, the
+        # direction it blows toward) or cfg.wind_dir, else drawn from its own
+        # RNG stream (so it never shifts the match RNG), optionally inside
+        # ``wind_cone`` = (centre, half-width) rad
+        wrng = np.random.default_rng((self._match_seed ^ 0x57494E44) & 0xFFFFFFFF)
+        if options.get("wind") is not None:
+            wind = float(options["wind"])
+        elif cfg.wind_dir is not None:
+            wind = float(cfg.wind_dir)
+        elif options.get("wind_cone") is not None:
+            c, hw = options["wind_cone"]
+            wind = float(c) + float(wrng.uniform(-float(hw), float(hw)))
+        else:
+            wind = float(wrng.uniform(-math.pi, math.pi))
+        self._world.wind = math.atan2(math.sin(wind), math.cos(wind))
+        # escort mode: a freighter that wins by reaching the port zone
+        self._escort = None
+        esc = options.get("escort")
+        if esc:
+            fa = esc["freighter"]
+            (fx, fy), _ = sp[fa]
+            m = cfg.map_size
+            if esc.get("port") is not None:
+                port = tuple(float(v) for v in esc["port"])
+            elif fx < m / 2.0:      # default: a berth in the middle of the far edge
+                port = (m - 70.0, m / 2.0 - 200.0, m, m / 2.0 + 200.0)
+            else:
+                port = (0.0, m / 2.0 - 200.0, 70.0, m / 2.0 + 200.0)
+            self._escort = {"freighter": fa, "port": port, "arrived_t": None,
+                            "lost_how": None}
         self._step_count = 0
         self._last_replay_path = None
         # who-is-who + search memory (obs v7)
@@ -604,14 +635,28 @@ class NavalParallelEnv(ParallelEnv):
     def _fleet_mode(self) -> bool:
         """More than two ships, allies sharing a team, or wave mode."""
         return (len(self.possible_agents) > 2 or len(set(self._teams.values())) < 2
-                or self._waves is not None)
+                or self._waves is not None or bool(self._escort))
 
     def _teams_alive(self) -> set:
         return {s.team for s in self._world.ships.values() if not s.dead}
 
+    def in_port(self, a: str) -> bool:
+        """Escort mode: ship ``a`` is inside the port zone."""
+        if not self._escort:
+            return False
+        s = self._world.ships[a]
+        x0, y0, x1, y1 = self._escort["port"]
+        return x0 <= s.x <= x1 and y0 <= s.y <= y1
+
     def _match_over(self) -> bool:
         """1v1: any sink. Fleet: at most one team left with live ships (wave
-        mode: only once the attackers have no ships left to send)."""
+        mode: only once the attackers have no ships left to send). Escort
+        mode also ends when the freighter reaches port or is lost."""
+        if self._escort:
+            # escort mode ends only on port arrival or the freighter's loss
+            # (cleared waves: it sails on unopposed; else the timeout)
+            f = self._escort["freighter"]
+            return self._world.ships[f].dead or self.in_port(f)
         alive = self._teams_alive()
         if self._waves is not None and self._waves["team"] not in alive \
                 and self._waves["spawned"] < self._waves["total"]:
@@ -625,6 +670,18 @@ class NavalParallelEnv(ParallelEnv):
         ``timeout_hp_win``, the higher remaining-HP ratio wins). Fleet mode:
         the last team with live ships wins (winner = ``'team_<id>'``)."""
         ships = self._world.ships
+        if self._escort:
+            f = self._escort["freighter"]
+            ft = self._teams[f]
+            if ships[f].dead:
+                foes = sorted({t for t in self._teams.values() if t != ft})
+                win = (self._waves["team"] if self._waves is not None
+                       else (foes[0] if foes else None))
+                how = self._escort["lost_how"] or "freighter_sunk"
+                return (f"team_{win}" if win is not None else None), how
+            if self.in_port(f):
+                return f"team_{ft}", "port"
+            return None, "escort_timeout"     # still at sea when time ran out
         if self._fleet_mode():
             alive = self._teams_alive()
             if not alive:
@@ -976,7 +1033,7 @@ class NavalParallelEnv(ParallelEnv):
     def _new_metrics() -> dict:
         return {"kills": 0, "kill_times": [], "kills_by_weapon": {}, "shots": {},
                 "fleet_hp_lost": 0.0, "fleet_healed": 0.0, "fleet_lost": 0,
-                "damage_dealt": 0.0, "friendly_fire": 0.0}
+                "damage_dealt": 0.0, "friendly_fire": 0.0, "boardings": 0}
 
     def _update_metrics(self, res: dict) -> None:
         mt, w = self._metrics, self._world
@@ -990,6 +1047,12 @@ class NavalParallelEnv(ParallelEnv):
         for ev in res["events"]:
             t = ev["type"]
             ag = ev.get("agent")
+            if t == "boarded":
+                if ag in w.ships and w.ships[ag].team == fleet:
+                    mt["boardings"] += 1
+                if self._escort and ag == self._escort["freighter"]:
+                    self._escort["lost_how"] = "freighter_boarded"
+                continue
             if t == "hit":
                 by, on = ev.get("by"), ev.get("on")
                 if (by in w.ships and on in w.ships and by != on
@@ -1026,6 +1089,15 @@ class NavalParallelEnv(ParallelEnv):
         mt["shots_per_kill"] = round(total_shots / k, 2) if k else None
         for key in ("fleet_hp_lost", "fleet_healed", "damage_dealt", "friendly_fire"):
             mt[key] = round(mt[key], 1)
+        if self._escort:
+            f = self._escort["freighter"]
+            fs = self._world.ships[f]
+            mt["escort"] = {"freighter_hp": round(fs.hp, 1), "freighter_max": fs.max_hp,
+                            "arrived": (not fs.dead) and self.in_port(f),
+                            "lost": fs.dead, "lost_how": (self._escort["lost_how"]
+                                                          or ("freighter_sunk" if fs.dead
+                                                              else None)),
+                            "escort_time": round(t, 2)}
         if self._waves is not None:
             wv = self._waves
             mt["waves"] = {"wave": wv["wave"], "spawned": wv["spawned"],
@@ -1058,6 +1130,9 @@ class NavalParallelEnv(ParallelEnv):
             "waves": ({k: v for k, v in self._waves.items() if k != "slots"}
                       if self._waves else None),
             "seed": self._match_seed,
+            "wind": round(self._world.wind, 4),
+            "escort": ({"freighter": self._escort["freighter"],
+                        "port": list(self._escort["port"])} if self._escort else None),
             "config": asdict(cfg),
             "agents": agents,
             "ticks": [self._tick_payload([], i=0)],
@@ -1095,6 +1170,10 @@ class NavalParallelEnv(ParallelEnv):
                 ships[-1]["dive_dir"] = s.dive_dir
                 ships[-1]["nuke_prep"] = round(s.nuke_prep_t, 2)
                 ships[-1]["nukes"] = s.nukes_left
+            if s.bs is not None:    # broadsides: s until port / starboard are loaded
+                ships[-1]["bs"] = [round(t, 1) for t in s.bs_left]
+            if s.boarding and s.board_t:   # boarding in progress: s alongside the prize
+                ships[-1]["board"] = round(max(s.board_t.values()), 2)
             if s.asw:               # ASW kit cooldowns + active-ping reveal time
                 ships[-1]["ping_cd"] = round(s.ping_cd, 2)
                 ships[-1]["ping_t"] = round(s.ping_t, 2)

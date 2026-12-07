@@ -131,6 +131,25 @@ class Missile:
         self.age += dt
 
 
+def sail_factor(cfg, heading: float, wind: float) -> float:
+    """Fraction of a sailing ship's top speed on ``heading`` with the wind
+    blowing toward ``wind`` (rad): full speed up to ``sail_full_deg`` off
+    the downwind direction (running / reaching), falling linearly to
+    ``sail_close_frac`` at ``sail_close_deg`` (close-hauled) and on to
+    ``sail_nogo_frac`` at ``sail_nogo_deg`` and beyond (the no-go zone,
+    within ~35 deg of the wind's eye)."""
+    off = math.degrees(abs(math.atan2(math.sin(heading - wind), math.cos(heading - wind))))
+    if off <= cfg.sail_full_deg:
+        return 1.0
+    if off <= cfg.sail_close_deg:
+        k = (off - cfg.sail_full_deg) / (cfg.sail_close_deg - cfg.sail_full_deg)
+        return 1.0 + (cfg.sail_close_frac - 1.0) * k
+    if off <= cfg.sail_nogo_deg:
+        k = (off - cfg.sail_close_deg) / (cfg.sail_nogo_deg - cfg.sail_close_deg)
+        return cfg.sail_close_frac + (cfg.sail_nogo_frac - cfg.sail_close_frac) * k
+    return cfg.sail_nogo_frac
+
+
 def _wrap(a: float) -> float:
     """Angle wrapped to (-pi, pi]."""
     return (a + math.pi) % (2.0 * math.pi) - math.pi
@@ -155,6 +174,7 @@ class Ship:
         "interceptors", "submarine", "submerged", "dive_t", "dive_dir", "thrust_submerged",
         "nukes_left", "nuke_prep_t",
         "asw", "ping_cd", "ping_t", "dc_cd", "rocket_cd", "alert_t", "alert_by", "alert_xy",
+        "sail", "bs", "bs_left", "boarding", "board_t",
     )
 
     def __init__(self, agent: str, stats: Dict, x: float, y: float, heading: float,
@@ -259,6 +279,14 @@ class Ship:
         self.alert_t = 0.0
         self.alert_by = ""
         self.alert_xy = (0.0, 0.0)
+        # pirates: sails (speed follows the wind), broadsides (s until the
+        # left / right side is loaded again; both start loaded), boarding
+        # (s spent alongside each crippled enemy)
+        self.sail: bool = bool(stats.get("sail", False))
+        self.bs: Optional[Dict] = stats.get("broadside")
+        self.bs_left: List[float] = [0.0, 0.0]
+        self.boarding: bool = bool(stats.get("boarding", False))
+        self.board_t: Dict[str, float] = {}
 
     @property
     def has_vls(self) -> bool:
@@ -346,6 +374,8 @@ class World:
         self._tick_n = 0                     # bumps every step: invalidates caches
         self._near_cache: Dict[Tuple[str, bool], Optional[str]] = {}
         self._near_tick = -1
+        # wind (sailing ships): direction it blows toward; env.reset may set it
+        self.wind: float = float(cfg.wind_dir) if cfg.wind_dir is not None else math.pi
         classes = classes or {}
         teams = teams or {}
         for n, (a, lo) in enumerate(loadouts.items()):
@@ -559,6 +589,8 @@ class World:
                 s.reload_t = max(0.0, s.reload_t - s.reload_time) if s.rapid_fire else 0.0
             if s.sec is not None:
                 self._fire_secondary(a, s, events)
+            if s.bs is not None:
+                self._fire_broadside(a, s, fire == 1, level, dt, events)
             # torpedo tubes reload on their own; a launch fires one torpedo
             # along the turret bearing from the closest loaded tube within the arc
             for k in range(len(s.tube_left)):
@@ -639,6 +671,7 @@ class World:
         self._step_missiles(dt, events, dealt, taken, newly_dead)
         self._step_fires(dt, events, dealt, taken, newly_dead)
         self._step_parts(dt, events, dealt, taken, newly_dead)
+        self._step_boarding(dt, events, newly_dead)
         self._step_repairs(dt, events)
         self._step_heal(dt)
         self._step_ships(dt)
@@ -865,6 +898,83 @@ class World:
                 if battery != "main":
                     ev["battery"] = battery
                 events.append(ev)
+
+    def _fire_broadside(self, a: str, s: "Ship", fire: bool, level: int, dt: float,
+                        events: List[dict]) -> None:
+        """舷炮: each side reloads on its own; with "fire" a loaded side whose
+        beam lies within ``arc_deg`` of the turret (aim) bearing fires all its
+        guns along that bearing at the chosen range level (guns spread along
+        the hull on that side, each with its own large spread)."""
+        g = s.bs
+        for k in (0, 1):
+            left = s.bs_left[k] - dt
+            s.bs_left[k] = left if left > 1e-6 else 0.0
+        if not fire:
+            return
+        arc = math.radians(g["arc_deg"])
+        n = int(g["cannons"])
+        for k, side in ((0, 1.0), (1, -1.0)):          # 0 = port (left), 1 = starboard
+            if s.bs_left[k] > 0.0:
+                continue
+            beam = s.heading + side * math.pi / 2.0
+            if abs(_wrap(s.turret - beam)) > arc + 1e-9:
+                continue
+            aim = s.shell_ranges[min(level, len(s.shell_ranges) - 1)]
+            ax = s.x + math.cos(s.turret) * aim
+            ay = s.y + math.sin(s.turret) * aim
+            span = 0.75 * s.hull_half_len
+            mounts = [(span * (2.0 * i / max(1, n - 1) - 1.0), side * s.hull_beam)
+                      for i in range(n)]
+            spread = g["base_spread"] + g["spread_per_px"] * aim
+            self._fire_salvo(a, s, mounts, 1, 0.0, ax, ay, aim, spread,
+                             g["range_spread_frac"], g["shell_speed"], g["shell_damage"],
+                             g["effect_scale"], g["calibre_mm"], "broadside", level, events)
+            s.bs_left[k] = g["reload_s"]
+            events.append({"type": "broadside", "agent": a, "side": "port" if k == 0
+                           else "starboard", "x": round(s.x, 2), "y": round(s.y, 2),
+                           "bearing": round(s.turret, 4)})
+
+    def board_gap(self, s: "Ship", t: "Ship") -> float:
+        """Hull gap for boarding: centre distance minus two ship radii."""
+        return math.hypot(t.x - s.x, t.y - s.y) - 2.0 * self.cfg.ship_radius
+
+    def boardable(self, s: "Ship", t: "Ship") -> bool:
+        """``s`` (a boarding ship) can board ``t`` right now: a live enemy on
+        the surface below ``board_hp_frac`` of its max HP within ``board_gap``."""
+        cfg = self.cfg
+        return (s.boarding and not s.dead and not t.dead and t.team != s.team
+                and not t.submerged and t.hp < cfg.board_hp_frac * t.max_hp
+                and self.board_gap(s, t) <= cfg.board_gap + 1e-9)
+
+    def _step_boarding(self, dt: float, events: List[dict], newly_dead: Set[str]) -> None:
+        """登船: a boarding ship that stays alongside a crippled enemy for
+        ``board_time`` s captures it — the prize is struck from its side
+        (counted like a sinking: a "boarded" event plus a "sink" with
+        weapon "boarding"); the timer resets whenever the conditions break."""
+        cfg = self.cfg
+        for a, s in self.ships.items():
+            if not s.boarding:
+                continue
+            if s.dead:
+                s.board_t.clear()
+                continue
+            for t_a in list(s.board_t):
+                if not self.boardable(s, self.ships[t_a]):
+                    del s.board_t[t_a]
+            for t_a, ts in self.ships.items():
+                if t_a == a or not self.boardable(s, ts):
+                    continue
+                s.board_t[t_a] = s.board_t.get(t_a, 0.0) + dt
+                if s.board_t[t_a] >= cfg.board_time - 1e-9:
+                    ts.hp = 0.0
+                    ts.dead = True
+                    newly_dead.add(t_a)
+                    for o in self.ships.values():
+                        o.board_t.pop(t_a, None)
+                    events.append({"type": "boarded", "agent": t_a, "by": a,
+                                   "x": round(ts.x, 2), "y": round(ts.y, 2)})
+                    events.append({"type": "sink", "agent": t_a, "by": a,
+                                   "x": ts.x, "y": ts.y, "weapon": "boarding"})
 
     def _fire_secondary(self, a: str, s: "Ship", events: List[dict]) -> None:
         """副炮: automatic fire control. When reloaded, the mounts on the side
@@ -1406,10 +1516,13 @@ class World:
         for s in self.ships.values():
             if s.dead:
                 continue
+            thrust = s.thrust_now()
+            if s.sail:              # sails: the wind sets the speed (backing sails: 1/3)
+                thrust *= sail_factor(cfg, s.heading, self.wind)
             if s.throttle_in == 2:
-                force = s.thrust_now()
+                force = thrust
             elif s.throttle_in == 0:
-                force = -s.thrust_now()
+                force = -thrust * (0.33 if s.sail else 1.0)
             else:
                 force = 0.0
             s.vx += (force * math.cos(s.heading) - cfg.drag * s.vx) * dt

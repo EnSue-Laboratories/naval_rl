@@ -234,10 +234,6 @@ def _mirror_inputs(env, me, a):
     return a
 
 
-# classes a surfaced submarine can fight with missiles: no interceptors and
-# no missiles of their own (wpd: 猫猫号对付柯基号的时候可以上浮呀)
-SURFACE_SAFE = {"patrol", "supply", "steam", "target", "destroyer"}
-SUB_STANDOFF = 520.0           # px: beyond the 300 px missile minimum range and most guns
 
 
 def adaptive_sub_env(env, me: str, memo: dict) -> np.ndarray:
@@ -245,14 +241,46 @@ def adaptive_sub_env(env, me: str, memo: dict) -> np.ndarray:
     return _mirror_inputs(env, me, adaptive_sub(env._world, me, memo))
 
 
+def threat_range(w, o) -> float:
+    """How far enemy ``o`` can SEE and HIT a surfaced submarine (wpd): its
+    sight (radar, else eyes / telescope; a satellite link sees everything)
+    or its longest surface weapon (gun, secondaries, broadside), whichever
+    is farther. A submerged enemy sub sees only by sonar."""
+    cfg = w.cfg
+    if o.submarine and o.submerged:
+        return o.sonar_range
+    reach = o.sight(cfg)
+    if o.gun_mounts:
+        reach = max(reach, o.max_range)
+    if o.sec is not None:
+        reach = max(reach, float(o.sec["max_range"]))
+    if o.bs is not None:
+        reach = max(reach, float(o.bs["max_range"]))
+    return reach
+
+
+def missile_ship(o) -> bool:
+    """Radar + missile ships (battleship, cruiser, a surfaced enemy sub's
+    VLS): a surfaced submarine is a dead submarine near them — stay down."""
+    return o.has_vls and o.vls_cells > 0 and not o.submarine
+
+
+SUB_MARGIN = 60.0              # px beyond an enemy's threat range to stand off
+SUB_MIN_STANDOFF = 340.0       # px: outside the 300 px missile minimum range
+
+
 def adaptive_sub(w, me: str, memo: dict) -> np.ndarray:
-    """猫猫号 that picks its fight by what it is fighting: against ships with
-    missiles + interceptors (battleship, cruiser) it is the torpedo sub
-    (stays submerged); against everything else it surfaces, keeps ~520 px
-    off and fires missile salvos sized to the target's HP (no interceptors
-    to beat), plus torpedoes when they bear. With no contact it sweeps
-    the map (search_target), surfaced if the last enemy it identified was
-    a safe one (radar 700 finds more), submerged otherwise."""
+    """猫猫号 that picks its fight by what can see and hit her (wpd):
+    against radar + missile ships (battleship, cruiser) she is the torpedo
+    sub (stays submerged, torpedoes up close). Against everything else she
+    SURFACES only where no known enemy can see or hit her — distance >
+    its threat range (sight: radar / eyes / telescope, or its gun /
+    broadside reach) + a margin — stands off there (e.g. ~660 px from a
+    柯基号: her 700 radar sees it, its 600 radar doesn't see her; ~360 px
+    from a pirate whose lookouts see 300) and fires missile salvos sized
+    to the target's HP. Any such enemy closer than that: dive and
+    torpedo. No contact: sweep the map (surfaced only if the last enemy
+    she identified was not a missile ship)."""
     s = w.ships[me]
     en = w.nearest_enemy(me)
     e = w.ships[en]
@@ -261,33 +289,52 @@ def adaptive_sub(w, me: str, memo: dict) -> np.ndarray:
     contact = (not e.dead) and w.can_see(me, en)
     if contact:
         memo["cls"] = e.ship_class
+        memo["missile_foe"] = missile_ship(e)
         memo["seen"] = (e.x, e.y)
-    # a swarm is never safe on the surface (wpd's 10-boat waves): with more
-    # than two enemies afloat (a convoy / wave is known to be out there) it
-    # stays a torpedo sub
-    foes_n = sum(1 for o in w.ships.values() if o.team != s.team and not o.dead)
-    if foes_n > 2:
-        memo["swarm"] = True          # once a swarm, always careful (waves respawn)
-    safe = memo.get("cls") in SURFACE_SAFE and not memo.get("swarm")
-    if not safe:
-        a = torpedo_sub(w, me, memo) if contact else None
-        if a is not None:
-            return a
     if not contact:
         tx, ty = search_target(w, me, memo)
         thr, turn = _steer(s, tx, ty, stop_r=10.0)
-        dive = 0 if safe else 1
+        dive = 1 if memo.get("missile_foe", True) else 0
         return np.array([2, turn, 1, 0, dive] + [0] * (n - 5), dtype=np.int64)
-    # safe enemy in contact: surface, stand off, missiles (+ torpedoes)
-    d = math.hypot(e.x - s.x, e.y - s.y)
-    away = math.atan2(s.y - e.y, s.x - e.x)
-    if d < SUB_STANDOFF - 60.0:              # too close: open the range
+    known = [o for k, o in w.ships.items()
+             if o.team != s.team and not o.dead and w.can_see(me, k)]
+    if any(missile_ship(o) for o in known):
+        a = torpedo_sub(w, me, memo)
+        if a is not None:
+            return a
+
+    def margin(o):
+        return math.hypot(o.x - s.x, o.y - s.y) - threat_range(w, o)
+
+    danger = min(known, key=margin)
+    if margin(danger) < SUB_MARGIN * 0.5 and not s.surfaced_steady:
+        # someone could see / hit her on the surface: stay down, open the
+        # range from the closest threat, torpedo whatever bears
+        a = torpedo_sub(w, me, memo)
+        away = math.atan2(s.y - danger.y, s.x - danger.x)
         tx, ty = s.x + 150.0 * math.cos(away), s.y + 150.0 * math.sin(away)
-    elif d > SUB_STANDOFF + 120.0:           # too far: close in
+        m = cfg.map_size
+        tx, ty = min(max(tx, 40.0), m - 40.0), min(max(ty, 40.0), m - 40.0)
+        thr, turn = _steer(s, tx, ty, stop_r=10.0)
+        if a is None:
+            a = np.array([thr, turn, 1, 0, 1] + [0] * (n - 5), dtype=np.int64)
+        else:
+            a = a.copy()
+            a[0], a[1], a[4] = thr, turn, 1
+        return a
+    # nobody can see / hit her up here: surface, stand off, missiles (+ torpedoes)
+    stand = max(SUB_MIN_STANDOFF, threat_range(w, e) + SUB_MARGIN)
+    stand = min(stand, s.radar_range - 30.0) if s.radar_range > 0 else stand
+    d = math.hypot(e.x - s.x, e.y - s.y)
+    away = math.atan2(s.y - danger.y, s.x - danger.x) if margin(danger) < SUB_MARGIN \
+        else math.atan2(s.y - e.y, s.x - e.x)
+    if margin(danger) < SUB_MARGIN or d < stand - 40.0:     # open the range
+        tx, ty = s.x + 150.0 * math.cos(away), s.y + 150.0 * math.sin(away)
+    elif d > stand + 80.0:                                   # close in
         tx, ty = e.x, e.y
-    else:                                    # circle at the standoff
-        tx = e.x + SUB_STANDOFF * math.cos(away + 0.5)
-        ty = e.y + SUB_STANDOFF * math.sin(away + 0.5)
+    else:                                                    # circle at the standoff
+        tx = e.x + stand * math.cos(away + 0.5)
+        ty = e.y + stand * math.sin(away + 0.5)
     m = cfg.map_size
     tx, ty = min(max(tx, 40.0), m - 40.0), min(max(ty, 40.0), m - 40.0)
     thr, turn = _steer(s, tx, ty, stop_r=10.0)
@@ -389,8 +436,164 @@ def supply_captain(w, me: str, memo: dict) -> np.ndarray:
     return np.array(a[:n], dtype=np.int64)
 
 
+# ---------------------------------------------------------------------------
+# pirates (骷髅狗号) + the gold freighter (金饭碗号)
+# ---------------------------------------------------------------------------
+PIRATE_STANDOFF = 170.0        # px: broadside range to hold while the prize still fights
+PIRATE_TACK_HOLD = 12.0        # s on a tack before it may go about again
+
+
+def _wrap(a: float) -> float:
+    return math.atan2(math.sin(a), math.cos(a))
+
+
+def pirate_captain_env(env, me: str, memo: dict) -> np.ndarray:
+    """``pirate_captain`` inside ``env``, east-side mirroring pre-applied."""
+    return _mirror_inputs(env, me, pirate_captain(env._world, me, memo))
+
+
+def _sail_course(w, s, want: float, memo: dict) -> float:
+    """The heading to sail for a wanted course: straight there unless that is
+    inside the no-go zone around the wind's eye — then the nearer
+    close-hauled tack (held for PIRATE_TACK_HOLD s, so it doesn't dither)."""
+    cfg = w.cfg
+    off = math.degrees(abs(_wrap(want - w.wind)))
+    if off <= cfg.sail_close_deg:
+        memo.pop("tack", None)
+        return want
+    close = math.radians(cfg.sail_close_deg - 5.0)
+    tacks = (w.wind + close, w.wind - close)
+    tk = memo.get("tack")
+    if tk is not None and w.t - tk[1] < PIRATE_TACK_HOLD:
+        return tacks[tk[0]]
+    i = 0 if abs(_wrap(tacks[0] - want)) <= abs(_wrap(tacks[1] - want)) else 1
+    if tk is None or tk[0] != i:
+        memo["tack"] = (i, w.t)
+    return tacks[i]
+
+
+def pirate_captain(w, me: str, memo: dict) -> np.ndarray:
+    """骷髅狗号's scripted captain: go for the gold freighter first (pirates
+    know where the gold is), else the weakest enemy in sight, else the
+    nearest enemy afloat (submerged subs are out of reach). Use the wind
+    (tack when the course lies in the no-go zone), close to broadside
+    range, turn to bring a LOADED side to bear and fire it (aim with a
+    lead); once the prize is below the boarding threshold, run straight
+    alongside and grapple."""
+    s = w.ships[me]
+    cfg = w.cfg
+    n = len(ACTION_SHAPE)
+    foes = [o for k, o in w.ships.items()
+            if o.team != s.team and not o.dead and not o.submerged]
+    if not foes:
+        tx, ty = search_target(w, me, memo)
+        want = math.atan2(ty - s.y, tx - s.x)
+        head = _sail_course(w, s, want, memo)
+        dh = _wrap(head - s.heading)
+        turn = 0 if dh > 0.06 else (2 if dh < -0.06 else 1)
+        return np.array([2, turn, 1] + [0] * (n - 3), dtype=np.int64)
+
+    def dist(o):
+        return math.hypot(o.x - s.x, o.y - s.y)
+
+    gold = [o for o in foes if o.ship_class == "freighter"]
+    vis = [o for o in foes if dist(o) <= s.sight(cfg)]
+    if gold:
+        t = min(gold, key=dist)
+    elif vis:
+        t = min(vis, key=lambda o: (o.hp / o.max_hp, dist(o)))
+    else:
+        t = min(foes, key=dist)
+    d = dist(t)
+    brg = math.atan2(t.y - s.y, t.x - s.x)
+    board = t.hp < cfg.board_hp_frac * t.max_hp
+    if board or d > PIRATE_STANDOFF + 90.0:
+        lead = min(4.0, d / 20.0)
+        want = math.atan2(t.y + t.vy * lead - s.y, t.x + t.vx * lead - s.x)
+    else:
+        # port beam faces the prize at heading brg - 90, starboard at brg + 90
+        opts = [(0, brg - math.pi / 2.0), (1, brg + math.pi / 2.0)]
+        loaded = [o for o in opts if s.bs_left[o[0]] <= 0.0]
+        pool = loaded or sorted(opts, key=lambda o: s.bs_left[o[0]])[:1]
+        k, want = min(pool, key=lambda o: abs(_wrap(o[1] - s.heading)))
+        if d < PIRATE_STANDOFF - 60.0:           # too close to a fighting ship: open out
+            want = want + (0.35 if k == 0 else -0.35)
+        elif d > PIRATE_STANDOFF + 30.0:         # edge in
+            want = want - (0.35 if k == 0 else -0.35)
+    head = _sail_course(w, s, want, memo)
+    dh = _wrap(head - s.heading)
+    turn = 0 if dh > 0.06 else (2 if dh < -0.06 else 1)
+    # aim the broadside (turret = aim bearing) with a lead for slow round shot
+    sp = s.bs["shell_speed"] if s.bs else 300.0
+    tl = d / sp
+    ax, ay = t.x + t.vx * tl, t.y + t.vy * tl
+    aim_b = math.atan2(ay - s.y, ax - s.x)
+    dt_ = _wrap(aim_b - s.turret)
+    tur = 0 if dt_ > 0.03 else (2 if dt_ < -0.03 else 1)
+    aim_d = math.hypot(ax - s.x, ay - s.y)
+    lv = int(np.argmin([abs(r - aim_d) for r in s.shell_ranges]))
+    fire = 0
+    if s.bs and aim_d <= s.bs["max_range"] + 15.0 and abs(dt_) < 0.12:
+        arc = math.radians(s.bs["arc_deg"])
+        for k, side in ((0, 1.0), (1, -1.0)):
+            if (s.bs_left[k] <= 0.0
+                    and abs(_wrap(s.turret - (s.heading + side * math.pi / 2.0))) <= arc):
+                fire = 1
+    return np.array([2, turn, tur, lv, fire] + [0] * (n - 5), dtype=np.int64)
+
+
+def freighter_captain_env(env, me: str, memo: dict) -> np.ndarray:
+    """金饭碗号: steam for the port zone (escort mode), mirroring pre-applied."""
+    esc = getattr(env, "_escort", None)
+    if esc and esc.get("freighter") == me:
+        x0, y0, x1, y1 = esc["port"]
+        memo["port"] = ((x0 + x1) / 2.0, (y0 + y1) / 2.0)
+    return _mirror_inputs(env, me, freighter_captain(env._world, me, memo))
+
+
+FREIGHTER_DANGER = 260.0       # px: an enemy this close sends the freighter to its escorts
+FREIGHTER_LEAD = 60.0          # px: the most it runs ahead of the leading escort ...
+FREIGHTER_WARY = 600.0         # ... while any enemy is within this (else: full ahead)
+
+
+def freighter_captain(w, me: str, memo: dict) -> np.ndarray:
+    """Full ahead for the port (default: the middle of the far edge) — but
+    with an enemy in sight within FREIGHTER_DANGER px it runs for the
+    nearest escort instead (under its guns) until the threat is gone."""
+    s = w.ships[me]
+    m = w.cfg.map_size
+    tx, ty = memo.get("port", (m - 30.0 if s.x < m / 2.0 else 30.0, m / 2.0))
+    sight = s.sight(w.cfg)
+    threats = [o for o in w.ships.values()
+               if o.team != s.team and not o.dead and not o.submerged
+               and math.hypot(o.x - s.x, o.y - s.y) <= min(FREIGHTER_DANGER, sight)]
+    allies = [o for k, o in w.ships.items()
+              if k != me and o.team == s.team and not o.dead and not o.submerged]
+    thr = 2
+    if threats and allies:
+        o = min(allies, key=lambda o: math.hypot(o.x - s.x, o.y - s.y))
+        if math.hypot(o.x - s.x, o.y - s.y) > 60.0:
+            tx, ty = o.x, o.y
+    elif allies and any(o.team != s.team and not o.dead
+                        and math.hypot(o.x - s.x, o.y - s.y) < FREIGHTER_WARY
+                        for o in w.ships.values()):
+        # convoy: while enemies are about, never get more than FREIGHTER_LEAD
+        # px ahead of the leading escort (along the way to port)
+        ux, uy = tx - s.x, ty - s.y
+        un = math.hypot(ux, uy) or 1.0
+        ux, uy = ux / un, uy / un
+        lead = max((o.x - s.x) * ux + (o.y - s.y) * uy for o in allies)
+        if lead < -FREIGHTER_LEAD:
+            thr = 0 if math.hypot(s.vx, s.vy) > 1.0 else 1
+    want = math.atan2(ty - s.y, tx - s.x)
+    dh = _wrap(want - s.heading)
+    turn = 0 if dh > 0.06 else (2 if dh < -0.06 else 1)
+    return np.array([thr, turn, 1] + [0] * (len(ACTION_SHAPE) - 3), dtype=np.int64)
+
+
 SCRIPTED_BY_CLASS = {"steam": steam_captain_env, "submarine": adaptive_sub_env,
-                     "destroyer": asw_hunter_env, "supply": supply_captain_env}
+                     "destroyer": asw_hunter_env, "supply": supply_captain_env,
+                     "pirate": pirate_captain_env, "freighter": freighter_captain_env}
 
 
 def scripted_env(env, me: str, memo: dict) -> np.ndarray:

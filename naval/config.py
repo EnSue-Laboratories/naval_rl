@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
-from typing import Dict, Tuple
+from typing import Optional, Dict, Tuple
 
 # ---- map / time ---------------------------------------------------------
 MAP_SIZE = 1000.0
@@ -168,6 +168,16 @@ CIWS_SURFACE_SPEED = 850.0     # px/s (~1100 m/s)
 CIWS_SURFACE_SPREAD = 0.02     # rad
 
 # ---- submarine 潜艇 (猫猫号) / nuclear missile 核导弹 ----------------------------
+# ---- sailing (pirates): speed vs angle off the downwind direction -------
+SAIL_FULL_DEG = 100.0          # 0..100 deg off downwind (run / broad reach): full speed
+SAIL_CLOSE_DEG = 140.0         # 100..140: falls off linearly to close-hauled speed
+SAIL_NOGO_DEG = 145.0          # beyond 145 (within 35 deg of the wind's eye): no-go zone
+SAIL_CLOSE_FRAC = 0.30         # close-hauled: 6 kn of a 20 kn ship
+SAIL_NOGO_FRAC = 0.20          # no-go zone: 4 kn (drifting / pinching)
+BOARD_GAP = 30.0               # px between hulls
+BOARD_TIME = 5.0               # s alongside to capture
+BOARD_HP_FRAC = 0.30           # the target must be below 30 % of its max HP
+
 # A submarine dives / surfaces on command; the switch takes DIVE_TIME and
 # counts as surfaced (seen, hittable) until a dive completes. Submerged it is
 # invisible to radar / satellite / eyes and seen only inside an enemy's sonar
@@ -370,6 +380,24 @@ class MatchConfig:
     ciws_surface_damage: float = CIWS_SURFACE_DAMAGE
     ciws_surface_speed: float = CIWS_SURFACE_SPEED
     ciws_surface_spread: float = CIWS_SURFACE_SPREAD
+
+    # ---- pirates (骷髅狗号) + gold freighter escort ---------------------
+    # wind: direction the wind blows TOWARD (rad, world frame); None = drawn
+    # per match (reset option ``wind`` / ``wind_cone`` can pin / bound it).
+    # Sailing ships' top speed follows a polar curve of the angle between
+    # their bow and the downwind direction (see ``sail_factor``).
+    wind_dir: Optional[float] = None
+    sail_full_deg: float = SAIL_FULL_DEG
+    sail_close_deg: float = SAIL_CLOSE_DEG
+    sail_nogo_deg: float = SAIL_NOGO_DEG
+    sail_close_frac: float = SAIL_CLOSE_FRAC
+    sail_nogo_frac: float = SAIL_NOGO_FRAC
+    # boarding: a boarding-capable ship within ``board_gap`` px (hull gap,
+    # centre distance minus two ship radii) of an enemy below
+    # ``board_hp_frac`` of its max HP for ``board_time`` s captures it
+    board_gap: float = BOARD_GAP
+    board_time: float = BOARD_TIME
+    board_hp_frac: float = BOARD_HP_FRAC
 
     islands: Tuple[Tuple[float, float, float], ...] = ()  # (x, y, radius)
     spawn_margin: float = 100.0
