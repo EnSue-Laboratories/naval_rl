@@ -439,6 +439,50 @@ class World:
                 best, key = t_a, k
         return best
 
+    def missile_retarget(self, a: str) -> Tuple[Optional[str], bool]:
+        """Per-missile target pick inside a rippled salvo (multi-target
+        salvos, wpd: 导弹锁定多个目标). With fewer than two lockable enemies
+        it returns (None, False) and the salvo keeps its target (1v1
+        unchanged). Otherwise every missile goes to the locked enemy with the
+        most "unmet need": need = HP x (1.5 if it can intercept, else 1.0),
+        minus the expected damage already inbound from ``a``'s team
+        (missile damage x the chance to get through its interceptors).
+        When every target is already covered it returns (None, True): the
+        rest of the salvo is not fired (no 8 x 150 at a 220-HP boat)."""
+        s = self.ships[a]
+        cfg = self.cfg
+        cands = [t for t in self.ships
+                 if self._lockable(a, t) and not self._too_close(a, t)]
+        if len(cands) < 2:
+            return None, False
+        through = {}
+        for t in cands:
+            ts = self.ships[t]
+            can_int = ts.has_vls and ts.interceptors and not ts.submerged
+            through[t] = (1.0 - cfg.intercept_p) if can_int else 1.0
+        exp = {t: 0.0 for t in cands}
+        for m in self.missiles:
+            if (m.kind == "missile" and m.target in exp
+                    and self.ships[m.owner].team == s.team):
+                exp[m.target] += m.damage * through[m.target]
+        for o in self.ships.values():            # missiles still to come in salvos
+            if (o.team == s.team and o.salvo_left > 0 and o.salvo_target in exp
+                    and o is not s):
+                exp[o.salvo_target] += o.salvo_left * o.missile_damage * through[o.salvo_target]
+        best, key = None, None
+        for t in cands:
+            ts = self.ships[t]
+            factor = 1.5 if through[t] < 1.0 else 1.0
+            need = ts.hp * factor - exp[t]
+            if need <= 0.0:
+                continue
+            k = (-need, math.hypot(ts.x - s.x, ts.y - s.y), t)
+            if key is None or k < key:
+                best, key = t, k
+        if best is None:
+            return None, True
+        return best, False
+
     # ------------------------------------------------------------------
     def step(self, actions: Dict[str, np.ndarray]) -> Dict:
         """Advance one tick. Returns events / damage bookkeeping / new deaths."""
@@ -563,6 +607,15 @@ class World:
                         s.salvo_left = 0             # target gone / lock lost / too close
                                                      # / the submarine dives
                     elif s.salvo_t <= 1e-9:
+                        if s.salvo_n > 1:      # multi-target salvo: re-pick per missile
+                            nt, saturated = self.missile_retarget(a)
+                            if saturated:      # every target covered: stop, refund cells
+                                s.vls_left = max(0.0, s.vls_left
+                                                 - s.vls_per_missile * s.salvo_left)
+                                s.salvo_left = 0
+                                continue
+                            if nt is not None:
+                                tgt = s.salvo_target = nt
                         ts = self.ships[tgt]
                         n = max(1, s.salvo_n)
                         j = n - s.salvo_left

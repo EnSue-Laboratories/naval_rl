@@ -236,3 +236,45 @@ def test_scripted_captains_pick_the_nearest_enemy_in_a_fleet():
     act = scripted_env(env, "f0", {})
     assert act.shape == (N_ACT,)
     assert env._world.nearest_enemy("f0") == "e1"
+
+
+def test_multi_target_salvo_spreads_and_caps_overkill():
+    """wpd: 导弹锁定多个目标 — each rippled missile re-picks the locked enemy
+    with the most unmet need; non-VLS 220-HP boats get ~2 x 150 each, then
+    the salvo stops (cells refunded)."""
+    agents = ["f0", "e0", "e1", "e2"]
+    teams = {"f0": 0, "e0": 1, "e1": 1, "e2": 1}
+    classes = {"f0": "cruiser", "e0": "patrol", "e1": "patrol", "e2": "patrol"}
+    spawns = {"f0": ((200.0, 500.0), 0.0), "e0": ((700.0, 300.0), math.pi),
+              "e1": ((700.0, 500.0), math.pi), "e2": ((700.0, 700.0), math.pi)}
+    cfg = _quiet(salvo_ripple=0.1)
+    env, _ = _fleet(agents, classes, teams, cfg=cfg, spawns=spawns)
+    w = env._world
+    msl8 = np.array([1, 1, 1, 0, 0, 0, 4])          # salvo option 4 -> 8 missiles
+    for k in range(40):
+        acts = {a: HOLD for a in agents}
+        acts["f0"] = msl8 if k == 0 else HOLD
+        env._tick(acts)
+        if w.ships["f0"].salvo_left == 0 and k > 0:
+            break
+    launched = [e["target"] for e in w.event_log if e["type"] == "missile_launch"]
+    assert set(launched) == {"e0", "e1", "e2"}          # spread over all three
+    assert max(launched.count(t) for t in set(launched)) <= 2   # no 8 x 150 at one boat
+    assert len(launched) < 8                             # the rest was not fired
+
+
+def test_single_target_salvo_unchanged():
+    """1v1 / one locked enemy: the whole salvo still goes at it."""
+    agents = ["f0", "e0"]
+    teams = {"f0": 0, "e0": 1}
+    classes = {"f0": "cruiser", "e0": "patrol"}
+    cfg = _quiet(salvo_ripple=0.1)
+    env, _ = _fleet(agents, classes, teams, cfg=cfg,
+                    spawns={"f0": ((200.0, 500.0), 0.0), "e0": ((700.0, 500.0), math.pi)})
+    w = env._world
+    msl4 = np.array([1, 1, 1, 0, 0, 0, 3])          # salvo option 3 -> 4 missiles
+    env._tick({"f0": msl4, "e0": HOLD})
+    for _ in range(10):
+        env._tick({"f0": HOLD, "e0": HOLD})
+    launched = [e["target"] for e in w.event_log if e["type"] == "missile_launch"]
+    assert launched == ["e0"] * 4
