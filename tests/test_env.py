@@ -1791,6 +1791,8 @@ def test_battleship_secondary_auto_fires_one_side():
     sides = {round(-(sh.x - s0.x) * sh_ + (sh.y - s0.y) * ch) > 0 for sh in sec}
     assert len(sides) == 1
     assert all(sh.calibre == 127.0 for sh in sec)
+    from naval.ships import get_class
+    assert get_class("battleship").secondary.max_range == 500.0   # outranges the 76 mm
     # out of range: no secondary fire
     env2 = _bb_env(600.0)
     env2._world.ships["ship_0"].sec_reload_t = 10.0

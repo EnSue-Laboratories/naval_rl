@@ -278,3 +278,37 @@ def test_single_target_salvo_unchanged():
         env._tick({"f0": HOLD, "e0": HOLD})
     launched = [e["target"] for e in w.event_log if e["type"] == "missile_launch"]
     assert launched == ["e0"] * 4
+
+
+def test_fleet_voice_lines_callsigns_one_at_a_time(tmp_path):
+    """wpd: 语音怎么没了 — fleet replays get crew lines with call signs, never
+    two at once."""
+    import json
+    import sys
+    from pathlib import Path
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "viewer"))
+    import sfx
+    agents = ["f0", "f1", "w0", "w1"]
+    teams = {"f0": 0, "f1": 0, "w0": 1, "w1": 1}
+    classes = {"f0": "battleship", "f1": "cruiser", "w0": "patrol", "w1": "patrol"}
+    env = NavalParallelEnv(_quiet(), record_replays=True, replays_dir=str(tmp_path),
+                           agents=agents)
+    env.reset(seed=3, options={"classes": classes, "teams": teams})
+    fire = np.array([1, 1, 1, 2, 1, 0, 0])
+    for _ in range(300):
+        env.step({"f0": fire, "f1": fire, "w0": fire, "w1": fire})
+        if not env.agents:
+            break
+    while env.agents:
+        env.step({})
+    rep = json.loads(Path(env.last_replay_path).read_text())
+    lines = sfx.voice_lines(rep, 2.0)
+    assert lines and all(a in ("f0", "f1") for _, a, _, _, _ in lines)
+    assert all(lbl.split(":")[0] in ("Goz", "Little Goz") for *_, lbl in lines)
+    voices = sfx.load_voices()
+    dt = rep["config"]["dt"]
+    ends = []
+    for i, a, vdir, key, _ in lines:        # no overlap in real (video) time
+        t0 = i * dt / 2.0
+        assert not ends or t0 >= ends[-1] - 1e-6
+        ends.append(t0 + sfx._voice_len(voices, vdir, key))

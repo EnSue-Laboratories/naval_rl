@@ -238,7 +238,25 @@ LINE_TEXT = {
     "splash_one": "Splash one!",
     "taunt_hit": "Is that all you've got?", "nice_try": "Nice try!",
     "just_scratch": "Just a scratch!", "gg_easy": "GG, easy.",
+    "wave_cleared": "Wave cleared!", "nuke_warn": "Nuclear launch detected!",
 }
+
+# fleet mode (wpd: 语音怎么没了): every ship of the defending fleet talks with
+# its own voice, a call sign first ("Goz: Fire!"); one line at a time
+FLEET_VOICE = {"battleship": "blue", "cruiser": "red", "destroyer": "corgi",
+               "supply": "kibble", "submarine": "kitty"}
+CALLSIGN = {"battleship": "Goz", "cruiser": "Little Goz", "destroyer": "Corgi",
+            "supply": "Kibble", "submarine": "Kitty"}
+FLEET_PRIORITY = {"nuke_warn": 10, "abandon": 9, "wave_cleared": 8, "magazine": 8,
+                  "torpedo_warn": 7, "vampire": 7, "hit_taken": 6, "critical": 6,
+                  "on_fire": 5, "flooding": 5, "splash_one": 5, "nice_try": 4,
+                  "enemy_sunk": 4, "gg_easy": 4, "just_scratch": 4, "taunt_hit": 3,
+                  "engine": 3, "rudder": 3, "turret": 3, "radar": 3,
+                  "spotted": 2, "missile_away": 2, "torpedo_away": 2, "fire": 1}
+FLEET_LINE_GAP = 0.4    # real seconds of silence between two fleet lines
+FLEET_ROUTINE_GAP = 1.5  # extra real seconds before a routine line (priority <= 2)
+FLEET_REPEAT = {"fire": 20.0, "missile_away": 10.0, "torpedo_away": 10.0,
+                "hit_taken": 8.0, "taunt_hit": 8.0, "enemy_sunk": 4.0}  # game s per ship
 
 
 def _read_wav(path: Path) -> np.ndarray:
@@ -249,9 +267,9 @@ def _read_wav(path: Path) -> np.ndarray:
 
 def load_voices() -> Dict[Tuple[str, str], np.ndarray]:
     out = {}
-    for side in ("blue", "red"):
-        for f in sorted((VOICE_DIR / side).glob("*.wav")):
-            out[(side, f.stem)] = _read_wav(f)
+    for d in sorted(p for p in VOICE_DIR.iterdir() if p.is_dir()):
+        for f in sorted(d.glob("*.wav")):
+            out[(d.name, f.stem)] = _read_wav(f)
     return out
 
 
@@ -372,16 +390,212 @@ def voice_schedule(replay: dict) -> List[Tuple[int, str, str]]:
     return out
 
 
+def is_fleet(replay: dict) -> bool:
+    return set((replay.get("agents") or {"ship_0": 1, "ship_1": 1})) != {"ship_0", "ship_1"}
+
+
+def fleet_team(replay: dict) -> int:
+    agents = replay.get("agents") or {}
+    teams = sorted({int(v.get("team", 0)) for v in agents.values()})
+    wv = replay.get("waves") or {}
+    if wv:
+        return next((t for t in teams if t != wv.get("team")), teams[0] if teams else 0)
+    return teams[0] if teams else 0
+
+
+def _voice_len(voices, vdir, key) -> float:
+    a = voices.get((vdir, "callsign"))
+    b = voices.get((vdir, key))
+    return ((len(a) if a is not None else 0) + (len(b) if b is not None else SR)) / SR
+
+
+def fleet_voice_schedule(replay: dict, speed: float = 1.0, voices=None
+                         ) -> List[Tuple[int, str, str]]:
+    """[(tick, agent, line)] for a fleet replay: only the defending fleet's
+    ships talk (call sign + line), at most ONE line at a time (real-time
+    length of the clip at playback ``speed``), the most important candidate
+    first; urgent lines (priority >= 7) wait up to ~3 game s for a free slot,
+    routine ones are dropped."""
+    voices = voices if voices is not None else load_voices()
+    dt = float(replay["config"].get("dt") or 0.1)
+    agents = replay.get("agents") or {}
+    team = fleet_team(replay)
+    fleet = {a for a, v in agents.items()
+             if int(v.get("team", 0)) == team and v.get("class") in FLEET_VOICE}
+    if not fleet:
+        return []
+    max_hp = {a: float(agents[a]["stats"].get("max_hp", 1.0)) or 1.0 for a in agents}
+    cfg = replay["config"]
+    visual = float(cfg.get("visual_range", 200.0))
+    eye = float(cfg.get("torpedo_detect", 100.0))
+
+    def sight(a, ship):
+        st = agents[a]["stats"]
+        if st.get("satellite"):
+            return math.inf
+        r = float(st.get("radar_range", 0.0) or 0.0)
+        tel = float(st.get("telescope", 0.0) or 0.0)
+        return max(r, visual, tel)
+
+    cands: Dict[int, List[Tuple[int, str, str]]] = {}
+
+    def add(i, a, key):
+        if a in fleet:
+            cands.setdefault(i, []).append((FLEET_PRIORITY.get(key, 0), a, key))
+
+    warned, raid, low, scratched, spotted = set(), {}, set(), set(), False
+    for i, tk in enumerate(replay["ticks"]):
+        ships = {s["agent"]: s for s in tk["ships"]}
+        live = [a for a in fleet if a in ships and not ships[a]["dead"]]
+        foes = [s for a, s in ships.items()
+                if not s["dead"] and int(agents.get(a, {}).get("team", 0)) != team]
+        if not spotted and live and foes:
+            for a in live:
+                me = ships[a]
+                if any(math.hypot(f["x"] - me["x"], f["y"] - me["y"]) <= sight(a, me)
+                       for f in foes):
+                    add(i, a, "spotted")
+                    spotted = True
+                    break
+        for tp in tk.get("torpedoes", []):
+            for a in live:
+                me = ships[a]
+                if tp["owner"] in fleet or (tp["id"], a) in warned:
+                    continue
+                det = max(eye, float(agents[a]["stats"].get("sonar_range", 0.0) or 0.0))
+                if math.hypot(tp["x"] - me["x"], tp["y"] - me["y"]) <= det:
+                    warned.add((tp["id"], a))
+                    add(i, a, "torpedo_warn")
+        for a in live:
+            me = ships[a]
+            now = any(m.get("kind") == "missile" and m["owner"] not in fleet
+                      and math.hypot(m["x"] - me["x"], m["y"] - me["y"]) <= sight(a, me)
+                      for m in tk.get("missiles", []))
+            if now and not raid.get(a):
+                add(i, a, "vampire")
+            raid[a] = now
+            frac = me["hp"] / max_hp[a]
+            if frac < 0.25 and a not in low:
+                low.add(a)
+                add(i, a, "critical")
+            if frac < 0.40 and a not in scratched:
+                scratched.add(a)
+                add(i, a, "just_scratch")
+        for e in tk.get("events", []):
+            t = e["type"]
+            ag = e.get("agent")
+            if t == "fire" and "battery" not in e:
+                add(i, ag, "fire")
+            elif t == "hit":
+                on = e.get("on")
+                if on in fleet and e.get("damage", 0.0) >= 0.025 * max_hp.get(on, 1.0):
+                    s_ = ships.get(on)
+                    big = s_ is not None and s_["hp"] / max_hp[on] > 0.5
+                    add(i, on, "taunt_hit" if big and (i // 7) % 2 else "hit_taken")
+            elif t == "ignite":
+                add(i, ag, "on_fire")
+            elif t == "part_damage":
+                add(i, ag, e["part"] if e["part"] in FLEET_PRIORITY else "engine")
+            elif t == "detonation" and e.get("by") in fleet:
+                add(i, e["by"], "magazine")
+            elif t == "torpedo_launch":
+                add(i, ag, "torpedo_away")
+            elif t == "missile_launch":
+                add(i, ag, "missile_away")
+            elif t == "intercept_kill":
+                add(i, ag, "splash_one" if (i // 11) % 2 else "nice_try")
+            elif t == "ciws_kill":
+                add(i, ag, "nice_try")
+            elif t == "sink":
+                if ag in fleet:
+                    add(i, ag, "abandon")
+                elif e.get("by") in fleet:
+                    by = e["by"]
+                    s_ = ships.get(by)
+                    gg = s_ is not None and s_["hp"] / max_hp[by] > 0.8
+                    add(i, by, "gg_easy" if gg and (i // 13) % 3 == 0 else "enemy_sunk")
+            elif t in ("nuke_warning",):
+                for a in live:          # the first fleet ship calls it
+                    add(i, a, "nuke_warn")
+                    break
+            elif t == "wave":
+                lead = sorted(live, key=lambda a: list(FLEET_VOICE).index(
+                    agents[a]["class"]))
+                if lead:
+                    add(i, lead[0], "wave_cleared")
+    res = replay.get("result") or {}
+    if res.get("winner") == f"team_{team}" and replay["ticks"]:
+        i = len(replay["ticks"]) - 1
+        ships = {s["agent"]: s for s in replay["ticks"][-1]["ships"]}
+        live = sorted((a for a in fleet if a in ships and not ships[a]["dead"]),
+                      key=lambda a: list(FLEET_VOICE).index(agents[a]["class"]))
+        if live:
+            add(i, live[0], "wave_cleared")
+    out = []
+    free_at = -1e9                      # real (video) time the speaker is free
+    pending = []                        # urgent lines waiting: (prio, tick_expire, agent, key)
+    said = {}                           # (agent, key) -> game time last said
+    for i in range(len(replay["ticks"])):
+        now = i * dt / speed
+        tg = i * dt
+        cs = [c for c in cands.get(i, [])
+              if tg - said.get((c[1], c[2]), -1e9) >= FLEET_REPEAT.get(c[2], 0.0)]
+        pending = [p for p in pending if i <= p[1]]
+        for c in cs:
+            if c[0] >= 7:
+                pending.append((c[0], i + int(8.0 / dt), c[1], c[2]))
+        if now < free_at:
+            continue
+        pick = None
+        if pending:
+            pending.sort(key=lambda p: (-p[0], p[1]))
+            _, _, a_, k_ = pending.pop(0)
+            pick = (a_, k_)
+        elif cs:
+            best = max(cs)
+            if best[0] > 2 or now >= free_at + FLEET_ROUTINE_GAP:
+                pick = (best[1], best[2])
+        if pick is None:
+            continue
+        a, key = pick
+        out.append((i, a, key))
+        said[(a, key)] = tg
+        free_at = now + _voice_len(voices, FLEET_VOICE[agents[a]["class"]], key) + FLEET_LINE_GAP
+    return out
+
+
+def voice_lines(replay: dict, speed: float = 1.0, voices=None):
+    """[(tick, agent, voice dir, key, label)] for 1v1 and fleet replays;
+    ``label`` is the subtitle (fleet: with the call sign)."""
+    if not is_fleet(replay):
+        side_agent = {"blue": "ship_0", "red": "ship_1"}
+        return [(i, side_agent[side], side, key, LINE_TEXT.get(key, key))
+                for i, side, key in voice_schedule(replay)]
+    agents = replay.get("agents") or {}
+    out = []
+    for i, a, key in fleet_voice_schedule(replay, speed, voices):
+        cl = agents[a]["class"]
+        out.append((i, a, FLEET_VOICE[cl], key, f"{CALLSIGN[cl]}: {LINE_TEXT.get(key, key)}"))
+    return out
+
+
 def voice_track(replay: dict, speed: float, voices=None, extra_s: float = 0.0) -> np.ndarray:
     voices = voices or load_voices()
     dt = float(replay["config"].get("dt") or 0.1)
     dur = len(replay["ticks"]) * dt / speed + extra_s + 4.0
     out = np.zeros(int(dur * SR) + 1, dtype=np.float32)
-    for i, side, key in voice_schedule(replay):
-        snd = voices.get((side, key))
+    fleet = is_fleet(replay)
+    for i, agent, vdir, key, _ in voice_lines(replay, speed, voices):
+        parts = []
+        if fleet and (vdir, "callsign") in voices:
+            parts.append(voices[(vdir, "callsign")])
+            parts.append(np.zeros(int(0.08 * SR), dtype=np.float32))
+        snd = voices.get((vdir, key))
         if snd is None:
             continue
+        parts.append(snd)
+        clip = np.concatenate(parts)
         a = int(i * dt / speed * SR)
-        b = min(len(out), a + len(snd))
-        out[a:b] += 1.3 * snd[:b - a]
+        b = min(len(out), a + len(clip))
+        out[a:b] += 1.3 * clip[:b - a]
     return out

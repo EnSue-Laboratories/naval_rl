@@ -355,6 +355,7 @@ BATTLESHIP = ShipClass(
         name="127mm",
         # 4 twin 127 mm, 2 per side, amidships
         mounts=((8.0, 10.0), (-6.0, 10.0), (8.0, -10.0), (-6.0, -10.0)),
+        max_range=500.0,          # wpd: 副炮射程不够长 (was 350; 76 mm swarms reach 450)
     ),
     radar_range=800.0,            # big radar with lock boxes, not the whole map
     torpedo_tubes=(90.0, -90.0),  # 2 launchers, one per beam (anti-sub later)

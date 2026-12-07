@@ -195,13 +195,97 @@ def asw_hunter(w, me: str, memo: dict) -> np.ndarray:
     return np.array(a[:n], dtype=np.int64)
 
 
+def supply_captain_env(env, me: str, memo: dict) -> np.ndarray:
+    """``supply_captain`` inside ``env``, east-side mirroring pre-applied."""
+    a = supply_captain(env._world, me, memo)
+    if env._mirror.get(me):
+        a = a.copy()
+        a[1] = 2 - a[1]
+        a[2] = 2 - a[2]
+    return a
+
+
+def _steer(s, tx: float, ty: float, stop_r: float = 35.0):
+    """(throttle, turn) to go to (tx, ty) and stop near it."""
+    d = math.hypot(tx - s.x, ty - s.y)
+    want = math.atan2(ty - s.y, tx - s.x)
+    dh = (want - s.heading + math.pi) % (2 * math.pi) - math.pi
+    turn = 0 if dh > 0.08 else (2 if dh < -0.08 else 1)
+    spd = math.hypot(s.vx, s.vy)
+    if d < stop_r:
+        thr = 0 if spd > 2.0 else 1
+    elif abs(dh) > 2.0 and d < 150.0:
+        thr = 0                                  # turn on the spot-ish first
+    else:
+        thr = 2 if (d > 80.0 or spd < 6.0) else 1
+    return thr, turn
+
+
+def supply_captain(w, me: str, memo: dict) -> np.ndarray:
+    """狗粮袋子号's scripted captain (wpd: 补给船还乱跑): keep station ~100 px
+    behind the fleet centroid on the side away from the enemies, go to the
+    most-damaged ally (stopping ~70 px from it, on its far side) while it
+    needs healing, never get closer than 250 px to an enemy, and use the
+    30 mm only in self-defence (enemy within 220 px)."""
+    s = w.ships[me]
+    n = len(ACTION_SHAPE)
+    allies = [o for k, o in w.ships.items() if k != me and not o.dead and o.team == s.team]
+    # enemies the fleet can see (any ally's sight; submerged subs only by sonar)
+    eyes = allies + [s]
+    foes = []
+    for o in w.ships.values():
+        if o.dead or o.team == s.team:
+            continue
+        for e in eyes:
+            r = e.sonar_range if o.submerged else e.sight(w.cfg)
+            if math.hypot(o.x - e.x, o.y - e.y) <= r:
+                foes.append(o)
+                break
+    if allies:
+        cx = sum(o.x for o in allies) / len(allies)
+        cy = sum(o.y for o in allies) / len(allies)
+    else:
+        cx, cy = s.x, s.y
+    if foes:
+        fx = sum(o.x for o in foes) / len(foes)
+        fy = sum(o.y for o in foes) / len(foes)
+        memo["foe_dir"] = (fx - cx, fy - cy)
+    ux, uy = memo.get("foe_dir", (1.0 if s.x < w.cfg.map_size / 2 else -1.0, 0.0))
+    norm = math.hypot(ux, uy) or 1.0
+    ux, uy = ux / norm, uy / norm
+    tx, ty = cx - 100.0 * ux, cy - 100.0 * uy           # station behind the fleet
+    hurt = [o for o in allies if o.hp < 0.95 * o.max_hp
+            and math.hypot(o.x - cx, o.y - cy) < 350.0]
+    if hurt and s.cargo > 0.0:
+        o = min(hurt, key=lambda o: o.hp / o.max_hp)
+        tx, ty = o.x - 70.0 * ux, o.y - 70.0 * uy       # its far side, inside heal range
+    near = min(foes, key=lambda o: math.hypot(o.x - s.x, o.y - s.y), default=None)
+    dnear = math.hypot(near.x - s.x, near.y - s.y) if near is not None else math.inf
+    if dnear < 250.0:                                   # too close: back off
+        ax, ay = s.x - near.x, s.y - near.y
+        an = math.hypot(ax, ay) or 1.0
+        tx, ty = s.x + 150.0 * ax / an, s.y + 150.0 * ay / an
+    m = w.cfg.map_size
+    tx, ty = min(max(tx, 40.0), m - 40.0), min(max(ty, 40.0), m - 40.0)
+    thr, turn = _steer(s, tx, ty)
+    tur, lv, fire = 1, 0, 0
+    if near is not None:
+        want = math.atan2(near.y - s.y, near.x - s.x)
+        dt_ = (want - s.turret + math.pi) % (2 * math.pi) - math.pi
+        tur = 0 if dt_ > 0.03 else (2 if dt_ < -0.03 else 1)
+        lv = int(np.argmin([abs(r - dnear) for r in s.shell_ranges]))
+        fire = 1 if (dnear < 220.0 and abs(dt_) < 0.1 and not near.submerged) else 0
+    a = [thr, turn, tur, lv, fire] + [0] * (n - 5)
+    return np.array(a[:n], dtype=np.int64)
+
+
 SCRIPTED_BY_CLASS = {"steam": steam_captain_env, "submarine": torpedo_sub_env,
-                     "destroyer": asw_hunter_env}
+                     "destroyer": asw_hunter_env, "supply": supply_captain_env}
 
 
 def scripted_env(env, me: str, memo: dict) -> np.ndarray:
     """The scripted captain for ``me``'s ship class (steam captain, torpedo
-    sub, ASW hunter); other classes hold."""
+    sub, ASW hunter, supply captain); other classes hold."""
     fn = SCRIPTED_BY_CLASS.get(env._world.ships[me].ship_class)
     if fn is None:
         return np.array([1, 1, 1] + [0] * (len(ACTION_SHAPE) - 3), dtype=np.int64)

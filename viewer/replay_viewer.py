@@ -108,13 +108,8 @@ class Viewer:
         self._acc = 0.0
         self.post = 0   # ticks played past the last replay tick (end effects)
         self.show_lines = True
-        self.lines = {}   # tick -> [(side, key)] crew voice lines (subtitles)
-        if sfx is not None:
-            try:
-                for i, side, key in sfx.voice_schedule(replay):
-                    self.lines.setdefault(i, []).append((side, key))
-            except Exception:
-                self.lines = {}
+        self.lines = {}   # tick -> [(agent, label)] crew voice lines (subtitles)
+        self.set_voice_speed(1.0)
         self._font = None
         agents = replay.get("agents", {})
         # fleet mode (more than the 1v1 pair): team colours, wave / kill counters
@@ -165,6 +160,18 @@ class Viewer:
             for m in tk.get("missiles", ()):
                 self.msl_hist.setdefault(m["id"], []).append((i, m["x"], m["y"]))
                 self.msl_kind[m["id"]] = m.get("kind", "missile")
+
+    def set_voice_speed(self, speed: float) -> None:
+        """Crew-line subtitles for playback at ``speed`` (fleet mode: one line
+        at a time, so the schedule depends on the real-time clip lengths)."""
+        self.lines = {}
+        if sfx is None:
+            return
+        try:
+            for i, agent, _vdir, _key, label in sfx.voice_lines(self.replay, speed):
+                self.lines.setdefault(i, []).append((agent, label))
+        except Exception:
+            self.lines = {}
 
     def _col(self, agent, default=(200, 200, 200)):
         """Ship / owner colour: 1v1 blue / red, fleet mode a team shade."""
@@ -1376,26 +1383,26 @@ class Viewer:
         dt_cfg = float(self.cfg.get("dt") or 0.1)
         life = int(LINE_SECONDS / dt_cfg)
         ships = {s["agent"]: s for s in self.ticks[self.i]["ships"]}
-        side_agent = {"blue": "ship_0", "red": "ship_1"}
         latest = {}
         for j in range(max(0, self._vi - life + 1), self.i + 1):
-            for side, key in self.lines.get(j, []):
-                latest[side] = (j, key)
-        for side, (j, key) in latest.items():
-            s = ships.get(side_agent[side])
+            for agent, label in self.lines.get(j, []):
+                latest[agent] = (j, label)
+        for agent, (j, txt) in latest.items():
+            s = ships.get(agent)
             if s is None:
                 continue
+            right = (agent == "ship_0" if not self.fleet
+                     else self.team_of.get(agent, 0) == self.fleet_team)
             age = (self._vi - j) / life
             x, y = P(s["x"], s["y"])
-            txt = sfx.LINE_TEXT.get(key, key)
             img = self._font.render(txt, True, (15, 20, 28))
             w_, h_ = img.get_width() + 12, img.get_height() + 8
-            bx = int(x + 26) if side == "blue" else int(x - 26 - w_)
+            bx = int(x + 26) if right else int(x - 26 - w_)
             if bx < 4 or bx + w_ > WIN_W - 4:      # near the map edge: flip to the other side
-                bx = int(x - 26 - w_) if side == "blue" else int(x + 26)
+                bx = int(x - 26 - w_) if right else int(x + 26)
             bx = min(max(bx, 4), WIN_W - w_ - 4)
             by = max(26, int(y - 70))
-            col = AGENT_COLORS[side_agent[side]]
+            col = self._col(agent)
             a = int(255 * (1 - max(0.0, age - 0.7) / 0.3))
             # draw the bubble opaque, then fade the whole thing (fading the
             # text surface separately left an empty grey box)
@@ -1595,6 +1602,7 @@ def render_mp4(replay: dict, out: str, speed: float = 3.0, fps: int = 30,
     pygame.init()
     screen = pygame.display.set_mode((WIN_W, WIN_H))
     v = Viewer(replay)
+    v.set_voice_speed(speed)
     scale = min(WIN_W, WIN_H) / float(replay["config"]["map_size"])
     step = speed / (fps * float(replay["config"].get("dt") or 0.1))
     audio = []
@@ -1653,9 +1661,11 @@ def main() -> None:
         render_mp4(replay, args.mp4, args.speed, mute=args.mute)
         return
     sounds, voices, schedule = {}, {}, {}
+    fleet_mode = False
     if sfx is not None and not args.mute:
-        for i, side, key in sfx.voice_schedule(replay):
-            schedule.setdefault(i, []).append((side, key))
+        fleet_mode = sfx.is_fleet(replay)
+        for i, _agent, vdir, key, _label in sfx.voice_lines(replay, 1.0):
+            schedule.setdefault(i, []).append((vdir, key))
         try:   # mono 16-bit at the synth rate
             pygame.mixer.pre_init(sfx.SR, -16, 1, 512)
             pygame.mixer.init()
@@ -1716,9 +1726,15 @@ def main() -> None:
             for nm in names:     # at most one of each per frame
                 sounds[nm].play()
             for j in range(before + 1, viewer.i + 1):
-                for side, key in schedule.get(j, []):
-                    if (side, key) in voices:
-                        voices[(side, key)].play()
+                for vdir, key in schedule.get(j, []):
+                    if (vdir, key) not in voices:
+                        continue
+                    if fleet_mode and (vdir, "callsign") in voices:
+                        ch = voices[(vdir, "callsign")].play()   # "Goz:" then the line
+                        if ch is not None:
+                            ch.queue(voices[(vdir, key)])
+                            continue
+                    voices[(vdir, key)].play()
         viewer.draw(screen, scale)
         pygame.display.flip()
         frames += 1
