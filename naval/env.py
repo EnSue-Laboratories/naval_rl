@@ -359,9 +359,18 @@ class NavalParallelEnv(ParallelEnv):
         rewards: Dict[str, float] = {}
         for a in self.possible_agents:
             if cfg.shaping:
-                rewards[a] = cfg.hit_reward_per_damage * (
-                    res["damage_dealt"][a] - res["damage_taken"][a]
-                )
+                if cfg.shaping_norm == "hp":
+                    me = self._world.ships[a]
+                    foes = [s for k, s in self._world.ships.items()
+                            if k != a and s.team != me.team]
+                    foe_hp = max(1.0, max((s.max_hp for s in foes), default=1.0))
+                    rewards[a] = cfg.shaping_hp_scale * (
+                        res["damage_dealt"][a] / foe_hp
+                        - res["damage_taken"][a] / max(1.0, me.max_hp))
+                else:
+                    rewards[a] = cfg.hit_reward_per_damage * (
+                        res["damage_dealt"][a] - res["damage_taken"][a]
+                    )
                 for ev in res["events"]:
                     md = ev.get("miss_dist")
                     if (ev["type"] == "miss" and ev["agent"] == a and md is not None

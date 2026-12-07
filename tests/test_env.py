@@ -2112,3 +2112,32 @@ def test_submarine_mirror_symmetry_of_new_fields():
         obs, *_ = env.step({"ship_0": SUB_NUKE, "ship_1": SUB_NUKE})
         assert np.allclose(obs["ship_0"], obs["ship_1"], atol=1e-5)
         assert obs["ship_0"][_SUB_BASE + 3] == 1.0 and obs["ship_0"][_SUB_BASE + 4] > 0.0
+
+
+def test_shaping_norm_hp_scales_damage_by_max_hp():
+    """--shaping-norm hp: dealing X damage to a ship with max HP M gives
+    shaping_hp_scale * X / M (raw mode keeps hit_reward_per_damage * X)."""
+    from naval.config import MatchConfig
+    for norm in ("raw", "hp"):
+        cfg = MatchConfig(fire_chance=0.0, detonation_chance=0.0, part_damage=False,
+                          near_miss_reward=0.0, aim_reward=0.0, shaping_norm=norm,
+                          shaping_hp_scale=10.0)
+        env = NavalParallelEnv(cfg, record_replays=False)
+        env.reset(seed=0, options={"classes": {"ship_0": "patrol", "ship_1": "steam"}})
+        w = env._world
+        orig = w.step
+
+        def fake(acts, orig=orig):
+            res = orig(acts)
+            res["damage_dealt"]["ship_0"] += 1000.0
+            res["damage_taken"]["ship_1"] += 1000.0
+            return res
+        w.step = fake
+        hold = np.array([1, 1, 1, 0, 0, 0, 0])
+        _, r, *_ = env.step({"ship_0": hold, "ship_1": hold})
+        if norm == "raw":
+            assert r["ship_0"] == pytest.approx(cfg.hit_reward_per_damage * 1000.0, abs=1e-6)
+        else:
+            assert r["ship_0"] == pytest.approx(10.0 * 1000.0 / 10000.0, abs=1e-6)   # steam 10000 HP
+            p0 = w.ships["ship_0"].max_hp
+            assert r["ship_1"] == pytest.approx(-10.0 * 1000.0 / 10000.0, abs=1e-6)

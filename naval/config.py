@@ -252,6 +252,12 @@ class MatchConfig:
     approach_reward: float = APPROACH_REWARD
     engage_dist: float = ENGAGE_DIST
     shaping: bool = True  # False = pure win/lose terminal reward only
+    # damage shaping scale: "raw" = hit_reward_per_damage x HP (old default);
+    # "hp" = shaping_hp_scale x (dealt / enemy max HP - taken / own max HP), so a
+    # full kill is worth ~shaping_hp_scale whatever the hulls (10000 HP steam
+    # ship, 600 HP sub) and big hulls no longer drown the win reward.
+    shaping_norm: str = "raw"
+    shaping_hp_scale: float = 10.0
     timeout_hp_win: bool = False  # False: only a sink wins, timeout = draw.
                                   # True: on timeout the higher HP ratio wins.
     action_repeat: int = 1  # env.step() repeats an action this many ticks (decision rate)
