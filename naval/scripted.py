@@ -34,9 +34,7 @@ def steam_captain(w, me: str, memo: dict) -> np.ndarray:
         memo["seen"] = (e.x, e.y)
         tx, ty = e.x + e.vx * d / s.shell_speed, e.y + e.vy * d / s.shell_speed
     else:
-        tx, ty = memo.get("seen", (w.cfg.map_size / 2.0, w.cfg.map_size / 2.0))
-        if math.hypot(tx - s.x, ty - s.y) < 30.0:
-            memo.pop("seen", None)
+        tx, ty = search_target(w, me, memo)
         want = math.atan2(ty - s.y, tx - s.x)
         dh = (want - s.heading + math.pi) % (2 * math.pi) - math.pi
         turn = 0 if dh > 0.05 else (2 if dh < -0.05 else 1)
@@ -81,9 +79,7 @@ def torpedo_sub(w, me: str, memo: dict) -> np.ndarray:
         tx, ty = e.x + e.vx * t, e.y + e.vy * t
         contact = True
     else:
-        tx, ty = memo.get("seen", (w.cfg.map_size / 2.0, w.cfg.map_size / 2.0))
-        if math.hypot(tx - s.x, ty - s.y) < 30.0:
-            memo.pop("seen", None)
+        tx, ty = search_target(w, me, memo)
         contact = False
     want = math.atan2(ty - s.y, tx - s.x)
     dh = (want - s.heading + math.pi) % (2 * math.pi) - math.pi
@@ -128,9 +124,7 @@ def asw_hunter(w, me: str, memo: dict) -> np.ndarray:
         memo["seen_t"] = w.t
         tx, ty = e.x, e.y
     else:
-        tx, ty = memo.get("seen", (cfg.map_size / 2.0, cfg.map_size / 2.0))
-        if math.hypot(tx - s.x, ty - s.y) < 30.0:
-            memo.pop("seen", None)
+        tx, ty = search_target(w, me, memo)
     d = math.hypot(tx - s.x, ty - s.y)
     bearing = math.atan2(ty - s.y, tx - s.x)
 
@@ -193,6 +187,115 @@ def asw_hunter(w, me: str, memo: dict) -> np.ndarray:
         cmd = 1                         # nothing heard lately: active ping
     a = [thr, turn, tur, lv, fire, launch, cmd] + [0] * (n - 7)
     return np.array(a[:n], dtype=np.int64)
+
+
+# ---------------------------------------------------------------------------
+# search (wpd: 附近没敌人就去找): a memo-based sweep over unvisited cells
+# ---------------------------------------------------------------------------
+SEARCH_CELLS = 6
+
+
+def search_target(w, me: str, memo: dict):
+    """Where to go when nothing is in contact: the last place the enemy was
+    seen (once), else the nearest map cell (SEARCH_CELLS^2 grid) this ship
+    has not passed through yet, else the map centre."""
+    s = w.ships[me]
+    m = w.cfg.map_size
+    cell = m / SEARCH_CELLS
+    grid = memo.setdefault("visited", set())
+    grid.add((min(SEARCH_CELLS - 1, int(s.x / cell)), min(SEARCH_CELLS - 1, int(s.y / cell))))
+    if "seen" in memo:
+        tx, ty = memo["seen"]
+        if math.hypot(tx - s.x, ty - s.y) >= 40.0:
+            return tx, ty
+        memo.pop("seen", None)
+    free = [(i, j) for i in range(SEARCH_CELLS) for j in range(SEARCH_CELLS)
+            if (i, j) not in grid]
+    if not free:
+        grid.clear()
+        return m / 2.0, m / 2.0
+    i, j = min(free, key=lambda c: math.hypot((c[0] + 0.5) * cell - s.x,
+                                              (c[1] + 0.5) * cell - s.y))
+    return (i + 0.5) * cell, (j + 0.5) * cell
+
+
+def _mirror_inputs(env, me, a):
+    if env._mirror.get(me):
+        a = a.copy()
+        a[1] = 2 - a[1]
+        a[2] = 2 - a[2]
+    return a
+
+
+# classes a surfaced submarine can fight with missiles: no interceptors and
+# no missiles of their own (wpd: 猫猫号对付柯基号的时候可以上浮呀)
+SURFACE_SAFE = {"patrol", "supply", "steam", "target", "destroyer"}
+SUB_STANDOFF = 520.0           # px: beyond the 300 px missile minimum range and most guns
+
+
+def adaptive_sub_env(env, me: str, memo: dict) -> np.ndarray:
+    """``adaptive_sub`` inside ``env``, east-side mirroring pre-applied."""
+    return _mirror_inputs(env, me, adaptive_sub(env._world, me, memo))
+
+
+def adaptive_sub(w, me: str, memo: dict) -> np.ndarray:
+    """猫猫号 that picks its fight by what it is fighting: against ships with
+    missiles + interceptors (battleship, cruiser) it is the torpedo sub
+    (stays submerged); against everything else it surfaces, keeps ~520 px
+    off and fires missile salvos sized to the target's HP (no interceptors
+    to beat), plus torpedoes when they bear. With no contact it sweeps
+    the map (search_target), surfaced if the last enemy it identified was
+    a safe one (radar 700 finds more), submerged otherwise."""
+    s = w.ships[me]
+    en = w.nearest_enemy(me)
+    e = w.ships[en]
+    cfg = w.cfg
+    n = len(ACTION_SHAPE)
+    contact = (not e.dead) and w.can_see(me, en)
+    if contact:
+        memo["cls"] = e.ship_class
+        memo["seen"] = (e.x, e.y)
+    # a swarm is never safe on the surface (wpd's 10-boat waves): with more
+    # than two enemies afloat (a convoy / wave is known to be out there) it
+    # stays a torpedo sub
+    foes_n = sum(1 for o in w.ships.values() if o.team != s.team and not o.dead)
+    if foes_n > 2:
+        memo["swarm"] = True          # once a swarm, always careful (waves respawn)
+    safe = memo.get("cls") in SURFACE_SAFE and not memo.get("swarm")
+    if not safe:
+        a = torpedo_sub(w, me, memo) if contact else None
+        if a is not None:
+            return a
+    if not contact:
+        tx, ty = search_target(w, me, memo)
+        thr, turn = _steer(s, tx, ty, stop_r=10.0)
+        dive = 0 if safe else 1
+        return np.array([2, turn, 1, 0, dive] + [0] * (n - 5), dtype=np.int64)
+    # safe enemy in contact: surface, stand off, missiles (+ torpedoes)
+    d = math.hypot(e.x - s.x, e.y - s.y)
+    away = math.atan2(s.y - e.y, s.x - e.x)
+    if d < SUB_STANDOFF - 60.0:              # too close: open the range
+        tx, ty = s.x + 150.0 * math.cos(away), s.y + 150.0 * math.sin(away)
+    elif d > SUB_STANDOFF + 120.0:           # too far: close in
+        tx, ty = e.x, e.y
+    else:                                    # circle at the standoff
+        tx = e.x + SUB_STANDOFF * math.cos(away + 0.5)
+        ty = e.y + SUB_STANDOFF * math.sin(away + 0.5)
+    m = cfg.map_size
+    tx, ty = min(max(tx, 40.0), m - 40.0), min(max(ty, 40.0), m - 40.0)
+    thr, turn = _steer(s, tx, ty, stop_r=10.0)
+    t = d / max(cfg.torpedo_speed, 1e-6)
+    want = math.atan2(e.y + e.vy * t - s.y, e.x + e.vx * t - s.x)
+    dt_ = (want - s.turret + math.pi) % (2 * math.pi) - math.pi
+    tur = 0 if dt_ > 0.03 else (2 if dt_ < -0.03 else 1)
+    msl = 0
+    if s.surfaced_steady:
+        need = max(1, int(math.ceil(max(e.hp, 1.0) / max(s.missile_damage, 1.0))) + 1)
+        opts = list(cfg.salvo_options)
+        k = next((i for i, o in enumerate(opts) if o >= need), len(opts) - 1)
+        msl = k + 1
+    launch = 1 if (d < 600.0 and abs(dt_) < 0.2) else 0
+    return np.array([thr, turn, tur, 0, 0, launch, msl] + [0] * (n - 7), dtype=np.int64)
 
 
 def supply_captain_env(env, me: str, memo: dict) -> np.ndarray:
@@ -279,7 +382,7 @@ def supply_captain(w, me: str, memo: dict) -> np.ndarray:
     return np.array(a[:n], dtype=np.int64)
 
 
-SCRIPTED_BY_CLASS = {"steam": steam_captain_env, "submarine": torpedo_sub_env,
+SCRIPTED_BY_CLASS = {"steam": steam_captain_env, "submarine": adaptive_sub_env,
                      "destroyer": asw_hunter_env, "supply": supply_captain_env}
 
 

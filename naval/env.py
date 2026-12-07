@@ -93,7 +93,18 @@ _DIM_ASW = 7
 OBS_DIM_V5 = OBS_DIM_V4 + _DIM_ASW   # = 140 (before fleets)
 FLEET_SLOTS = 4          # other ships besides the primary enemy (allies + enemies)
 _DIM_FLEET = 7
-OBS_DIM = OBS_DIM_V5 + FLEET_SLOTS * _DIM_FLEET   # = 168
+OBS_DIM_V6 = OBS_DIM_V5 + FLEET_SLOTS * _DIM_FLEET   # = 168 (before enemy profiles)
+# v7: who is who + search memory (appended; older checkpoints get zero weights)
+PROFILE_CLASSES = ("patrol", "supply", "cruiser", "battleship", "destroyer",
+                   "steam", "submarine", "target")
+_N_CLS = len(PROFILE_CLASSES)
+_DIM_PROFILE = (_N_CLS                      # own class one-hot
+                + _N_CLS + 2                # primary enemy: class one-hot, identified, submerged
+                + 4                         # last known enemy: have, dx, dy, age
+                + 3                         # search: nearest unvisited cell dx, dy, explored share
+                + FLEET_SLOTS * (_N_CLS + 1))   # fleet slots: class one-hot + submerged
+OBS_DIM = OBS_DIM_V6 + _DIM_PROFILE   # = 229
+SEARCH_GRID = 8                       # map split into SEARCH_GRID^2 cells for search memory
 
 OBS_DOC = """\
 index  dim  meaning (normalized, float32)
@@ -160,6 +171,18 @@ index  dim  meaning (normalized, float32)
         first: live allies (always known, data link) and enemies in sight,
         7 dims each: present, is ally, (dx, dy) / radar_range,
         relative velocity / VEL_NORM, HP fraction        (all 0 in a 1v1)
+168:175 own ship class one-hot (PROFILE_CLASSES: patrol, supply, cruiser,
+        battleship, destroyer, steam, submarine, target)
+176:183 primary enemy class one-hot (known once it has been seen this match)
+184     primary enemy identified (seen at least once)               [0, 1]
+185     primary enemy is submerged right now (and detected)          [0, 1]
+186     last known enemy position available                          [0, 1]
+187:188 last known enemy position (dx, dy) / radar_range (0 without one)
+189     age of that sighting / 60 s, clipped to 1
+190:191 search: nearest cell not yet visited (dx, dy) / map_size (0 when all
+        visited); the map is a SEARCH_GRID x SEARCH_GRID grid
+192     share of cells visited so far                                [0, 1]
+193:228 fleet slots 140..167 again: class one-hot (8) + submerged flag per slot
 """
 
 OBS_LOW = np.full(OBS_DIM, -3.0, dtype=np.float32)
@@ -214,6 +237,17 @@ _ASW_BASE = OBS_DIM_V4                                     # 133: anti-submarine
 OBS_LOW[_ASW_BASE:_ASW_BASE + 5] = 0.0
 OBS_HIGH[_ASW_BASE:_ASW_BASE + 5] = 1.0
 _FLEET_BASE = OBS_DIM_V5                                   # 140: fleet mode
+_PROF_BASE = OBS_DIM_V6                                    # 168: profiles + search
+_PROF_OWN = _PROF_BASE
+_PROF_ENEMY = _PROF_OWN + _N_CLS                           # 176
+_PROF_LAST = _PROF_ENEMY + _N_CLS + 2                      # 186
+_PROF_SEARCH = _PROF_LAST + 4                              # 190
+_PROF_SLOTS = _PROF_SEARCH + 3                             # 193
+OBS_LOW[_PROF_BASE:OBS_DIM] = 0.0
+OBS_HIGH[_PROF_BASE:OBS_DIM] = 1.0
+OBS_LOW[_PROF_LAST + 1:_PROF_LAST + 3] = -3.0
+OBS_HIGH[_PROF_LAST + 1:_PROF_LAST + 3] = 3.0
+OBS_LOW[_PROF_SEARCH:_PROF_SEARCH + 2] = -1.0
 for _k in range(FLEET_SLOTS):
     _b = _FLEET_BASE + _DIM_FLEET * _k
     OBS_LOW[_b:_b + 2] = 0.0
@@ -253,7 +287,16 @@ def _mirror_obs(o: np.ndarray) -> np.ndarray:
         b = _FLEET_BASE + _DIM_FLEET * k
         o[b + 2] = -o[b + 2]          # other ship dx
         o[b + 4] = -o[b + 4]          # other ship relative vx
+    o[_PROF_LAST + 1] = -o[_PROF_LAST + 1]     # last known enemy dx
+    o[_PROF_SEARCH] = -o[_PROF_SEARCH]         # nearest unvisited cell dx
     return o
+
+
+def _class_index(name: str) -> int:
+    try:
+        return PROFILE_CLASSES.index(name)
+    except ValueError:
+        return -1
 
 
 def fleet_spawns(cfg: MatchConfig, agents: List[str], teams: Dict[str, int],
@@ -377,6 +420,10 @@ class NavalParallelEnv(ParallelEnv):
             sp = {a: tuple(options["spawns"][a]) for a in self.possible_agents}
         elif self.possible_agents == ["ship_0", "ship_1"]:
             sp = cfg.spawns()
+            if options.get("gap"):        # per-match spawn gap (training mixes 400 / 800)
+                m = (cfg.map_size - float(options["gap"])) / 2.0
+                sp = {"ship_0": ((m, cfg.map_size / 2.0), 0.0),
+                      "ship_1": ((cfg.map_size - m, cfg.map_size / 2.0), math.pi)}
             if options.get("swap_sides"):
                 sp = {"ship_0": sp["ship_1"], "ship_1": sp["ship_0"]}
         else:
@@ -395,6 +442,13 @@ class NavalParallelEnv(ParallelEnv):
                 s.submerged = True
         self._step_count = 0
         self._last_replay_path = None
+        # who-is-who + search memory (obs v7)
+        self._identified = {a: set() for a in self.possible_agents}
+        self._last_seen = {a: None for a in self.possible_agents}
+        self._visited = {a: np.zeros((SEARCH_GRID, SEARCH_GRID), dtype=bool)
+                         for a in self.possible_agents}
+        self._update_memory()
+        self._world.invalidate()   # tests / callers may edit ships right after reset
         self._setup_waves(options.get("waves"))
         self._metrics = self._new_metrics() if self._fleet_mode() else None
         self.agents = list(self.possible_agents)
@@ -444,6 +498,7 @@ class NavalParallelEnv(ParallelEnv):
                 acts[a] = m
         res = self._world.step(acts)
         cfg = self.cfg
+        new_cells = self._update_memory()
         rewards: Dict[str, float] = {}
         for a in self.possible_agents:
             if cfg.shaping:
@@ -486,6 +541,12 @@ class NavalParallelEnv(ParallelEnv):
                 if cfg.approach_reward:
                     rewards[a] += cfg.approach_reward * (
                         self._approach_potential(a) - pot_before[a])
+                if (cfg.search_reward or cfg.idle_penalty) \
+                        and not self._enemy_in_sight(a):
+                    me = self._world.ships[a]
+                    rewards[a] += cfg.search_reward * new_cells.get(a, 0)
+                    if not me.dead and math.hypot(me.vx, me.vy) < 2.0:
+                        rewards[a] -= cfg.idle_penalty
             else:
                 rewards[a] = 0.0
         self._step_count += 1
@@ -620,6 +681,31 @@ class NavalParallelEnv(ParallelEnv):
         c = max(0.0, math.cos(bearing - s.turret)) ** 8      # sharp: ~0.5 at 24 deg
         r = max(0.0, 1.0 - abs(d - s.shell_ranges[s.range_level]) / 150.0)
         return c * r
+
+    def _update_memory(self) -> Dict[str, int]:
+        """Per agent: mark the current search cell visited, remember the
+        nearest enemy in sight (last known position) and every enemy ever
+        seen (identified). Returns newly visited cells per agent."""
+        w = self._world
+        cell = self.cfg.map_size / SEARCH_GRID
+        fresh = {}
+        for a, s in w.ships.items():
+            if s.dead:
+                continue
+            i = min(SEARCH_GRID - 1, max(0, int(s.x / cell)))
+            j = min(SEARCH_GRID - 1, max(0, int(s.y / cell)))
+            grid = self._visited[a]
+            if not grid[i, j]:
+                grid[i, j] = True
+                fresh[a] = 1
+            e = w.nearest_enemy(a, visible_only=True)
+            if e is not None and not w.ships[e].dead and w.can_see(a, e):
+                t = w.ships[e]
+                self._last_seen[a] = (t.x, t.y, w.t)
+                for k, o in w.ships.items():
+                    if o.team != s.team and not o.dead and w.can_see(a, k):
+                        self._identified[a].add(k)
+        return fresh
 
     def _observe(self, a: str) -> np.ndarray:
         w = self._world
@@ -760,6 +846,42 @@ class NavalParallelEnv(ParallelEnv):
                 o[b + 4] = (t.vx - s.vx) / VEL_NORM
                 o[b + 5] = (t.vy - s.vy) / VEL_NORM
                 o[b + 6] = max(t.hp, 0.0) / t.max_hp
+        # v7: who is who + search memory
+        ci = _class_index(s.ship_class)
+        if ci >= 0:
+            o[_PROF_OWN + ci] = 1.0
+        if enemy in self._identified[a]:
+            ei = _class_index(e.ship_class)
+            if ei >= 0:
+                o[_PROF_ENEMY + ei] = 1.0
+            o[_PROF_ENEMY + _N_CLS] = 1.0
+        if detected and getattr(e, "submerged", False):
+            o[_PROF_ENEMY + _N_CLS + 1] = 1.0
+        ls = self._last_seen[a]
+        if ls is not None:
+            o[_PROF_LAST] = 1.0
+            o[_PROF_LAST + 1] = (ls[0] - s.x) / R
+            o[_PROF_LAST + 2] = (ls[1] - s.y) / R
+            o[_PROF_LAST + 3] = min(1.0, (w.t - ls[2]) / 60.0)
+        grid = self._visited[a]
+        o[_PROF_SEARCH + 2] = float(grid.mean())
+        if not grid.all():
+            cell = cfg.map_size / SEARCH_GRID
+            ii, jj = np.nonzero(~grid)
+            cx = (ii + 0.5) * cell - s.x
+            cy = (jj + 0.5) * cell - s.y
+            k = int(np.argmin(cx * cx + cy * cy))
+            o[_PROF_SEARCH] = cx[k] / cfg.map_size
+            o[_PROF_SEARCH + 1] = cy[k] / cfg.map_size
+        if len(w.ships) > 2:
+            for i, (_, k_, t) in enumerate(others[:FLEET_SLOTS]):
+                b = _PROF_SLOTS + (_N_CLS + 1) * i
+                if t.team == s.team or k_ in self._identified[a]:
+                    ti = _class_index(t.ship_class)
+                    if ti >= 0:
+                        o[b + ti] = 1.0
+                if getattr(t, "submerged", False) and w.can_see(a, k_):
+                    o[b + _N_CLS] = 1.0
         if self._mirror.get(a):
             o = _mirror_obs(o)
         return np.clip(o, OBS_LOW, OBS_HIGH)

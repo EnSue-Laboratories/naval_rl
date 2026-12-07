@@ -286,6 +286,12 @@ class MatchConfig:
     # ship, 600 HP sub) and big hulls no longer drown the win reward.
     shaping_norm: str = "raw"
     shaping_hp_scale: float = 10.0
+    # search shaping (opt-in, wpd: 没敌人时要会找): while no enemy is in sight,
+    # + search_reward for every map cell (SEARCH_GRID x SEARCH_GRID) entered
+    # for the first time this match, and - idle_penalty per tick spent nearly
+    # stopped (< 2 px/s)
+    search_reward: float = 0.0
+    idle_penalty: float = 0.0
     timeout_hp_win: bool = False  # False: only a sink wins, timeout = draw.
                                   # True: on timeout the higher HP ratio wins.
     action_repeat: int = 1  # env.step() repeats an action this many ticks (decision rate)

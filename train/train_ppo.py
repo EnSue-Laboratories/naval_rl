@@ -179,11 +179,17 @@ def load_compatible(model: nn.Module, src: dict, verbose: bool = True):
     return notes
 
 
+GAPS = None   # --gaps: per-match spawn gaps cycled by seed (e.g. 400 / 800)
+
+
 def side_opts(reset_opts, seed):
     """Alternate spawn sides by seed parity: with ship_0 always in the west the
-    policy only learned that side (as ship_1 in the east it circled in place)."""
+    policy only learned that side (as ship_1 in the east it circled in place).
+    With ``--gaps`` the spawn gap also cycles through the given values."""
     opts = dict(reset_opts or {})
     opts["swap_sides"] = bool(seed % 2)
+    if GAPS:
+        opts["gap"] = GAPS[(seed // 2) % len(GAPS)]
     return opts
 
 
@@ -235,6 +241,7 @@ def collect(envs, seed_base, policy, opponent, steps, gamma, lam, static_opp=Fal
     ep_len = np.zeros((n_envs, 2))
     ep_win = np.zeros((n_envs, 2), dtype=int)
     ep_count = np.zeros((n_envs, 2), dtype=int)
+    by_opp = {}                          # opponent class -> [episodes, policy wins, draws]
     side_n = np.zeros(2, dtype=int)      # policy (ship_0) episodes started west / east
     side_win = np.zeros(2, dtype=int)
     shots = np.zeros(2, dtype=int)
@@ -305,6 +312,11 @@ def collect(envs, seed_base, policy, opponent, steps, gamma, lam, static_opp=Fal
                 side = int(bool(env._mirror.get(AGENT_IDS[0])))   # 0 = west, 1 = east
                 side_n[side] += 1
                 side_win[side] += int(winner == AGENT_IDS[0])
+                oc = env._classes.get(AGENT_IDS[1], "?")
+                rec = by_opp.setdefault(oc, [0, 0, 0])
+                rec[0] += 1
+                rec[1] += int(winner == AGENT_IDS[0])
+                rec[2] += int(winner is None)
                 for ev in env._world.event_log:
                     if ev["type"] == "fire":
                         shots[AGENT_IDS.index(ev["agent"])] += 1
@@ -382,6 +394,8 @@ def collect(envs, seed_base, policy, opponent, steps, gamma, lam, static_opp=Fal
         # direction balance: policy win rate by starting side (west = left)
         "policy_win_rate_west": float(side_win[0]) / max(1, int(side_n[0])),
         "policy_win_rate_east": float(side_win[1]) / max(1, int(side_n[1])),
+        "win_by_opp": {k: round(v[1] / max(1, v[0]), 3) for k, v in sorted(by_opp.items())},
+        "draw_by_opp": {k: round(v[2] / max(1, v[0]), 3) for k, v in sorted(by_opp.items())},
         "episodes_west": int(side_n[0]),
         "episodes_east": int(side_n[1]),
         "shots_per_ep_policy": float(shots[0]) / max(1, int(ep_count[:, 0].sum())),
@@ -550,6 +564,12 @@ def main():
                     help="damage shaping: 'raw' = --hit-reward per HP (old); 'hp' = "
                          "--shaping-hp-scale x fraction of max HP dealt / taken")
     ap.add_argument("--shaping-hp-scale", type=float, default=10.0)
+    ap.add_argument("--gaps", default=None,
+                    help="comma list of spawn gaps cycled per match, e.g. '400,800'")
+    ap.add_argument("--search-reward", type=float, default=0.0,
+                    help="shaping: + per new map cell entered while no enemy is in sight")
+    ap.add_argument("--idle-penalty", type=float, default=0.0,
+                    help="shaping: - per tick nearly stopped while no enemy is in sight")
     ap.add_argument("--sub-start-surfaced", action="store_true",
                     help="v1 scenario: submarines start the match surfaced "
                          "(default: they start submerged)")
@@ -557,6 +577,8 @@ def main():
                     help="start from this checkpoint's weights (fine-tune), e.g. a "
                          "general model before training a --loadout specialist")
     args = ap.parse_args()
+    global GAPS
+    GAPS = [float(x) for x in args.gaps.split(",")] if args.gaps else None
     from naval.ships import get_class
     ship_cls = get_class(args.ship_class)
     opp_cls = get_class(args.opp_class or args.ship_class)
@@ -589,6 +611,8 @@ def main():
                            hit_reward_per_damage=args.hit_reward,
                            shaping_norm=args.shaping_norm,
                            shaping_hp_scale=args.shaping_hp_scale,
+                           search_reward=args.search_reward,
+                           idle_penalty=args.idle_penalty,
                            sub_start_submerged=not args.sub_start_surfaced,
                            approach_reward=args.approach_reward,
                            engage_dist=(args.engage_dist if args.engage_dist is not None

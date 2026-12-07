@@ -67,7 +67,7 @@ def test_1v1_obs_fleet_block_is_zero():
     env = NavalParallelEnv(_quiet(), record_replays=False)
     obs, _ = env.reset(seed=3)
     for o in obs.values():
-        assert np.all(o[_FLEET_BASE:] == 0.0)
+        assert np.all(o[_FLEET_BASE:_FLEET_BASE + 28] == 0.0)
 
 
 def test_primary_enemy_is_nearest_live_and_match_ends_only_when_a_team_is_gone():
@@ -341,3 +341,74 @@ def test_fleet_trainer_smoke(tmp_path):
     w.event_log.append({"type": "hit", "by": "f1", "on": "f0", "damage": 100.0})
     r = step_rewards(env, ep2, list(cls_of), cls_of, False)
     assert r["f1"] <= -2.9
+
+
+# ---------------------------------------------------------------------------
+# obs v7: enemy profiles + search memory (wpd: 所有船都要会)
+# ---------------------------------------------------------------------------
+def test_profile_obs_classes_identification_and_mirror():
+    from naval.env import (_PROF_ENEMY, _PROF_OWN, _PROF_LAST, _N_CLS, PROFILE_CLASSES)
+    env = NavalParallelEnv(MatchConfig(), record_replays=False)
+    obs, _ = env.reset(seed=1, options={"classes": {"ship_0": "battleship", "ship_1": "cruiser"},
+                                        "gap": 400.0})
+    o0, o1 = obs["ship_0"], obs["ship_1"]
+    assert o0[_PROF_OWN + PROFILE_CLASSES.index("battleship")] == 1.0
+    assert o1[_PROF_OWN + PROFILE_CLASSES.index("cruiser")] == 1.0
+    # the cruiser (satellite) sees the battleship at once; 400 px is inside radar too
+    assert o0[_PROF_ENEMY + PROFILE_CLASSES.index("cruiser")] == 1.0
+    assert o0[_PROF_ENEMY + _N_CLS] == 1.0                       # identified
+    assert o1[_PROF_ENEMY + PROFILE_CLASSES.index("battleship")] == 1.0
+    # last known enemy: east of ship_0; ship_1 is mirrored, so also "east"
+    assert o0[_PROF_LAST] == 1.0 and o0[_PROF_LAST + 1] > 0.0
+    assert o1[_PROF_LAST] == 1.0 and o1[_PROF_LAST + 1] > 0.0
+    # gap option: ships 400 px apart
+    s0, s1 = env._world.ships["ship_0"], env._world.ships["ship_1"]
+    assert abs((s1.x - s0.x) - 400.0) < 1e-6
+
+
+def test_submerged_sub_is_unidentified_until_heard():
+    from naval.env import _PROF_ENEMY, _N_CLS, PROFILE_CLASSES
+    env = NavalParallelEnv(MatchConfig(), record_replays=False)
+    obs, _ = env.reset(seed=2, options={"classes": {"ship_0": "patrol", "ship_1": "submarine"},
+                                        "gap": 800.0})
+    o0 = obs["ship_0"]
+    assert o0[_PROF_ENEMY + _N_CLS] == 0.0                       # never seen: unknown
+    assert o0[_PROF_ENEMY:_PROF_ENEMY + _N_CLS].sum() == 0.0
+    assert obs["ship_1"][_PROF_ENEMY + PROFILE_CLASSES.index("patrol")] == 0.0  # 800 > sonar
+
+
+def test_search_shaping_rewards_new_cells_only_without_contact():
+    from naval.env import SEARCH_GRID
+    cfg = MatchConfig(shaping=True, approach_reward=0.0, aim_reward=0.0, near_miss_reward=0.0,
+                      hit_reward_per_damage=0.0, search_reward=1.0, idle_penalty=0.5)
+    env = NavalParallelEnv(cfg, record_replays=False)
+    env.reset(seed=3, options={"classes": {"ship_0": "submarine", "ship_1": "submarine"},
+                               "gap": 800.0})
+    hold = np.array([1, 1, 1, 0, 1, 0, 0])               # stay submerged, no throttle
+    _, r, *_ = env.step({"ship_0": hold, "ship_1": hold})
+    assert r["ship_0"] == -0.5                            # idle, nothing in sight
+    w = env._world
+    s = w.ships["ship_0"]
+    s.x += cfg.map_size / SEARCH_GRID                     # jump into a fresh cell
+    w.invalidate()
+    _, r, *_ = env.step({"ship_0": hold, "ship_1": hold})
+    assert r["ship_0"] >= 0.5                             # +1 new cell (and maybe idle)
+    assert env._visited["ship_0"].sum() == 2
+
+
+def test_adaptive_sub_surfaces_against_safe_classes_only():
+    from naval.scripted import adaptive_sub_env
+    cfg = MatchConfig()
+    for enemy, surfaces in (("patrol", True), ("destroyer", True), ("battleship", False)):
+        env = NavalParallelEnv(cfg, record_replays=False)
+        env.reset(seed=5, options={"classes": {"ship_0": "submarine", "ship_1": enemy},
+                                   "gap": 300.0})
+        memo = {}
+        dive = []
+        for _ in range(6):
+            a = adaptive_sub_env(env, "ship_0", memo)
+            dive.append(int(a[4]))
+            env.step({"ship_0": a, "ship_1": np.array([1, 1, 1, 0, 0, 0, 0])})
+            if not env.agents:
+                break
+        assert (0 in dive) == surfaces, (enemy, dive)

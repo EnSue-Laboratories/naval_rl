@@ -31,10 +31,11 @@ if str(ROOT) not in sys.path:
 
 from naval.config import MatchConfig
 from naval.env import NavalParallelEnv
-from naval.scripted import asw_hunter_env, scripted_env, steam_captain_env, torpedo_sub_env
+from naval.scripted import (adaptive_sub_env, asw_hunter_env, scripted_env,
+                            steam_captain_env, torpedo_sub_env)
 
 BOTS = {"steam": (steam_captain_env, "steam"), "torpsub": (torpedo_sub_env, "submarine"),
-        "asw": (asw_hunter_env, "destroyer")}
+        "asw": (asw_hunter_env, "destroyer"), "adaptsub": (adaptive_sub_env, "submarine")}
 from train.train_ppo import REWARD_SCALE, ActorCritic, load_compatible
 
 
