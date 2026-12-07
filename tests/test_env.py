@@ -2249,7 +2249,9 @@ def test_destroyer_class_stats():
     st = get_class("destroyer").stats(cfg)
     assert st["max_hp"] == 350.0 and st["asw"] and st["sonar_range"] == 450.0
     assert st["thrust"] == pytest.approx(knots_to_px(35.0) * cfg.drag)
-    assert st["vls_cells"] == 0 and st["ciws"] == 0 and st["torpedo_tubes"] == (90.0, -90.0)
+    assert st["vls_cells"] == 0 and st["ciws"] == 1
+    assert st["torpedo_tubes"] == (60.0, 75.0, 105.0, 120.0, -60.0, -75.0, -105.0, -120.0)
+    assert st["gun_mounts"] == (14.0, -15.0)                # 76 mm fore + aft
     assert st["reload_s"] == 0.5 and st["rapid_fire"] and not st["armor"]
     assert st["max_hp"] > cfg.dc_min_hp                     # has damage control
 
@@ -2280,7 +2282,8 @@ def test_destroyer_passive_sonar_450_and_ping_reveals_800_but_is_heard():
 
 def test_depth_charge_hits_only_a_submerged_sub_after_the_fuse():
     for submerged in (True, False):
-        env = _dd_env(600.0, sub_start_submerged=submerged)
+        env = _dd_env(600.0, sub_start_submerged=submerged,
+                      ciws_surface_range=0.0)   # (its CIWS would shoot a surfaced sub)
         w = env._world
         d, sub = w.ships["ship_0"], w.ships["ship_1"]
         # park the sub just behind the destroyer's stern

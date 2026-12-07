@@ -111,8 +111,9 @@ def asw_hunter(w, me: str, memo: dict) -> np.ndarray:
     an incoming torpedo that would pass close: turn parallel to it (comb the
     track). In contact with a submerged sub: turret on it, ASW rockets at
     140..320 px, run over it and roll a depth charge when the stern passes,
-    a torpedo whenever a beam tube bears on the lead point; the gun on a
-    surfaced enemy."""
+    a torpedo whenever a beam tube bears on the lead point; the guns on a
+    surfaced enemy, which it also attacks with torpedo runs (circling it
+    beam-on at ~330 px so the quad launchers bear)."""
     s = w.ships[me]
     en = w.nearest_enemy(me)              # 1v1: the other ship
     e = w.ships[en]
@@ -138,6 +139,12 @@ def asw_hunter(w, me: str, memo: dict) -> np.ndarray:
     side = memo.setdefault("side", 1.0 if (hash(me) + int(s.x)) % 2 else -1.0)
     if contact and e.submerged:
         k = max(-0.7, min(0.7, (d - ORBIT) / 120.0))
+        want = bearing + side * (math.pi / 2 - k)
+    elif contact and d < 520.0:
+        # surface strike (wpd option 2): a torpedo run — hold the target on
+        # the beam at ~TORP_RUN px so a quad launcher bears, guns firing
+        TORP_RUN = 330.0
+        k = max(-0.7, min(0.7, (d - TORP_RUN) / 120.0))
         want = bearing + side * (math.pi / 2 - k)
     else:
         want = bearing + 0.6 * (1.0 if math.sin(w.t * 0.9) >= 0.0 else -1.0)

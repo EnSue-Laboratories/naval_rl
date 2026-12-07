@@ -487,9 +487,10 @@ DESTROYER = ShipClass(
     hull_beam=6.0,
     draw_half_len=24.0,
     draw_beam=6.0,
+    # wpd (option 2): ASW + surface strike — 2 x 76 mm, 8 tubes, 1 CIWS
     gun=GunSpec(
         name="76mm",
-        mounts=(14.0,),           # one rapid-fire 76 mm on the foredeck
+        mounts=(14.0, -15.0),     # two rapid-fire 76 mm: foredeck + quarterdeck
         barrels=1,
         shell_damage=30.0,
         reload_s=0.5,
@@ -498,7 +499,10 @@ DESTROYER = ShipClass(
         turret_rate=1.2,
     ),
     radar_range=600.0,
-    torpedo_tubes=(90.0, -90.0),  # one launcher per beam
+    # two quad launchers, one per beam: tubes at +-60, +-75, +-105, +-120 deg
+    # (with the +-35 deg launch arc they cover 25..155 deg off the bow per side)
+    torpedo_tubes=(60.0, 75.0, 105.0, 120.0, -60.0, -75.0, -105.0, -120.0),
+    ciws=1,                       # one close-in gun aft (shells; ships within 200 px)
     sonar_range=450.0,            # passive: hears a submerged sub before it hears you
     asw=True,
 )

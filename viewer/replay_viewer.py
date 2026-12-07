@@ -1067,8 +1067,9 @@ class Viewer:
 
     def _draw_destroyer_deck(self, world, fx, s, color, W, L, B, tb, P, stats, t_now):
         """柯基号: low superstructure with a corgi-head mast (two perky
-        triangular ears + a snout, facing the bow), a 76 mm mount forward,
-        one torpedo launcher per beam, depth-charge racks at the stern and a
+        triangular ears + a snout, facing the bow), 76 mm mounts fore and aft,
+        a quad torpedo launcher per beam, a CIWS dome aft, depth-charge racks
+        at the stern and a
         pulsing sonar dome while its active ping still reveals."""
         dark = tuple(int(c * 0.62) for c in color)
         sup = [W(6, B * 0.6), W(-10, B * 0.6), W(-13, 0), W(-10, -B * 0.6), W(6, -B * 0.6)]
@@ -1085,25 +1086,34 @@ class Viewer:
             ear = [W(-1, side * 2.4), W(-4.5, side * 4.8), W(-3.5, side * 1.2)]
             pygame.draw.polygon(world, fur, ear)
             pygame.draw.polygon(world, OUTLINE, ear, 1)
-        # 76 mm forward
-        mount = float((stats.get("gun_mounts") or [14.0])[0])
+        # 76 mm mounts (fore + aft), all on the gun bearing
         h = s["heading"]
-        mx = s["x"] + mount * math.cos(h)
-        my = s["y"] + mount * math.sin(h)
-        c0 = P(mx, my)
-        pygame.draw.line(world, OUTLINE, c0, P(mx + 11 * math.cos(tb), my + 11 * math.sin(tb)), 2)
-        pygame.draw.circle(world, OUTLINE, (int(c0[0]), int(c0[1])), 3)
-        # beam torpedo launchers (bright = loaded)
+        for mount in (stats.get("gun_mounts") or [14.0]):
+            mount = float(mount)
+            mx = s["x"] + mount * math.cos(h)
+            my = s["y"] + mount * math.sin(h)
+            c0 = P(mx, my)
+            pygame.draw.line(world, OUTLINE, c0,
+                             P(mx + 11 * math.cos(tb), my + 11 * math.sin(tb)), 2)
+            pygame.draw.circle(world, OUTLINE, (int(c0[0]), int(c0[1])), 3)
+        # torpedo launchers: one quad (or single) box per beam, a tick per
+        # tube pointing out along its bearing (bright = loaded)
         hl = float(stats.get("hull_half_len", L))
         hb = float(stats.get("hull_beam", B))
         tubes = s.get("tubes") or []
         for n, a_deg in enumerate(stats.get("torpedo_tubes") or ()):
             a = math.radians(a_deg)
-            lx, ly = -4.0, math.sin(a) * hb * 0.75
-            ex, ey = lx, ly + math.sin(a) * 4
+            side = 1.0 if a_deg > 0 else -1.0
+            lx = -4.0 + 1.6 * math.cos(a) * 3.0       # tubes fan fore / aft along the beam
+            ly = side * hb * 0.7
+            ex, ey = lx + math.cos(a) * 3.0, ly + math.sin(a) * 3.0
             loaded = n >= len(tubes) or tubes[n] <= 0.0
             col = (235, 240, 245) if loaded else (60, 60, 70)
             pygame.draw.line(world, col, W(lx, ly), W(ex, ey), 2)
+        # CIWS dome on the after deckhouse
+        if int(stats.get("ciws", 0) or 0) > 0:
+            pygame.draw.circle(world, (230, 232, 236), [int(v) for v in W(-9.5, 0)], 2)
+            pygame.draw.circle(world, OUTLINE, [int(v) for v in W(-9.5, 0)], 2, 1)
         # depth-charge racks at the stern (bright = ready)
         ready = float(s.get("dc_cd", 0.0) or 0.0) <= 0.0
         for side in (1, -1):
