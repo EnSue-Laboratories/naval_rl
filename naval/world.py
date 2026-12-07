@@ -23,6 +23,24 @@ HOLD_ACTION = (1, 1, 1, 0, 0, 0, 0)
 
 
 @dataclass
+class Charge:
+    """An anti-submarine weapon on its way: a depth charge sinking at its
+    drop point, or an ASW rocket pattern flying to its landing point. It
+    goes off after ``t_left`` s, hurting only SUBMERGED submarines within
+    ``radius`` of (x, y)."""
+    id: int
+    owner: str
+    kind: str                 # "depth_charge" | "asw_rocket"
+    x: float                  # where it goes off
+    y: float
+    t_left: float
+    radius: float
+    damage: float
+    sx: float = 0.0           # rocket: launch point (for the viewer)
+    sy: float = 0.0
+
+
+@dataclass
 class Shell:
     """An artillery shell in flight towards a fixed impact point (tx, ty).
 
@@ -136,6 +154,7 @@ class Ship:
         "rangefinder", "fire_control_arc", "armor", "sec", "sec_reload_t", "missile_damage", "vls_per_missile",
         "interceptors", "submarine", "submerged", "dive_t", "dive_dir", "thrust_submerged",
         "nukes_left", "nuke_prep_t",
+        "asw", "ping_cd", "ping_t", "dc_cd", "rocket_cd", "alert_t", "alert_by", "alert_xy",
     )
 
     def __init__(self, agent: str, stats: Dict, x: float, y: float, heading: float,
@@ -230,6 +249,16 @@ class Ship:
         self.thrust_submerged: float = float(stats.get("thrust_submerged", stats["thrust"]))
         self.nukes_left: int = int(stats.get("nukes", 0))
         self.nuke_prep_t = 0.0       # s of launch preparation left (0 = none)
+        # anti-submarine kit (柯基号): cooldowns, active-ping reveal time;
+        # a submarine that hears a ping knows the pinger (alert_by at alert_xy)
+        self.asw: bool = bool(stats.get("asw", False))
+        self.ping_cd = 0.0
+        self.ping_t = 0.0
+        self.dc_cd = 0.0
+        self.rocket_cd = 0.0
+        self.alert_t = 0.0
+        self.alert_by = ""
+        self.alert_xy = (0.0, 0.0)
 
     @property
     def has_vls(self) -> bool:
@@ -310,6 +339,8 @@ class World:
         self._torp_id = 0
         self.missiles: List[Missile] = []    # anti-ship missiles + interceptors
         self._missile_id = 0
+        self.charges: List[Charge] = []      # depth charges + ASW rockets (反潜)
+        self._charge_id = 0
         self.event_log: List[dict] = []
         self.ships: Dict[str, Ship] = {}
         classes = classes or {}
@@ -402,6 +433,10 @@ class World:
                                    "heading": round(tp.heading, 4)})
             if s.submarine:
                 self._step_dive(a, s, fire == 1, s.range_level == RANGE_LEVELS - 1, dt, events)
+            if s.asw:          # 反潜: the "missile" input drives the ASW kit
+                self._step_asw(a, s, fire_msl, dt, events)
+            if s.alert_t > 0.0:
+                s.alert_t = max(0.0, s.alert_t - dt)
             # VLS: one salvo per launch, only at an enemy in sight (lock)
             if s.has_vls:
                 left = s.vls_left - dt
@@ -446,6 +481,7 @@ class World:
                         s.salvo_left -= 1
                         s.salvo_t = cfg.salvo_ripple
         self._step_ciws(dt, events)
+        self._step_charges(dt, events, dealt, taken, newly_dead)
         self._step_shells(dt, events, dealt, taken, newly_dead)
         self._step_torpedoes(dt, events, dealt, taken, newly_dead)
         self._step_missiles(dt, events, dealt, taken, newly_dead)
@@ -515,6 +551,75 @@ class World:
             events.append({"type": "nuke_warning", "agent": a,
                            "x": round(s.x, 2), "y": round(s.y, 2)})
 
+    def _step_asw(self, a: str, s: "Ship", cmd: int, dt: float, events: List[dict]) -> None:
+        """柯基号's anti-submarine kit, driven by the "missile" input:
+        1 = active sonar ping, 2 = drop a depth charge, 3 = fire an ASW
+        rocket pattern (along the turret bearing, distance = rocket_range x
+        the range-level factor). Other values hold."""
+        cfg = self.cfg
+        for attr in ("ping_cd", "ping_t", "dc_cd", "rocket_cd"):
+            v = getattr(s, attr) - dt
+            setattr(s, attr, v if v > 1e-6 else 0.0)
+        if cmd == 1 and s.ping_cd <= 0.0:
+            s.ping_cd = cfg.ping_cooldown
+            s.ping_t = cfg.ping_reveal
+            heard = []
+            for t_a, ts in self.ships.items():
+                if t_a == a or ts.dead or not ts.submarine:
+                    continue
+                if math.hypot(ts.x - s.x, ts.y - s.y) <= cfg.ping_heard:
+                    ts.alert_t = cfg.ping_reveal       # the sub hears where it came from
+                    ts.alert_by = a
+                    ts.alert_xy = (s.x, s.y)
+                    heard.append(t_a)
+            events.append({"type": "ping", "agent": a, "x": round(s.x, 2), "y": round(s.y, 2),
+                           "range": cfg.ping_range, "heard_by": heard})
+        elif cmd == 2 and s.dc_cd <= 0.0:
+            s.dc_cd = cfg.dc_cooldown
+            bx = s.x - math.cos(s.heading) * s.hull_half_len    # rolls off the stern
+            by = s.y - math.sin(s.heading) * s.hull_half_len
+            self._charge_id += 1
+            self.charges.append(Charge(self._charge_id, a, "depth_charge", bx, by,
+                                       cfg.dc_fuse, cfg.dc_radius, cfg.dc_damage, bx, by))
+            events.append({"type": "depth_charge", "agent": a, "id": self._charge_id,
+                           "x": round(bx, 2), "y": round(by, 2)})
+        elif cmd == 3 and s.rocket_cd <= 0.0:
+            s.rocket_cd = cfg.rocket_cooldown
+            f = cfg.range_level_factors[min(s.range_level, len(cfg.range_level_factors) - 1)]
+            dist = cfg.rocket_range * f
+            tx = s.x + math.cos(s.turret) * dist
+            ty = s.y + math.sin(s.turret) * dist
+            self._charge_id += 1
+            self.charges.append(Charge(self._charge_id, a, "asw_rocket", tx, ty,
+                                       dist / max(cfg.rocket_speed, 1e-6), cfg.rocket_radius,
+                                       cfg.rocket_damage, s.x, s.y))
+            events.append({"type": "asw_rocket", "agent": a, "id": self._charge_id,
+                           "x": round(s.x, 2), "y": round(s.y, 2),
+                           "tx": round(tx, 2), "ty": round(ty, 2)})
+
+    def _step_charges(self, dt: float, events: List[dict], dealt: Dict[str, float],
+                      taken: Dict[str, float], newly_dead: Set[str]) -> None:
+        """Depth charges / ASW rockets count down and go off; only SUBMERGED
+        submarines within the radius are hurt (a surfaced ship is not)."""
+        keep: List[Charge] = []
+        for c in self.charges:
+            c.t_left -= dt
+            if c.t_left > 1e-9:
+                keep.append(c)
+                continue
+            hit = []
+            for t_a, ts in self.ships.items():
+                if ts.dead or not ts.submerged:
+                    continue
+                if _hull_dist(ts, c.x, c.y, self.cfg) <= c.radius:
+                    hit.append(t_a)
+                    self._apply_hit(t_a, c.owner, c.damage, 0.5, ts.x, ts.y, events,
+                                    dealt, taken, newly_dead, extra={"weapon": c.kind})
+            events.append({"type": c.kind + "_burst", "agent": c.owner, "id": c.id,
+                           "x": round(c.x, 2), "y": round(c.y, 2), "radius": c.radius,
+                           "hit": hit})
+        self.charges = keep
+
     def nuke_threat(self, a: str):
         """(alert, x, y) of the nuclear threat to ``a``: an enemy nuke being
         prepared (at its launcher) or in flight (map-wide warning), else None."""
@@ -568,8 +673,10 @@ class World:
         if ts.dead or s.dead:
             return False
         d = math.hypot(ts.x - s.x, ts.y - s.y)
+        if s.alert_t > 0.0 and s.alert_by == t:
+            return True                    # heard its active sonar ping
         if ts.submerged:
-            return d <= s.sonar_range
+            return d <= s.sonar_range or (s.ping_t > 0.0 and d <= self.cfg.ping_range)
         return d <= s.sight(self.cfg)
 
     def _fire_salvo(self, a: str, s: "Ship", mounts, barrels: int, gap: float,

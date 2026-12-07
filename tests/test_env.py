@@ -429,7 +429,7 @@ def test_damage_control_halves_fire_duration():
 
 def test_part_damage_effects_and_repair():
     from naval.env import OBS_DIM
-    assert OBS_DIM == 133
+    assert OBS_DIM == 140
     env = _world_env(450.0, fire_chance=0.0, detonation_chance=0.0)
     s0 = env._world.ships["ship_0"]
     hold = np.array([1, 1, 1, 0, 0])
@@ -1044,7 +1044,7 @@ def test_init_adapter_pads_inputs_and_adds_a_hold_biased_launch_head():
         old[k] = torch.randn(256, 88)
     fitted, notes = adapt_state_dict(old, dst)
     new.load_state_dict(fitted)
-    assert fitted["trunk.0.weight"].shape == (256, 133)
+    assert fitted["trunk.0.weight"].shape == (256, 140)
     assert torch.equal(fitted["trunk.0.weight"][:, :88], old["trunk.0.weight"])
     assert torch.all(fitted["trunk.0.weight"][:, 88:] == 0)
     for h in (5, 6):
@@ -1052,7 +1052,7 @@ def test_init_adapter_pads_inputs_and_adds_a_hold_biased_launch_head():
         assert b[0] == 2.0 and all(x <= -2.0 for x in b[1:])     # starts on "hold"
         assert torch.all(fitted[f"policy_heads.{h}.weight"] == 0)
     assert len(notes) == 4
-    obs = torch.zeros(4, 133)
+    obs = torch.zeros(4, 140)
     for h in (5, 6):
         probs = torch.softmax(new.policy_heads[h](new.trunk(obs)), -1)
         assert torch.all(probs[:, 0] > 0.97)
@@ -1401,7 +1401,7 @@ def test_adapter_loads_a_torpedo_era_checkpoint():
     assert torch.equal(fitted["trunk.0.weight"][:, :107], old["trunk.0.weight"])
     assert torch.all(fitted["trunk.0.weight"][:, 107:] == 0)
     assert torch.equal(fitted["policy_heads.5.bias"], old["policy_heads.5.bias"])
-    probs = torch.softmax(new.policy_heads[6](new.trunk(torch.randn(8, 133))), -1)
+    probs = torch.softmax(new.policy_heads[6](new.trunk(torch.randn(8, 140))), -1)
     assert torch.all(probs[:, 0] > 0.97)
 
 
@@ -2219,3 +2219,129 @@ def test_torpedo_sub_script_mirrors_for_the_east_side():
         h1 = abs((math.atan2(w.ships["ship_1"].y - s.y, w.ships["ship_1"].x - s.x)
                   - s.heading + math.pi) % (2 * math.pi) - math.pi)
         assert h1 < h0                     # turned towards the enemy on both sides
+
+# ---------------------------------------------------------------------------
+# 柯基号 (anti-submarine destroyer)
+# ---------------------------------------------------------------------------
+DD_HOLD = np.array([1, 1, 1, 0, 0, 0, 0])
+DD_PING = np.array([1, 1, 1, 0, 0, 0, 1])
+DD_DC = np.array([1, 1, 1, 0, 0, 0, 2])
+DD_ROCKET = np.array([1, 1, 1, 4, 0, 0, 3])      # range level 4 = full 300 px
+
+
+def _dd_env(gap, **cfg_kw):
+    """ship_0 = destroyer (west), ship_1 = submerged submarine (east)."""
+    cfg_kw.setdefault("part_damage", False)
+    cfg_kw.setdefault("fire_chance", 0.0)
+    cfg_kw.setdefault("detonation_chance", 0.0)
+    cfg_kw.setdefault("sub_start_submerged", True)
+    return _class_env(gap, {"ship_0": "destroyer", "ship_1": "submarine"}, **cfg_kw)
+
+
+def test_destroyer_class_stats():
+    from naval.ships import get_class, knots_to_px
+    cfg = MatchConfig()
+    st = get_class("destroyer").stats(cfg)
+    assert st["max_hp"] == 350.0 and st["asw"] and st["sonar_range"] == 450.0
+    assert st["thrust"] == pytest.approx(knots_to_px(35.0) * cfg.drag)
+    assert st["vls_cells"] == 0 and st["ciws"] == 0 and st["torpedo_tubes"] == (90.0, -90.0)
+    assert st["reload_s"] == 0.5 and st["rapid_fire"] and not st["armor"]
+    assert st["max_hp"] > cfg.dc_min_hp                     # has damage control
+
+
+def test_destroyer_passive_sonar_450_and_ping_reveals_800_but_is_heard():
+    from naval.env import _ASW_BASE
+    env = _dd_env(600.0)                                     # sub at 600: beyond passive 450
+    w = env._world
+    assert w.ships["ship_1"].submerged
+    obs, *_ = env.step({"ship_0": DD_HOLD, "ship_1": SUB_DIVE})
+    assert not w.can_see("ship_0", "ship_1") and obs["ship_0"][12] == 0.0
+    obs, *_ = env.step({"ship_0": DD_PING, "ship_1": SUB_DIVE})
+    pings = [e for e in w.event_log if e["type"] == "ping"]
+    assert len(pings) == 1 and pings[0]["heard_by"] == ["ship_1"]
+    assert w.can_see("ship_0", "ship_1") and obs["ship_0"][12] == 1.0
+    # the sub heard it: knows the pinger, sees it in its enemy slot
+    assert obs["ship_1"][_ASW_BASE + 4] > 0.0 and obs["ship_1"][12] == 1.0
+    assert obs["ship_0"][_ASW_BASE] == pytest.approx(
+        (env.cfg.ping_cooldown - env.cfg.dt) / env.cfg.ping_cooldown, abs=0.02)
+    # cooldown: a second ping right away does nothing
+    env.step({"ship_0": DD_PING, "ship_1": SUB_DIVE})
+    assert sum(e["type"] == "ping" for e in w.event_log) == 1
+    # the reveal lasts ping_reveal s, then the sub is lost again
+    for _ in range(int(env.cfg.ping_reveal / env.cfg.dt) + 2):
+        env.step({"ship_0": DD_HOLD, "ship_1": SUB_DIVE})
+    assert not w.can_see("ship_0", "ship_1")
+
+
+def test_depth_charge_hits_only_a_submerged_sub_after_the_fuse():
+    for submerged in (True, False):
+        env = _dd_env(600.0, sub_start_submerged=submerged)
+        w = env._world
+        d, sub = w.ships["ship_0"], w.ships["ship_1"]
+        # park the sub just behind the destroyer's stern
+        sub.x = d.x - math.cos(d.heading) * (d.hull_half_len + 10.0)
+        sub.y = d.y - math.sin(d.heading) * (d.hull_half_len + 10.0)
+        hp0 = sub.hp
+        hold_sub = SUB_DIVE if submerged else SUB_HOLD
+        env.step({"ship_0": DD_DC, "ship_1": hold_sub})
+        assert len(w.charges) == 1 and w.charges[0].kind == "depth_charge"
+        for _ in range(int(env.cfg.dc_fuse / env.cfg.dt) - 2):
+            env.step({"ship_0": DD_HOLD, "ship_1": hold_sub})
+        assert sub.hp == hp0                                 # not yet
+        for _ in range(3):
+            env.step({"ship_0": DD_HOLD, "ship_1": hold_sub})
+        assert w.charges == []
+        if submerged:
+            assert sub.hp == pytest.approx(hp0 - env.cfg.dc_damage)
+        else:
+            assert sub.hp == hp0                             # surfaced: unharmed
+        # still cooling down (dc_cooldown > fuse): no second charge yet
+        env.step({"ship_0": DD_DC, "ship_1": hold_sub})
+        assert sum(e["type"] == "depth_charge" for e in w.event_log) == 1
+
+
+def test_asw_rocket_lands_300px_ahead_and_hurts_submerged_only():
+    env = _dd_env(600.0)
+    w = env._world
+    d, sub = w.ships["ship_0"], w.ships["ship_1"]
+    d.turret = d.heading
+    sub.x = d.x + math.cos(d.heading) * 300.0
+    sub.y = d.y + math.sin(d.heading) * 300.0
+    sub.vx = sub.vy = 0.0
+    hp0 = sub.hp
+    env.step({"ship_0": DD_ROCKET, "ship_1": SUB_DIVE})
+    ev = next(e for e in w.event_log if e["type"] == "asw_rocket")
+    assert math.hypot(ev["tx"] - ev["x"], ev["ty"] - ev["y"]) == pytest.approx(300.0, abs=1.0)
+    for _ in range(int(300.0 / env.cfg.rocket_speed / env.cfg.dt) + 2):
+        env.step({"ship_0": DD_HOLD, "ship_1": SUB_DIVE})
+    assert sub.hp == pytest.approx(hp0 - env.cfg.rocket_damage)
+    env.step({"ship_0": DD_ROCKET, "ship_1": SUB_DIVE})           # 15 s cooldown
+    assert sum(e["type"] == "asw_rocket" for e in w.event_log) == 1
+
+
+def test_asw_obs_mirror_symmetry():
+    from naval.env import _ASW_BASE
+    obs_by = {}
+    for swap in (False, True):
+        cfg = MatchConfig(spawn_margin=200.0, part_damage=False, fire_chance=0.0,
+                          detonation_chance=0.0)
+        env = NavalParallelEnv(cfg, record_replays=False)
+        env.reset(seed=1, options={"classes": {"ship_0": "destroyer", "ship_1": "submarine"},
+                                   "swap_sides": swap})
+        obs, *_ = env.step({"ship_0": DD_PING, "ship_1": SUB_DIVE})
+        obs_by[swap] = obs
+        assert obs["ship_1"][_ASW_BASE + 4] > 0.0
+        # ship_1 starts east, so its frame is mirrored: the pinger (to the
+        # west in the world) is "ahead" (+dx) like every enemy at the start
+        assert obs["ship_1"][_ASW_BASE + 5] > 0.0
+    assert np.allclose(obs_by[False]["ship_1"], obs_by[True]["ship_1"], atol=1e-5)
+    assert np.allclose(obs_by[False]["ship_0"], obs_by[True]["ship_0"], atol=1e-5)
+
+
+def test_non_asw_classes_ignore_asw_commands_and_report_unavailable():
+    from naval.env import _ASW_BASE
+    env = _class_env(600.0, {"ship_0": "patrol", "ship_1": "patrol"})
+    obs, *_ = env.step({"ship_0": np.array([1, 1, 1, 0, 0, 0, 3]), "ship_1": DD_HOLD})
+    assert env._world.charges == []
+    assert not any(e["type"] in ("ping", "asw_rocket") for e in env._world.event_log)
+    assert obs["ship_0"][_ASW_BASE] == 1.0 and obs["ship_0"][_ASW_BASE + 3] == 1.0

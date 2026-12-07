@@ -151,6 +151,9 @@ class ShipClass:
     submarine: bool = False
     submerged_speed_kn: Optional[float] = None
     nukes: int = 0
+    # anti-submarine kit (柯基号): active sonar ping, depth charges, ASW
+    # rockets — driven by the "missile" input (1 ping, 2 depth charge, 3 rocket)
+    asw: bool = False
 
     def stats(self, cfg: MatchConfig, loadout: Optional[Loadout] = None) -> Dict:
         """Flat stats dict for ``world.Ship`` (``loadout`` needed iff
@@ -241,6 +244,7 @@ class ShipClass:
             "thrust_submerged": (knots_to_px(self.submerged_speed_kn) * drag
                                  if self.submerged_speed_kn is not None else st["thrust"]),
             "nukes": int(self.nukes),
+            "asw": bool(self.asw),
         })
         return st
 
@@ -461,9 +465,42 @@ SUBMARINE = ShipClass(
     nukes=1,
 )
 
+# 柯基号 (anti-submarine destroyer, wpd: 做个专门反潜的驱逐舰): fast, thin-
+# skinned, built to hunt 猫猫号. Passive sonar 450 (out-hears the sub's 400),
+# active PING (800 reveal, but heard by subs within 1200), depth charges,
+# ASW rockets, 2 beam torpedo tubes and one 76 mm rapid-fire gun; no
+# missiles, no interceptors, no CIWS — it loses surface fights on purpose.
+DESTROYER = ShipClass(
+    name="destroyer",
+    display_name="柯基号",
+    en_name="Corgi",
+    max_hp=350.0,                 # > dc_min_hp: damage control
+    top_speed_kn=35.0,
+    turn_rate=1.3,                # small, nimble hull
+    hull_half_len=24.0,
+    hull_beam=6.0,
+    draw_half_len=24.0,
+    draw_beam=6.0,
+    gun=GunSpec(
+        name="76mm",
+        mounts=(14.0,),           # one rapid-fire 76 mm on the foredeck
+        barrels=1,
+        shell_damage=30.0,
+        reload_s=0.5,
+        rapid_fire=True,
+        max_range=450.0,
+        turret_rate=1.2,
+    ),
+    radar_range=600.0,
+    torpedo_tubes=(90.0, -90.0),  # one launcher per beam
+    sonar_range=450.0,            # passive: hears a submerged sub before it hears you
+    asw=True,
+)
+
 #: registry: class name -> ShipClass
 SHIP_CLASSES: Dict[str, ShipClass] = {c.name: c for c in (PATROL, SUPPLY, CRUISER,
-                                                          BATTLESHIP, TARGET, STEAM, SUBMARINE)}
+                                                          BATTLESHIP, TARGET, STEAM, SUBMARINE,
+                                                          DESTROYER)}
 DEFAULT_CLASS = "patrol"
 
 

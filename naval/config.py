@@ -188,6 +188,29 @@ NUKE_RADIUS = 400.0            # px: 0 % at the edge
 NUKE_DAMAGE = 800.0            # "abs" mode only
 NUKE_SUB_FACTOR = 0.5
 
+# ---- anti-submarine warfare 反潜 (柯基号 destroyer) ---------------------------
+# Active sonar PING: for PING_REVEAL s the pinging ship sees every submerged
+# submarine within PING_RANGE; but every submarine within PING_HEARD hears it
+# and knows the pinger's position for PING_REVEAL s (counter-detection).
+PING_RANGE = 800.0             # px
+PING_HEARD = 1200.0            # px
+PING_REVEAL = 3.0              # s
+PING_COOLDOWN = 10.0           # s
+# Depth charges roll off the stern and go off DC_FUSE s later at the drop
+# point: DC_DAMAGE to every SUBMERGED submarine within DC_RADIUS.
+DC_FUSE = 2.0                  # s
+DC_RADIUS = 60.0               # px
+DC_DAMAGE = 150.0
+DC_COOLDOWN = 4.0              # s
+# ASW rockets: a pattern thrown along the turret bearing to ROCKET_RANGE x the
+# range-level factor (0.5..1.0 -> 150..300 px), lands after distance /
+# ROCKET_SPEED s: ROCKET_DAMAGE to submerged submarines within ROCKET_RADIUS.
+ROCKET_RANGE = 300.0           # px
+ROCKET_SPEED = 200.0           # px/s
+ROCKET_RADIUS = 50.0           # px
+ROCKET_DAMAGE = 120.0
+ROCKET_COOLDOWN = 15.0         # s
+
 # ---- sonar 声呐 --------------------------------------------------------------
 # An enemy torpedo is detected within max(TORPEDO_DETECT, own sonar_range);
 # the observation normalizes torpedo offsets by this fixed value.
@@ -312,6 +335,19 @@ class MatchConfig:
     sub_start_submerged: bool = True
     nuke_damage: float = NUKE_DAMAGE
     nuke_sub_factor: float = NUKE_SUB_FACTOR
+    ping_range: float = PING_RANGE
+    ping_heard: float = PING_HEARD
+    ping_reveal: float = PING_REVEAL
+    ping_cooldown: float = PING_COOLDOWN
+    dc_fuse: float = DC_FUSE
+    dc_radius: float = DC_RADIUS
+    dc_damage: float = DC_DAMAGE
+    dc_cooldown: float = DC_COOLDOWN
+    rocket_range: float = ROCKET_RANGE
+    rocket_speed: float = ROCKET_SPEED
+    rocket_radius: float = ROCKET_RADIUS
+    rocket_damage: float = ROCKET_DAMAGE
+    rocket_cooldown: float = ROCKET_COOLDOWN
 
     ciws_range: float = CIWS_RANGE
     ciws_guard: float = CIWS_GUARD

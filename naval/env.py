@@ -30,10 +30,15 @@ nuclear key (surfaced + locked: starts the 15 s launch preparation). The turret
 is its periscope / torpedo bearing; ``missile`` options 1..7 fire 1, 2, 4, 8,
 16, 32 or 40 small missiles (capped at its 40 cells), only while surfaced.
 
+柯基号 (destroyer, anti-submarine) has no VLS; its ``missile`` input drives the
+ASW kit instead: 1 = active sonar ping, 2 = drop a depth charge off the
+stern, 3 = fire an ASW rocket pattern along the turret bearing to
+rocket_range x the range-level factor; 4..7 hold.
+
 World coordinates are y-up (the viewer flips to screen y-down), so a
 positive heading change is counter-clockwise = a left turn.
 
-Observation layout — ``Box(shape=(133,), dtype=float32)``, see ``OBS_DOC``.
+Observation layout — ``Box(shape=(140,), dtype=float32)``, see ``OBS_DOC``.
 New fields are only ever appended at the end, so ``train_ppo.py --init`` can
 pad an older checkpoint's first layer with zero weights.
 """
@@ -83,7 +88,9 @@ OBS_DIM_V2 = (OBS_DIM_V1 + _DIM_TORP_OWN + MAX_ENEMY_TORPS * _DIM_ETORP
 OBS_DIM_V3 = (OBS_DIM_V2 + _DIM_VLS + MAX_ENEMY_MISSILES * _DIM_EMSL
               + MAX_OWN_MISSILES * _DIM_OMSL)  # = 125 (before submarines)
 _DIM_SUB = 8
-OBS_DIM = OBS_DIM_V3 + _DIM_SUB   # = 133
+OBS_DIM_V4 = OBS_DIM_V3 + _DIM_SUB   # = 133 (before anti-submarine warfare)
+_DIM_ASW = 7
+OBS_DIM = OBS_DIM_V4 + _DIM_ASW   # = 140
 
 OBS_DOC = """\
 index  dim  meaning (normalized, float32)
@@ -138,6 +145,13 @@ index  dim  meaning (normalized, float32)
         prepares, the nuke once it flies                           (0 without one)
 131     own nuclear missiles left (0 / 1)                          [0, 1]
 132     own nuke launch preparation time left / nuke_prep          [0, 1]
+133     own ASW ping cooldown left / ping_cooldown (0 = ready; 1 for
+        classes without the ASW kit)                               [0, 1]
+134     own active ping still revealing submarines (ping time left / reveal) [0, 1]
+135     own depth-charge cooldown left / dc_cooldown (1 without the kit) [0, 1]
+136     own ASW rocket cooldown left / rocket_cooldown (1 without the kit) [0, 1]
+137     ping alert: an enemy's active sonar ping was heard (time left / reveal) [0, 1]
+138:139 that pinger's position at the ping (dx, dy) / radar_range (0 without one)
 """
 
 OBS_LOW = np.full(OBS_DIM, -3.0, dtype=np.float32)
@@ -188,6 +202,9 @@ OBS_LOW[_SUB_BASE:_SUB_BASE + 4] = 0.0
 OBS_HIGH[_SUB_BASE:_SUB_BASE + 4] = 1.0
 OBS_LOW[_SUB_BASE + 6:_SUB_BASE + 8] = 0.0
 OBS_HIGH[_SUB_BASE + 6:_SUB_BASE + 8] = 1.0
+_ASW_BASE = OBS_DIM_V4                                     # 133: anti-submarine
+OBS_LOW[_ASW_BASE:_ASW_BASE + 5] = 0.0
+OBS_HIGH[_ASW_BASE:_ASW_BASE + 5] = 1.0
 
 
 def _mirror_obs(o: np.ndarray) -> np.ndarray:
@@ -216,6 +233,7 @@ def _mirror_obs(o: np.ndarray) -> np.ndarray:
         b = _OMSL_BASE + _DIM_OMSL * k
         o[b] = -o[b]                  # own missile dx
     o[_SUB_BASE + 4] = -o[_SUB_BASE + 4]   # nuclear threat dx
+    o[_ASW_BASE + 5] = -o[_ASW_BASE + 5]   # heard ping dx
     return o
 
 
@@ -603,6 +621,18 @@ class NavalParallelEnv(ParallelEnv):
             o[_SUB_BASE + 5] = (threat[1] - s.y) / R
         o[_SUB_BASE + 6] = min(1.0, float(s.nukes_left))
         o[_SUB_BASE + 7] = s.nuke_prep_t / max(cfg.nuke_prep, 1e-6)
+        # anti-submarine warfare (柯基号's kit / a submarine hearing a ping)
+        if s.asw:
+            o[_ASW_BASE] = s.ping_cd / max(cfg.ping_cooldown, 1e-6)
+            o[_ASW_BASE + 1] = s.ping_t / max(cfg.ping_reveal, 1e-6)
+            o[_ASW_BASE + 2] = s.dc_cd / max(cfg.dc_cooldown, 1e-6)
+            o[_ASW_BASE + 3] = s.rocket_cd / max(cfg.rocket_cooldown, 1e-6)
+        else:
+            o[_ASW_BASE] = o[_ASW_BASE + 2] = o[_ASW_BASE + 3] = 1.0
+        if s.alert_t > 0.0:
+            o[_ASW_BASE + 4] = s.alert_t / max(cfg.ping_reveal, 1e-6)
+            o[_ASW_BASE + 5] = (s.alert_xy[0] - s.x) / R
+            o[_ASW_BASE + 6] = (s.alert_xy[1] - s.y) / R
         if self._mirror.get(a):
             o = _mirror_obs(o)
         return np.clip(o, OBS_LOW, OBS_HIGH)
@@ -678,6 +708,11 @@ class NavalParallelEnv(ParallelEnv):
                 ships[-1]["dive_dir"] = s.dive_dir
                 ships[-1]["nuke_prep"] = round(s.nuke_prep_t, 2)
                 ships[-1]["nukes"] = s.nukes_left
+            if s.asw:               # ASW kit cooldowns + active-ping reveal time
+                ships[-1]["ping_cd"] = round(s.ping_cd, 2)
+                ships[-1]["ping_t"] = round(s.ping_t, 2)
+                ships[-1]["dc_cd"] = round(s.dc_cd, 2)
+                ships[-1]["rocket_cd"] = round(s.rocket_cd, 2)
         shells = [
             {"owner": sh.owner, "x": round(sh.x, 2), "y": round(sh.y, 2),
              "vx": round(sh.vx, 2), "vy": round(sh.vy, 2),
@@ -695,7 +730,11 @@ class NavalParallelEnv(ParallelEnv):
             for m in w.missiles
         ]
         return {"i": i, "t": round(w.t, 3), "ships": ships, "shells": shells,
-                "torpedoes": torpedoes, "missiles": missiles, "events": events}
+                "torpedoes": torpedoes, "missiles": missiles, "events": events,
+                "charges": [{"id": c.id, "owner": c.owner, "kind": c.kind,
+                             "x": round(c.x, 2), "y": round(c.y, 2),
+                             "sx": round(c.sx, 2), "sy": round(c.sy, 2),
+                             "t_left": round(c.t_left, 2)} for c in w.charges]}
 
     def _record_tick(self, events) -> None:
         if self._record and self._replay is not None:
