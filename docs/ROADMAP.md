@@ -77,6 +77,9 @@
   副炮不算模型动作，也不给训练奖励（近失奖励只算主炮）；
   大导弹：垂发 2 格，一次最多 2 发（模型选 90 也只打 2），每发占 15 s（2 发 = 30 s 冷却），伤害 300；
   有垂发所以也会自动打拦截弹（规则同小狗子号）；鱼雷发射器在左右舷（±90°），开局装填
+- 第一个模型 battleship1（从 cruiser6 起步，对小狗子号自对弈 + 一半随机对手，250 轮）：
+  对 cruiser6 28:4（21 局炮弹击沉、7 局殉爆）、对随机小狗子号 30:2、对 goz3 小船 32:0（一发大导弹 300 > 小船血量）；
+  训练命令：`train/train_ppo.py --name bb4 --ship-class battleship --opp-class cruiser --init models/cruiser6.pt --static-until 0 --iters 250 --n-envs 16`
 
 ### 小狗子号（导弹巡洋舰）✅ v1（`--class cruiser`，导弹 v1 已做）
 - 血量 📝 450，没有装甲减伤，有损管
