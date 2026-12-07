@@ -2,17 +2,28 @@
 from __future__ import annotations
 
 import math
+from typing import Optional
 
 import numpy as np
 
 from .env import ACTION_SHAPE
 
 
-def lane_clear(w, me: str, bearing: float, length: float = 700.0, pad: float = 22.0) -> bool:
+def lane_clear(w, me: str, bearing: float, length: Optional[float] = None,
+               pad: float = 40.0, target: Optional[str] = None) -> bool:
     """No friendly surface hull lies along a torpedo run on ``bearing`` (the
-    first ``length`` px; friendly fire is on): scripted captains hold fire
-    while an ally is in the lane."""
+    whole run, cfg.torpedo_max_run, by default; friendly fire is on), and
+    the target is not tangled with an ally (within 120 px of one):
+    scripted captains hold fire rather than torpedo their own side."""
     s = w.ships[me]
+    if length is None:
+        length = w.cfg.torpedo_max_run
+    if target is not None and target in w.ships:
+        t = w.ships[target]
+        for k, o in w.ships.items():
+            if (k != me and not o.dead and o.team == s.team and not o.submerged
+                    and math.hypot(o.x - t.x, o.y - t.y) < 120.0):
+                return False
     c, sn = math.cos(bearing), math.sin(bearing)
     for k, o in w.ships.items():
         if k == me or o.dead or o.team != s.team or o.submerged:
@@ -104,7 +115,7 @@ def torpedo_sub(w, me: str, memo: dict) -> np.ndarray:
     tur = 0 if dt_ > 0.03 else (2 if dt_ < -0.03 else 1)
     thr = 2 if (not contact or d > 160.0) else 1
     launch = 1 if (contact and d < 330.0 and abs(dt_) < 0.2
-                   and lane_clear(w, me, s.turret)) else 0
+                   and lane_clear(w, me, s.turret, target=en)) else 0
     a = [thr, turn, tur, 0, 1, launch] + [0] * (n - 6)     # fire=1: stay submerged
     return np.array(a, dtype=np.int64)
 
@@ -205,7 +216,8 @@ def asw_hunter(w, me: str, memo: dict) -> np.ndarray:
         fire = 1 if (abs(dt_) < 0.08 and d <= s.max_range + 30.0) else 0
     if contact and 80.0 < d < 600.0 and abs(dt_) < 0.15:
         k, off = s.best_tube(cfg)
-        if k >= 0 and off <= math.radians(cfg.torpedo_arc_deg) and lane_clear(w, me, s.turret):
+        if k >= 0 and off <= math.radians(cfg.torpedo_arc_deg) \
+                and lane_clear(w, me, s.turret, target=en):
             launch = 1
     if cmd == 0 and s.ping_cd <= 0.0 and w.t - memo.get("seen_t", -1e9) > 3.0:
         cmd = 1                         # nothing heard lately: active ping
@@ -365,7 +377,8 @@ def adaptive_sub(w, me: str, memo: dict) -> np.ndarray:
         opts = list(cfg.salvo_options)
         k = next((i for i, o in enumerate(opts) if o >= need), len(opts) - 1)
         msl = k + 1
-    launch = 1 if (d < 600.0 and abs(dt_) < 0.2 and lane_clear(w, me, s.turret)) else 0
+    launch = 1 if (d < 600.0 and abs(dt_) < 0.2
+                   and lane_clear(w, me, s.turret, target=en)) else 0
     return np.array([thr, turn, tur, 0, 0, launch, msl] + [0] * (n - 7), dtype=np.int64)
 
 
