@@ -2174,3 +2174,19 @@ def test_shaping_norm_hp_scales_damage_by_max_hp():
             assert r["ship_0"] == pytest.approx(10.0 * 1000.0 / 10000.0, abs=1e-6)   # steam 10000 HP
             p0 = w.ships["ship_0"].max_hp
             assert r["ship_1"] == pytest.approx(-10.0 * 1000.0 / 10000.0, abs=1e-6)
+
+
+def test_sub_start_submerged_scenario_option():
+    cfg = MatchConfig(spawn_margin=200.0)
+    env = NavalParallelEnv(cfg, record_replays=False)
+    env.reset(seed=0, options={"classes": {"ship_0": "submarine", "ship_1": "battleship"}})
+    assert not env._world.ships["ship_0"].submerged           # default: v1 rules
+    env.reset(seed=0, options={"classes": {"ship_0": "submarine", "ship_1": "battleship"},
+                               "submerged": {"ship_0": True}})
+    assert env._world.ships["ship_0"].submerged
+    import dataclasses
+    env = NavalParallelEnv(dataclasses.replace(cfg, sub_start_submerged=True),
+                           record_replays=False)
+    env.reset(seed=0, options={"classes": {"ship_0": "submarine", "ship_1": "battleship"}})
+    assert env._world.ships["ship_0"].submerged
+    assert not env._world.can_see("ship_1", "ship_0")         # 600 px: outside sonar

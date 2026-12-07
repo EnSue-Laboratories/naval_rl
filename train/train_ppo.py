@@ -546,6 +546,8 @@ def main():
                     help="damage shaping: 'raw' = --hit-reward per HP (old); 'hp' = "
                          "--shaping-hp-scale x fraction of max HP dealt / taken")
     ap.add_argument("--shaping-hp-scale", type=float, default=10.0)
+    ap.add_argument("--sub-start-submerged", action="store_true",
+                    help="scenario: submarines start the match submerged")
     ap.add_argument("--init", default=None, metavar="CKPT",
                     help="start from this checkpoint's weights (fine-tune), e.g. a "
                          "general model before training a --loadout specialist")
@@ -582,6 +584,7 @@ def main():
                            hit_reward_per_damage=args.hit_reward,
                            shaping_norm=args.shaping_norm,
                            shaping_hp_scale=args.shaping_hp_scale,
+                           sub_start_submerged=args.sub_start_submerged,
                            approach_reward=args.approach_reward,
                            engage_dist=(args.engage_dist if args.engage_dist is not None
                                         else MatchConfig.engage_dist if ship_cls.has_radar

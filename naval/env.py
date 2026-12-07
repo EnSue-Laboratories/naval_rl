@@ -282,7 +282,9 @@ class NavalParallelEnv(ParallelEnv):
         * ``'teams': {agent: int}`` (default ship_0 -> 0, ship_1 -> 1);
         * ``'names': {agent: str}`` display names for the replay;
         * ``'swap_sides': True`` spawns ship_0 in the east and ship_1 in the
-          west (training alternates this so one policy learns both sides)."""
+          west (training alternates this so one policy learns both sides);
+        * ``'submerged': {agent: bool}`` starts those submarines submerged
+          (default: ``cfg.sub_start_submerged`` for every submarine)."""
         if seed is None:
             seed = int(np.random.default_rng().integers(0, 2**31))
         self._match_seed = int(seed)
@@ -314,6 +316,10 @@ class NavalParallelEnv(ParallelEnv):
         self._mirror = {a: sp[a][0][0] > cfg.map_size / 2.0 for a in self.possible_agents}
         self._world = World(cfg, self._loadouts, self.rng, sp,
                             classes=self._classes, teams=self._teams)
+        sub_spec = options.get("submerged") or {}
+        for a, s in self._world.ships.items():
+            if s.submarine and bool(sub_spec.get(a, cfg.sub_start_submerged)):
+                s.submerged = True
         self._step_count = 0
         self._last_replay_path = None
         self.agents = list(self.possible_agents)
