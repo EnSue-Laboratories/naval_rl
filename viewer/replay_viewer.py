@@ -71,6 +71,7 @@ INTERCEPT_TICKS = 12   # interception flash + debris
 CIWS_TICKS = 6         # CIWS tracer burst (ship -> shell)
 CIWS_KILL_TICKS = 12   # small air-burst of a shell the CIWS shot down
 SONAR_COLOR = (140, 200, 255)
+RADAR_RING = (70, 150, 195)     # radar range ring: brighter than the sweep
 CJK_FONTS = "hiraginosansgb,stheiti,pingfangsc,notosanscjksc,wenquanyizenhei,arialunicodems"
 
 
@@ -602,16 +603,19 @@ class Viewer:
             elif radar > 0:
                 rr = radar * scale
                 sweep = (t_now * 2.0) % 6.283
-                pygame.draw.circle(fx, RADAR_COLOR + (90,), (int(x), int(y)), int(rr), 1)
+                pygame.draw.circle(fx, RADAR_RING + (170,), (int(x), int(y)), int(rr), 2)
                 ex, ey = x + math.cos(sweep) * rr, y - math.sin(sweep) * rr
-                pygame.draw.line(fx, RADAR_COLOR + (70,), (x, y), (ex, ey), 1)
+                pygame.draw.line(fx, RADAR_COLOR + (90,), (x, y), (ex, ey), 1)
+                self._ring_label(fx, x, y, rr, f"RADAR {radar:g}", RADAR_RING)
             else:   # no radar: only the eye's visual range (dotted ring)
-                rr = max(float(cfg.get("visual_range", 200.0)),
-                         float(stats.get("telescope", 0.0) or 0.0)) * scale   # 望远镜
+                eyes = max(float(cfg.get("visual_range", 200.0)),
+                           float(stats.get("telescope", 0.0) or 0.0))   # 望远镜
+                rr = eyes * scale
                 for n in range(48):
                     a0 = n * 6.283 / 48
-                    pygame.draw.arc(fx, (150, 170, 120, 110),
+                    pygame.draw.arc(fx, (150, 170, 120, 150),
                                     (x - rr, y - rr, 2 * rr, 2 * rr), a0, a0 + 0.07, 1)
+                self._ring_label(fx, x, y, rr, f"EYES {eyes:g}", (170, 190, 135))
             sonar = float(stats.get("sonar_range", 0.0) or 0.0)
             if sonar > 0:        # sonar: faint light-blue dashed ring
                 rr = sonar * scale
@@ -619,6 +623,7 @@ class Viewer:
                     a0 = n * 6.283 / 40
                     pygame.draw.arc(fx, SONAR_COLOR + (70,),
                                     (x - rr, y - rr, 2 * rr, 2 * rr), a0, a0 + 0.08, 1)
+                self._ring_label(fx, x, y, rr, f"SONAR {sonar:g}", SONAR_COLOR, low=True)
             heal_r = float(stats.get("heal_radius", 0.0) or 0.0)
             if heal_r > 0 and s.get("cargo", 0.0) > 0:
                 pygame.draw.circle(fx, HEAL_COLOR + (45,), (int(x), int(y)),
@@ -856,6 +861,25 @@ class Viewer:
             loaded = n >= len(tubes) or tubes[n] <= 0.0
             col = (235, 240, 245) if loaded else (60, 60, 70)
             pygame.draw.line(world, col, W(lx, ly), W(lx, ly + math.sin(a) * 5), 2)
+
+    def _ring_label(self, fx, x, y, rr, text, col, low=False):
+        """Small label on a range ring, at the first point of the ring (from
+        the top, or the bottom with ``low``) that is on screen, so a ring that
+        is mostly off-screen still says what it is."""
+        font = getattr(self, "_ring_font", None)
+        if font is None:
+            font = self._ring_font = pygame.font.SysFont("Menlo", 11)
+        img = font.render(text, True, col)
+        img.set_alpha(200)
+        w, h = fx.get_width(), fx.get_height()
+        start = 1.5708 if not low else -1.5708            # screen up / down
+        for k in range(36):
+            for sgn in (1, -1):
+                a = start + sgn * k * 0.0873               # 5 degree steps both ways
+                px, py = x + math.cos(a) * rr, y - math.sin(a) * rr
+                if 4 <= px <= w - img.get_width() - 4 and 30 <= py <= h - 40:
+                    fx.blit(img, (int(px) + 3, int(py) - img.get_height() - 1))
+                    return
 
     def _draw_steam_deck(self, world, fx, s, color, W, L, B, tb, P, stats, t_now):
         """蒸汽战列舰 (1890s pre-dreadnought): dark hull, 2 twin 305 mm turrets
