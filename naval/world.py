@@ -42,7 +42,7 @@ class Shell:
     effect: float = 1.0       # x fire / part / detonation chances (gun calibre)
     calibre: float = 76.0     # mm (CIWS: heavy shells are harder to kill)
     ciws_engaged: bool = False   # a CIWS already fired at it (at most once per shell)
-    battery: str = "main"     # "main" (policy-fired) | "secondary" (automatic)
+    battery: str = "main"     # "main" (policy-fired) | "secondary" / "ciws" (automatic)
 
     @property
     def t_left(self) -> float:
@@ -512,7 +512,7 @@ class World:
             for k in range(len(s.ciws_left)):
                 left = s.ciws_left[k] - dt
                 s.ciws_left[k] = left if left > 1e-6 else 0.0
-            if s.dead or not self.shells:
+            if s.dead:
                 continue
             ready = [k for k, t in enumerate(s.ciws_left) if t <= 0.0]
             if not ready:
@@ -547,6 +547,35 @@ class World:
             if killed:
                 gone = {id(sh) for sh in killed}
                 self.shells = [sh for sh in self.shells if id(sh) not in gone]
+            # surface mode: mounts left over after the shells fire at a ship
+            spare = ready[len(cands):]
+            if spare and cfg.ciws_surface_range > 0.0:
+                self._ciws_surface(a, s, spare, events)
+
+    def _ciws_surface(self, a: str, s: "Ship", mounts: List[int],
+                      events: List[dict]) -> None:
+        """近防炮打水面目标: each spare mount fires one 20 mm burst (a small
+        fast shell, battery "ciws") at the nearest enemy ship in sight within
+        ``ciws_surface_range``, aimed at its predicted position."""
+        cfg = self.cfg
+        tgt = self.lock_target(a)
+        if tgt is None:
+            return
+        ts = self.ships[tgt]
+        d = math.hypot(ts.x - s.x, ts.y - s.y)
+        if d > cfg.ciws_surface_range:
+            return
+        t_f = d / cfg.ciws_surface_speed
+        ax, ay = ts.x + ts.vx * t_f, ts.y + ts.vy * t_f
+        aim = math.hypot(ax - s.x, ay - s.y)
+        for k in mounts:
+            s.ciws_left[k] = cfg.ciws_cooldown
+            events.append({"type": "ciws_fire", "agent": a, "owner": tgt, "surface": True,
+                           "x": round(s.x, 2), "y": round(s.y, 2),
+                           "sx": round(ax, 2), "sy": round(ay, 2)})
+            self._fire_salvo(a, s, [(0.0, 0.0)], 1, 0.0, ax, ay, aim,
+                             cfg.ciws_surface_spread, 0.02, cfg.ciws_surface_speed,
+                             cfg.ciws_surface_damage, 0.05, 20.0, "ciws", -1, events)
 
     def _step_shells(self, dt: float, events: List[dict], dealt: Dict[str, float],
                      taken: Dict[str, float], newly_dead: Set[str]) -> None:

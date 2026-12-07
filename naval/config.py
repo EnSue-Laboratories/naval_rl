@@ -159,6 +159,13 @@ CIWS_GUARD = 80.0              # px: only shells whose impact point is this clos
 CIWS_P = 0.25                  # kill chance per engagement
 CIWS_HEAVY_MM = 400.0          # shells of this calibre and up: half the chance
 CIWS_COOLDOWN = 1.0            # s per mount between engagements
+# Surface mode (wpd: 近防炮也可以攻击水面目标): a mount with no shell to engage
+# fires a 20 mm burst at the nearest enemy ship within CIWS_SURFACE_RANGE
+# (aimed with lead); shells always come first. Armour halves it (< 200 mm).
+CIWS_SURFACE_RANGE = 200.0     # px (~260 m)
+CIWS_SURFACE_DAMAGE = 6.0      # per burst (one 20 mm "shell" standing for the burst)
+CIWS_SURFACE_SPEED = 850.0     # px/s (~1100 m/s)
+CIWS_SURFACE_SPREAD = 0.02     # rad
 
 # ---- sonar 声呐 --------------------------------------------------------------
 # An enemy torpedo is detected within max(TORPEDO_DETECT, own sonar_range);
@@ -272,6 +279,10 @@ class MatchConfig:
     ciws_p: float = CIWS_P
     ciws_heavy_mm: float = CIWS_HEAVY_MM
     ciws_cooldown: float = CIWS_COOLDOWN
+    ciws_surface_range: float = CIWS_SURFACE_RANGE
+    ciws_surface_damage: float = CIWS_SURFACE_DAMAGE
+    ciws_surface_speed: float = CIWS_SURFACE_SPEED
+    ciws_surface_spread: float = CIWS_SURFACE_SPREAD
 
     islands: Tuple[Tuple[float, float, float], ...] = ()  # (x, y, radius)
     spawn_margin: float = 100.0

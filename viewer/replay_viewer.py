@@ -401,7 +401,9 @@ class Viewer:
             x, y = P(ev["x"], ev["y"])
             typ = ev["type"]
             r = _rng(j, k)
-            if typ == "fire" and ev.get("battery") == "secondary":
+            if typ == "fire" and ev.get("battery") == "ciws":
+                pass          # 近防炮 surface burst: drawn by its ciws_fire tracer
+            elif typ == "fire" and ev.get("battery") == "secondary":
                 if age < 3:   # 127 mm 副炮: small flash towards its aim point
                     tb = math.atan2(ev["ty"] - ev["y"], ev["tx"] - ev["x"])
                     mx, my = P(ev["x"] + 6 * math.cos(tb), ev["y"] + 6 * math.sin(tb))
@@ -483,6 +485,8 @@ class Viewer:
                     boom = 0.45                               # 30 mm: small bursts
                 if typ == "hit" and ev.get("battery") == "secondary":
                     boom = 0.6                                # 127 mm 副炮
+                elif typ == "hit" and ev.get("battery") == "ciws":
+                    boom = 0.3                                # 20 mm 近防炮
                 elif (typ == "hit" and ev.get("by") in self.big_gun
                       and not ev.get("weapon")):
                     big, boom = True, 1.25                    # 406 mm shell

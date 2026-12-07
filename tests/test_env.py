@@ -759,6 +759,7 @@ def _cruiser_env(gap, opp="patrol", **cfg_kw):
     cfg_kw.setdefault("vls_per_missile", 2.5)
     cfg_kw.setdefault("intercept_cooldown", 1.5)
     cfg_kw.setdefault("part_damage", False)
+    cfg_kw.setdefault("ciws_surface_range", 0.0)   # tested on its own below
     cfg_kw.setdefault("fire_chance", 0.0)
     cfg_kw.setdefault("detonation_chance", 0.0)
     return _class_env(gap, {"ship_0": "cruiser", "ship_1": opp}, **cfg_kw)
@@ -1189,6 +1190,20 @@ def test_missile_minimum_range_blocks_close_launch():
     w = env._world
     env.step({"ship_0": MSL, "ship_1": HOLD7})
     assert len(w.missiles) == 1
+
+
+def test_ciws_engages_a_close_surface_ship():
+    env = _cruiser_env(150.0, ciws_surface_range=200.0)   # patrol 150 px away
+    w = env._world
+    env.step({"ship_0": HOLD7, "ship_1": HOLD7})
+    evs = [e for e in w.event_log if e["type"] == "ciws_fire"]
+    assert evs and evs[0]["agent"] == "ship_0" and evs[0].get("surface")
+    assert any(sh.battery == "ciws" and sh.damage == env.cfg.ciws_surface_damage
+               for sh in w.shells) or any(e["type"] == "hit" and e.get("battery") == "ciws"
+                                          for e in w.event_log)
+    env = _cruiser_env(400.0, ciws_surface_range=200.0)   # out of range: silent
+    env.step({"ship_0": HOLD7, "ship_1": HOLD7})
+    assert not [e for e in env._world.event_log if e["type"] == "ciws_fire"]
 
 
 def test_classes_without_vls_ignore_missile_launch():
