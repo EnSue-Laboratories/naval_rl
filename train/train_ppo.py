@@ -46,7 +46,7 @@ if str(ROOT) not in sys.path:
 from naval.config import MatchConfig
 from naval.env import ACTION_SHAPE, OBS_DIM, NavalParallelEnv
 from naval.world import HOLD_ACTION
-from naval.scripted import steam_captain_env
+from naval.scripted import scripted_env
 
 N_ACT = len(ACTION_SHAPE)
 AGENT_IDS = ("ship_0", "ship_1")
@@ -261,7 +261,7 @@ def collect(envs, seed_base, policy, opponent, steps, gamma, lam, static_opp=Fal
         for e in range(random_envs):     # these envs face a uniform-random opponent
             a1[e] = np.random.randint(0, ACTION_SHAPE)
         for e in range(random_envs, min(n_envs, random_envs + scripted_envs)):
-            a1[e] = steam_captain_env(envs[e], AGENT_IDS[1], memos[e])
+            a1[e] = scripted_env(envs[e], AGENT_IDS[1], memos[e])
         if mix:
             groups = {}
             for e, (_, opp) in enumerate(mix):
@@ -269,7 +269,7 @@ def collect(envs, seed_base, policy, opponent, steps, gamma, lam, static_opp=Fal
             for opp, idx in groups.values():
                 if opp == "scripted":                 # the steam captain
                     for e in idx:
-                        a1[e] = steam_captain_env(envs[e], AGENT_IDS[1], memos[e])
+                        a1[e] = scripted_env(envs[e], AGENT_IDS[1], memos[e])
                 elif isinstance(opp, str):            # "random"
                     for e in idx:
                         a1[e] = np.random.randint(0, ACTION_SHAPE)

@@ -30,7 +30,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from naval.config import MatchConfig
-from naval.scripted import steam_captain, steam_captain_env  # noqa: F401
+from naval.scripted import scripted_env, steam_captain, steam_captain_env  # noqa: F401
 from naval.env import ACTION_SHAPE, NavalParallelEnv
 
 
@@ -80,6 +80,8 @@ def play_match(policy, opponent_kind, opponent, cfg, seed, record, replays_dir,
             a_opp = random_actions(rng)
         elif opponent_kind == "steam":      # scripted 1890s captain
             a_opp = steam_captain_env(env, "ship_1", memo)
+        elif opponent_kind == "scripted":   # the opponent class's scripted captain
+            a_opp = scripted_env(env, "ship_1", memo)
         elif opponent_kind == "idle":       # a target that just floats there
             a_opp = np.array([1, 1, 1] + [0] * (len(ACTION_SHAPE) - 3), dtype=np.int64)
         else:
@@ -141,7 +143,7 @@ def main():
                     help="play each seed from both sides (same world seed and sampling "
                          "seed), instead of alternating sides by seed parity")
     ap.add_argument("--against", default="random",
-                    help="'random', 'idle' (never moves or fires), 'steam' (scripted captain) or a second checkpoint .pt")
+                    help="'random', 'idle' (never moves or fires), 'steam' (scripted captain), 'scripted' (the opp class's scripted captain: steam / torpedo sub / ASW hunter) or a second checkpoint .pt")
     ap.add_argument("--matches", type=int, default=32)
     ap.add_argument("--seed-base", type=int, default=50_000)
     ap.add_argument("--no-shaping", action="store_true",
@@ -169,7 +171,7 @@ def main():
     from naval.ships import get_class
 
     def _ckpt_cfg(path) -> dict:
-        if not path or path in ("random", "idle", "steam"):
+        if not path or path in ("random", "idle", "steam", "scripted"):
             return {}
         return torch.load(path, map_location="cpu", weights_only=True).get("cfg", {})
 
@@ -178,7 +180,7 @@ def main():
 
     pol_cfg = _ckpt_cfg(args.ckpt)
     ship_class = get_class(args.ship_class or pol_cfg.get("ship_class")).name
-    opp_default = (_ckpt_cfg(args.against).get("ship_class") if args.against not in ("random", "idle", "steam")
+    opp_default = (_ckpt_cfg(args.against).get("ship_class") if args.against not in ("random", "idle", "steam", "scripted")
                    else pol_cfg.get("opp_class"))
     opp_class = get_class(args.opp_class or opp_default).name
     reset_opts = {"loadouts": {}, "names": {},
@@ -201,7 +203,7 @@ def main():
         cfg = dataclasses.replace(cfg, sub_start_submerged=False)
     policy = load_policy(args.ckpt)
     opponent = None
-    if args.against not in ("random", "idle", "steam"):
+    if args.against not in ("random", "idle", "steam", "scripted"):
         opponent = load_policy(args.against)
 
     if args.paired:     # every seed twice: policy west, then policy east

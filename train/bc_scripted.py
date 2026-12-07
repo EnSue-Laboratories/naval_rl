@@ -31,9 +31,10 @@ if str(ROOT) not in sys.path:
 
 from naval.config import MatchConfig
 from naval.env import NavalParallelEnv
-from naval.scripted import steam_captain_env, torpedo_sub_env
+from naval.scripted import asw_hunter_env, scripted_env, steam_captain_env, torpedo_sub_env
 
-BOTS = {"steam": (steam_captain_env, "steam"), "torpsub": (torpedo_sub_env, "submarine")}
+BOTS = {"steam": (steam_captain_env, "steam"), "torpsub": (torpedo_sub_env, "submarine"),
+        "asw": (asw_hunter_env, "destroyer")}
 from train.train_ppo import REWARD_SCALE, ActorCritic, load_compatible
 
 
@@ -52,7 +53,7 @@ def rollouts(opps, episodes, margins, seed0, gamma, bot="steam", base=None):
         while env.agents:
             a0 = fn(env, "ship_0", memo)
             if opp == "scripted":
-                a1 = steam_captain_env(env, "ship_1", memo1)[None]
+                a1 = scripted_env(env, "ship_1", memo1)[None]
             else:
                 with torch.no_grad():
                     a1, _ = opp.sample(torch.tensor(o["ship_1"][None], dtype=torch.float32))
