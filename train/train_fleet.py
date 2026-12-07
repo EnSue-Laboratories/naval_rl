@@ -261,6 +261,10 @@ def main():
     ap.add_argument("--scripted", nargs="*", default=[],
                     help="classes played by their scripted captain (not trained)")
     ap.add_argument("--opp", required=True, help="patrol-boat attacker checkpoint")
+    ap.add_argument("--frozen", nargs="*", default=[],
+                    help="classes played by their --init checkpoint but not trained")
+    ap.add_argument("--pirate-mix", type=float, default=0.0,
+                    help="share of episodes against scripted pirate waves")
     ap.add_argument("--wave-size", type=int, default=10)
     ap.add_argument("--waves", type=int, default=4)
     ap.add_argument("--sub-mix", type=float, default=0.3,
@@ -282,8 +286,10 @@ def main():
     rng = np.random.default_rng(args.seed)
     inits = dict(s.split("=", 1) for s in args.init)
     fleet = list(args.fleet)
-    learn = [c for c in dict.fromkeys(fleet) if c not in args.scripted]
+    learn = [c for c in dict.fromkeys(fleet)
+             if c not in args.scripted and c not in args.frozen]
     nets = {c: load_net(inits[c]) for c in learn}
+    frozen = {c: load_net(inits[c]).eval() for c in dict.fromkeys(args.frozen)}
     opts = {c: torch.optim.Adam(nets[c].parameters(), lr=args.lr) for c in learn}
     opp = load_net(args.opp)
     opp.eval()
@@ -306,8 +312,11 @@ def main():
 
     def new_episode(i):
         seed_ctr[0] += 1
-        subs = 2 if rng.random() < args.sub_mix else 0
-        o = reset_opts(fleet, args.wave_size, args.waves, enemy_subs=subs)
+        if rng.random() < args.pirate_mix:
+            o = reset_opts(fleet, args.wave_size, args.waves, pirates=True)
+        else:
+            subs = 2 if rng.random() < args.sub_mix else 0
+            o = reset_opts(fleet, args.wave_size, args.waves, enemy_subs=subs)
         obs, _ = envs[i].reset(seed=seed_ctr[0], options=o)
         memos[i] = defaultdict(dict)
         eps[i] = Episode()
@@ -337,6 +346,8 @@ def main():
                         c = cls_of[a]
                         if c in nets:
                             groups[c].append((i, a))
+                        elif c in frozen:
+                            groups["__frozen_" + c].append((i, a))
                         else:
                             acts[i][a] = scripted_env(env, a, memos[i][a])
                     else:
@@ -349,8 +360,9 @@ def main():
                 x = torch.as_tensor(np.stack([obs_all[i][a] for i, a in members]),
                                     dtype=torch.float32)
                 with torch.no_grad():
-                    if c == "__opp":
-                        at, _ = opp.sample(x)
+                    if c == "__opp" or c.startswith("__frozen_"):
+                        net_ = opp if c == "__opp" else frozen[c[len("__frozen_"):]]
+                        at, _ = net_.sample(x)
                         for (i, a), row in zip(members, at.numpy()):
                             acts[i][a] = row
                         continue
