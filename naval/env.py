@@ -90,7 +90,10 @@ OBS_DIM_V3 = (OBS_DIM_V2 + _DIM_VLS + MAX_ENEMY_MISSILES * _DIM_EMSL
 _DIM_SUB = 8
 OBS_DIM_V4 = OBS_DIM_V3 + _DIM_SUB   # = 133 (before anti-submarine warfare)
 _DIM_ASW = 7
-OBS_DIM = OBS_DIM_V4 + _DIM_ASW   # = 140
+OBS_DIM_V5 = OBS_DIM_V4 + _DIM_ASW   # = 140 (before fleets)
+FLEET_SLOTS = 4          # other ships besides the primary enemy (allies + enemies)
+_DIM_FLEET = 7
+OBS_DIM = OBS_DIM_V5 + FLEET_SLOTS * _DIM_FLEET   # = 168
 
 OBS_DOC = """\
 index  dim  meaning (normalized, float32)
@@ -152,6 +155,11 @@ index  dim  meaning (normalized, float32)
 136     own ASW rocket cooldown left / rocket_cooldown (1 without the kit) [0, 1]
 137     ping alert: an enemy's active sonar ping was heard (time left / reveal) [0, 1]
 138:139 that pinger's position at the ping (dx, dy) / radar_range (0 without one)
+140:167 fleet mode: up to FLEET_SLOTS (4) OTHER ships besides the primary enemy
+        (block 12..22 = nearest live enemy, preferring one in sight), nearest
+        first: live allies (always known, data link) and enemies in sight,
+        7 dims each: present, is ally, (dx, dy) / radar_range,
+        relative velocity / VEL_NORM, HP fraction        (all 0 in a 1v1)
 """
 
 OBS_LOW = np.full(OBS_DIM, -3.0, dtype=np.float32)
@@ -205,6 +213,13 @@ OBS_HIGH[_SUB_BASE + 6:_SUB_BASE + 8] = 1.0
 _ASW_BASE = OBS_DIM_V4                                     # 133: anti-submarine
 OBS_LOW[_ASW_BASE:_ASW_BASE + 5] = 0.0
 OBS_HIGH[_ASW_BASE:_ASW_BASE + 5] = 1.0
+_FLEET_BASE = OBS_DIM_V5                                   # 140: fleet mode
+for _k in range(FLEET_SLOTS):
+    _b = _FLEET_BASE + _DIM_FLEET * _k
+    OBS_LOW[_b:_b + 2] = 0.0
+    OBS_HIGH[_b:_b + 2] = 1.0
+    OBS_LOW[_b + 6] = 0.0
+    OBS_HIGH[_b + 6] = 1.0
 
 
 def _mirror_obs(o: np.ndarray) -> np.ndarray:
@@ -234,7 +249,30 @@ def _mirror_obs(o: np.ndarray) -> np.ndarray:
         o[b] = -o[b]                  # own missile dx
     o[_SUB_BASE + 4] = -o[_SUB_BASE + 4]   # nuclear threat dx
     o[_ASW_BASE + 5] = -o[_ASW_BASE + 5]   # heard ping dx
+    for k in range(FLEET_SLOTS):
+        b = _FLEET_BASE + _DIM_FLEET * k
+        o[b + 2] = -o[b + 2]          # other ship dx
+        o[b + 4] = -o[b + 4]          # other ship relative vx
     return o
+
+
+def fleet_spawns(cfg: MatchConfig, agents: List[str], teams: Dict[str, int],
+                 swap: bool = False) -> Dict[str, Tuple[Tuple[float, float], float]]:
+    """Default fleet formation: the lowest team id in a column on the west
+    edge (facing east), every other team on the east edge (facing west),
+    ships of a side spread evenly along y."""
+    m = cfg.map_size
+    first = min(teams.values())
+    sides: Dict[bool, List[str]] = {False: [], True: []}
+    for a in agents:
+        sides[(teams[a] != first) != swap].append(a)
+    out = {}
+    for east, group in sides.items():
+        x = m - cfg.spawn_margin if east else cfg.spawn_margin
+        for i, a in enumerate(group):
+            y = m * (i + 1) / (len(group) + 1)
+            out[a] = ((x, y), math.pi if east else 0.0)
+    return out
 
 
 class NavalParallelEnv(ParallelEnv):
@@ -244,13 +282,16 @@ class NavalParallelEnv(ParallelEnv):
 
     def __init__(self, cfg: Optional[MatchConfig] = None,
                  record_replays: bool = True,
-                 replays_dir: str = "replays"):
+                 replays_dir: str = "replays",
+                 agents: Optional[List[str]] = None):
+        """``agents``: ship slots (default the 1v1 pair ``ship_0`` / ``ship_1``).
+        More than two = fleet mode: give teams / classes in ``reset`` options."""
         super().__init__()
         self.cfg = cfg or MatchConfig()
         self._record = record_replays
         self._replays_dir = Path(replays_dir)
         # PettingZoo parallel API attributes
-        self.possible_agents = ["ship_0", "ship_1"]
+        self.possible_agents = list(agents) if agents else ["ship_0", "ship_1"]
         self.agents: List[str] = []
         self.observation_spaces = {
             a: Box(OBS_LOW, OBS_HIGH, dtype=np.float32)
@@ -270,6 +311,8 @@ class NavalParallelEnv(ParallelEnv):
         self._last_replay_path: Optional[str] = None
         self._match_seed: int = 0
         self._step_count: int = 0
+        self._waves: Optional[dict] = None      # wave mode state (see reset)
+        self._metrics: Optional[dict] = None    # fleet / wave efficiency metrics
 
     # ------------------------- PettingZoo parallel API ----------------------
     def observation_space(self, agent: str) -> Box:
@@ -279,9 +322,10 @@ class NavalParallelEnv(ParallelEnv):
         return self.action_spaces[agent]
 
     def state_space(self) -> Box:
-        """Global-state space (both agents' observations concatenated)."""
-        return Box(np.concatenate([OBS_LOW, OBS_LOW]),
-                   np.concatenate([OBS_HIGH, OBS_HIGH]),
+        """Global-state space (all agents' observations concatenated)."""
+        n = len(self.possible_agents)
+        return Box(np.concatenate([OBS_LOW] * n),
+                   np.concatenate([OBS_HIGH] * n),
                    dtype=np.float32)
 
     def state(self) -> np.ndarray:
@@ -302,7 +346,12 @@ class NavalParallelEnv(ParallelEnv):
         * ``'swap_sides': True`` spawns ship_0 in the east and ship_1 in the
           west (training alternates this so one policy learns both sides);
         * ``'submerged': {agent: bool}`` starts those submarines submerged
-          (default: ``cfg.sub_start_submerged`` for every submarine)."""
+          (default: ``cfg.sub_start_submerged`` for every submarine);
+        * ``'spawns': {agent: ((x, y), heading)}`` explicit positions (fleet
+          mode default: ``fleet_spawns`` columns on the west / east edges);
+        * ``'waves': {...}`` wave mode (see ``_setup_waves``): the ships of
+          one team are wave slots that respawn until ``count`` waves of
+          ``size`` ships (or ``total`` ships in ``'rolling'`` mode) are sunk."""
         if seed is None:
             seed = int(np.random.default_rng().integers(0, 2**31))
         self._match_seed = int(seed)
@@ -324,9 +373,15 @@ class NavalParallelEnv(ParallelEnv):
             else:
                 self._loadouts[a] = Loadout.random(self.rng)
         self._names = dict(options.get("names") or {})
-        sp = cfg.spawns()
-        if options.get("swap_sides"):
-            sp = {"ship_0": sp["ship_1"], "ship_1": sp["ship_0"]}
+        if options.get("spawns"):
+            sp = {a: tuple(options["spawns"][a]) for a in self.possible_agents}
+        elif self.possible_agents == ["ship_0", "ship_1"]:
+            sp = cfg.spawns()
+            if options.get("swap_sides"):
+                sp = {"ship_0": sp["ship_1"], "ship_1": sp["ship_0"]}
+        else:
+            sp = fleet_spawns(cfg, self.possible_agents, self._teams,
+                              swap=bool(options.get("swap_sides")))
         self._spawns = sp
         # a ship that starts on the east side sees a left-right mirrored world
         # (and its turn / turret inputs are mirrored back), so both sides look
@@ -340,6 +395,8 @@ class NavalParallelEnv(ParallelEnv):
                 s.submerged = True
         self._step_count = 0
         self._last_replay_path = None
+        self._setup_waves(options.get("waves"))
+        self._metrics = self._new_metrics() if self._fleet_mode() else None
         self.agents = list(self.possible_agents)
         self._obs_cache = {a: self._observe(a) for a in self.possible_agents}
         info = {a: self._info_base(a) for a in self.possible_agents}
@@ -352,16 +409,20 @@ class NavalParallelEnv(ParallelEnv):
         ``actions``: agent -> 7-int action (missing agents hold position).
         Firing is attempted on every repeated tick (only fires when loaded)."""
         total = {a: 0.0 for a in self.possible_agents}
-        for _ in range(max(1, int(self.cfg.action_repeat))):
-            obs, rew, terms, truns, info = self._tick(actions)
+        rep = max(1, int(self.cfg.action_repeat))
+        for r in range(rep):
+            # observations are only needed where the policy decides (the last
+            # repeated tick, or the tick the match ends on)
+            obs, rew, terms, truns, info = self._tick(actions, observe=(r == rep - 1))
             for a in total:
                 total[a] += rew[a]
             if terms[self.possible_agents[0]]:
                 break
         return obs, total, terms, truns, info
 
-    def _tick(self, actions: Dict[str, np.ndarray]):
-        """Advance exactly one simulation tick."""
+    def _tick(self, actions: Dict[str, np.ndarray], observe: bool = True):
+        """Advance exactly one simulation tick (observations and infos are
+        built only if ``observe`` or the match ended)."""
         if self._world is None:
             raise RuntimeError("call reset() before step()")
         hold = np.array(HOLD_ACTION, dtype=np.int64)
@@ -370,8 +431,11 @@ class NavalParallelEnv(ParallelEnv):
                 if actions.get(a) is not None else hold)
             for a in self.possible_agents
         }
-        pot_before = {a: self._approach_potential(a) for a in self.possible_agents}
-        seen_before = {a: self._enemy_in_sight(a) for a in self.possible_agents}
+        shaping = self.cfg.shaping      # (shaping-only bookkeeping is skipped otherwise)
+        pot_before = ({a: self._approach_potential(a) for a in self.possible_agents}
+                      if shaping and self.cfg.approach_reward else {})
+        seen_before = ({a: self._enemy_in_sight(a) for a in self.possible_agents}
+                       if shaping and self.cfg.blind_fire_penalty else {})
         for a in self.possible_agents:
             if self._mirror.get(a):
                 m = acts[a].copy()
@@ -425,8 +489,12 @@ class NavalParallelEnv(ParallelEnv):
             else:
                 rewards[a] = 0.0
         self._step_count += 1
+        if self._metrics is not None:
+            self._update_metrics(res)
+        if self._waves is not None:
+            self._step_waves(res)
         timed_out = self._world.t >= cfg.timeout_s - 1e-9
-        ended = bool(res["newly_dead"]) or timed_out
+        ended = self._match_over() or timed_out
         if ended:
             winner, reason = self._decide_winner()
             self._result = {
@@ -441,10 +509,17 @@ class NavalParallelEnv(ParallelEnv):
                     if reason == "draw_timeout" and cfg.shaping:
                         rewards[a] -= cfg.draw_penalty   # both lose a bit on a timeout
                     continue
-                rewards[a] += cfg.reward_win if a == winner else cfg.reward_lose
-        obs = {a: self._observe(a) for a in self.possible_agents}
-        self._obs_cache = obs
-        info = {a: self._info_base(a) for a in self.possible_agents}
+                won = (a == winner) or (winner == f"team_{self._teams[a]}")
+                rewards[a] += cfg.reward_win if won else cfg.reward_lose
+            if self._metrics is not None:
+                self._result["metrics"] = self.metrics()
+        if observe or ended:
+            obs = {a: self._observe(a) for a in self.possible_agents}
+            self._obs_cache = obs
+            info = {a: self._info_base(a) for a in self.possible_agents}
+        else:
+            obs = self._obs_cache
+            info = {a: {} for a in self.possible_agents}
         self._record_tick(res["events"])
         if ended:
             self._result["rewards"] = {a: float(rewards[a]) for a in rewards}
@@ -465,10 +540,37 @@ class NavalParallelEnv(ParallelEnv):
         return self._last_replay_path
 
     # ------------------------- internals ------------------------------------
+    def _fleet_mode(self) -> bool:
+        """More than two ships, allies sharing a team, or wave mode."""
+        return (len(self.possible_agents) > 2 or len(set(self._teams.values())) < 2
+                or self._waves is not None)
+
+    def _teams_alive(self) -> set:
+        return {s.team for s in self._world.ships.values() if not s.dead}
+
+    def _match_over(self) -> bool:
+        """1v1: any sink. Fleet: at most one team left with live ships (wave
+        mode: only once the attackers have no ships left to send)."""
+        alive = self._teams_alive()
+        if self._waves is not None and self._waves["team"] not in alive \
+                and self._waves["spawned"] < self._waves["total"]:
+            return False
+        if not self._fleet_mode():
+            return any(s.dead for s in self._world.ships.values())
+        return len(alive) <= 1
+
     def _decide_winner(self):
         """Single rule: a sink wins; on timeout it is a draw (or, with
-        ``timeout_hp_win``, the higher remaining-HP ratio wins)."""
+        ``timeout_hp_win``, the higher remaining-HP ratio wins). Fleet mode:
+        the last team with live ships wins (winner = ``'team_<id>'``)."""
         ships = self._world.ships
+        if self._fleet_mode():
+            alive = self._teams_alive()
+            if not alive:
+                return None, "draw_sunk"
+            if len(alive) == 1:
+                return f"team_{next(iter(alive))}", "sink"
+            return None, "draw_timeout"
         dead = {a for a, s in ships.items() if s.dead}
         if len(dead) == len(ships):
             return None, "draw_sunk"
@@ -482,10 +584,14 @@ class NavalParallelEnv(ParallelEnv):
             return None, "draw_timeout"
         return best, "timeout"
 
+    def _enemy_of(self, a: str) -> str:
+        """The primary enemy of ``a`` (observation block 12..22): the nearest
+        live enemy, preferring one in sight; in a 1v1 simply the other ship."""
+        e = self._world.nearest_enemy(a)
+        return e if e is not None else next(k for k in self._world.ships if k != a)
+
     def _enemy_in_sight(self, a: str) -> bool:
-        w = self._world
-        enemy = next(k for k in w.ships if k != a)
-        return w.can_see(a, enemy)
+        return self._world.nearest_enemy(a, visible_only=True) is not None
 
     def _approach_potential(self, a: str) -> float:
         """Potential for approach shaping: -(px beyond engage_dist) / 100.
@@ -494,7 +600,7 @@ class NavalParallelEnv(ParallelEnv):
         difference, it sums to (final - initial) and cannot be farmed."""
         w = self._world
         s = w.ships[a]
-        e = next(t for k, t in w.ships.items() if k != a)
+        e = w.ships[self._enemy_of(a)]
         d = math.hypot(e.x - s.x, e.y - s.y)
         return -max(0.0, d - self.cfg.engage_dist) / 100.0
 
@@ -503,11 +609,12 @@ class NavalParallelEnv(ParallelEnv):
         enemy right now (0 if the enemy is dead or outside radar)."""
         w = self._world
         s = w.ships[a]
-        e = next(t for k, t in w.ships.items() if k != a)
+        en = self._enemy_of(a)
+        e = w.ships[en]
         if s.dead or e.dead:
             return 0.0
         d = math.hypot(e.x - s.x, e.y - s.y)
-        if not w.can_see(a, next(k for k in w.ships if k != a)):
+        if not w.can_see(a, en):
             return 0.0
         bearing = math.atan2(e.y - s.y, e.x - s.x)
         c = max(0.0, math.cos(bearing - s.turret)) ** 8      # sharp: ~0.5 at 24 deg
@@ -531,7 +638,7 @@ class NavalParallelEnv(ParallelEnv):
         o[9] = math.cos(s.turret - s.heading)
         o[10] = s.range_level / (len(s.shell_ranges) - 1)
         o[11] = s.max_range / cfg.radar_range
-        enemy = next(b for b in w.ships if b != a)
+        enemy = self._enemy_of(a)
         e = w.ships[enemy]
         d = math.hypot(e.x - s.x, e.y - s.y)
         detected = w.can_see(a, enemy)
@@ -550,7 +657,7 @@ class NavalParallelEnv(ParallelEnv):
             o[22] = (d - s.shell_ranges[s.range_level]) / cfg.radar_range
         R = cfg.radar_range
         mine = sorted((sh for sh in w.shells if sh.owner == a), key=lambda sh: sh.t_left)
-        theirs = sorted((sh for sh in w.shells if sh.owner != a
+        theirs = sorted((sh for sh in w.shells if w.ships[sh.owner].team != s.team
                          and math.hypot(sh.x - s.x, sh.y - s.y) <= s.sight(cfg)),
                         key=lambda sh: sh.t_left)
         for k, group in enumerate((mine, theirs)):
@@ -596,7 +703,8 @@ class NavalParallelEnv(ParallelEnv):
         msp = max(cfg.missile_speed, 1e-6)
         sight = s.sight(cfg)
         seen = sorted(((math.hypot(m.x - s.x, m.y - s.y), m.id, m) for m in w.missiles
-                       if m.kind == "missile" and m.owner != a), key=lambda p: (p[0], p[1]))
+                       if m.kind == "missile" and w.ships[m.owner].team != s.team),
+                      key=lambda p: (p[0], p[1]))
         seen = [m for d_, _, m in seen if d_ <= sight][:MAX_ENEMY_MISSILES]
         for i, m in enumerate(seen):
             b = _EMSL_BASE + _DIM_EMSL * i
@@ -633,6 +741,25 @@ class NavalParallelEnv(ParallelEnv):
             o[_ASW_BASE + 4] = s.alert_t / max(cfg.ping_reveal, 1e-6)
             o[_ASW_BASE + 5] = (s.alert_xy[0] - s.x) / R
             o[_ASW_BASE + 6] = (s.alert_xy[1] - s.y) / R
+        # fleet mode: the nearest other ships (live allies, enemies in sight)
+        if len(w.ships) > 2:
+            others = []
+            for k_, t in w.ships.items():
+                if k_ == a or k_ == enemy or t.dead:
+                    continue
+                if t.team != s.team and not w.can_see(a, k_):
+                    continue
+                others.append((math.hypot(t.x - s.x, t.y - s.y), k_, t))
+            others.sort(key=lambda p: (p[0], p[1]))
+            for i, (_, _, t) in enumerate(others[:FLEET_SLOTS]):
+                b = _FLEET_BASE + _DIM_FLEET * i
+                o[b] = 1.0
+                o[b + 1] = 1.0 if t.team == s.team else 0.0
+                o[b + 2] = (t.x - s.x) / R
+                o[b + 3] = (t.y - s.y) / R
+                o[b + 4] = (t.vx - s.vx) / VEL_NORM
+                o[b + 5] = (t.vy - s.vy) / VEL_NORM
+                o[b + 6] = max(t.hp, 0.0) / t.max_hp
         if self._mirror.get(a):
             o = _mirror_obs(o)
         return np.clip(o, OBS_LOW, OBS_HIGH)
@@ -647,6 +774,142 @@ class NavalParallelEnv(ParallelEnv):
             "loadout": lo.as_dict() if lo is not None else None,
             "hp": float(self._world.ships[a].hp),
         }
+
+    # ------------------------- wave mode ------------------------------------
+    def _setup_waves(self, spec: Optional[dict]) -> None:
+        """``spec``: ``team`` (attacker team id, default 1), ``count`` waves of
+        ``size`` ships (default: the number of that team's slots) or
+        ``total`` ships; ``mode`` 'wave' (next wave when one is cleared) or
+        'rolling' (each sunk slot respawns at once); ``cls`` / ``loadout``
+        for respawned ships (default: the slot's own class / loadout).
+        Generic: pirates or any other class can be the attacker."""
+        if not spec:
+            self._waves = None
+            return
+        team = int(spec.get("team", 1))
+        slots = [a for a in self.possible_agents if self._teams[a] == team]
+        if not slots:
+            raise ValueError(f"wave team {team} has no ship slots")
+        size = int(spec.get("size", len(slots)))
+        if size > len(slots):
+            raise ValueError(f"wave size {size} > {len(slots)} slots")
+        total = int(spec.get("total", size * int(spec.get("count", 1))))
+        mode = spec.get("mode", "wave")
+        if mode not in ("wave", "rolling"):
+            raise ValueError(f"unknown wave mode {mode!r}")
+        for a in slots[size:]:          # slots beyond the first wave start out of play
+            s = self._world.ships[a]
+            s.dead, s.hp = True, 0.0
+        self._waves = {"team": team, "slots": slots, "size": size, "total": total,
+                       "mode": mode, "spawned": min(size, total), "killed": 0, "wave": 1,
+                       "cls": spec.get("cls"), "loadout": spec.get("loadout")}
+
+    def _respawn(self, a: str) -> None:
+        """Bring wave slot ``a`` back at full strength on its spawn line."""
+        wv = self._waves
+        cls = wv["cls"] or self._classes[a]
+        lo = None
+        if get_class(cls).uses_loadout:
+            spec = wv["loadout"]
+            lo = Loadout.validate(**spec) if spec else (
+                self._loadouts.get(a) or Loadout.random(self.rng))
+        (x, y), h = self._spawns[a]
+        if wv["mode"] == "rolling":     # rolling replacements arrive anywhere on the line
+            y = float(self.rng.uniform(0.1, 0.9)) * self.cfg.map_size
+        self._world.spawn_ship(a, cls, lo, x, y, h, wv["team"])
+        self._classes[a] = get_class(cls).name
+        wv["spawned"] += 1
+
+    def _step_waves(self, res: dict) -> None:
+        wv = self._waves
+        w = self._world
+        ev = res["events"]
+        for a in res["newly_dead"]:
+            if a in wv["slots"]:
+                wv["killed"] += 1
+        if wv["mode"] == "rolling":
+            for a in wv["slots"]:
+                n_live = sum(not w.ships[b].dead for b in wv["slots"])
+                if w.ships[a].dead and wv["spawned"] < wv["total"] and n_live < wv["size"]:
+                    self._respawn(a)
+                    ev.append({"type": "respawn", "agent": a, "spawned": wv["spawned"],
+                               "total": wv["total"]})
+        elif all(w.ships[a].dead for a in wv["slots"]) and wv["spawned"] < wv["total"]:
+            n = min(wv["size"], wv["total"] - wv["spawned"])
+            wv["wave"] += 1
+            for a in wv["slots"][:n]:
+                self._respawn(a)
+            ev.append({"type": "wave", "wave": wv["wave"], "ships": n,
+                       "spawned": wv["spawned"], "total": wv["total"]})
+
+    # ------------------------- fleet metrics --------------------------------
+    def _fleet_team(self) -> int:
+        """The defending fleet's team (the non-wave team / the lowest id)."""
+        if self._waves is not None:
+            return next(t for t in sorted(set(self._teams.values()))
+                        if t != self._waves["team"])
+        return min(self._teams.values())
+
+    @staticmethod
+    def _new_metrics() -> dict:
+        return {"kills": 0, "kill_times": [], "kills_by_weapon": {}, "shots": {},
+                "fleet_hp_lost": 0.0, "fleet_healed": 0.0, "fleet_lost": 0,
+                "damage_dealt": 0.0, "friendly_fire": 0.0}
+
+    def _update_metrics(self, res: dict) -> None:
+        mt, w = self._metrics, self._world
+        fleet = self._fleet_team()
+        for a, d in res["damage_taken"].items():
+            if w.ships[a].team == fleet:
+                mt["fleet_hp_lost"] += d
+            else:
+                mt["damage_dealt"] += d
+        mt["fleet_healed"] += sum(s.healed for s in w.ships.values() if s.team == fleet)
+        for ev in res["events"]:
+            t = ev["type"]
+            ag = ev.get("agent")
+            if t == "hit":
+                by, on = ev.get("by"), ev.get("on")
+                if (by in w.ships and on in w.ships and by != on
+                        and w.ships[by].team == fleet and w.ships[on].team == fleet):
+                    mt["friendly_fire"] += ev.get("damage", 0.0)
+                continue
+            if t == "sink":
+                if w.ships[ag].team == fleet:
+                    mt["fleet_lost"] += 1
+                    continue
+                mt["kills"] += 1
+                mt["kill_times"].append(round(w.t, 2))
+                k = ev.get("weapon") or ev.get("battery") or ev.get("cause") or "main"
+                mt["kills_by_weapon"][k] = mt["kills_by_weapon"].get(k, 0) + 1
+            elif ag in w.ships and w.ships[ag].team == fleet and t in (
+                    "fire", "missile_launch", "torpedo_launch", "depth_charge", "asw_rocket"):
+                k = (ev.get("battery") or "main") if t == "fire" else t.replace("_launch", "")
+                mt["shots"][k] = mt["shots"].get(k, 0) + 1
+
+    def metrics(self) -> Optional[dict]:
+        """Fleet / wave efficiency so far: kills, seconds per kill, kills by
+        weapon, shots fired per kind (one per shell / missile / torpedo /
+        charge), shots per kill, fleet HP lost / healed, ships lost."""
+        if self._metrics is None:
+            return None
+        mt = {k: (dict(v) if isinstance(v, dict) else list(v) if isinstance(v, list) else v)
+              for k, v in self._metrics.items()}
+        k = mt["kills"]
+        t = self._world.t
+        mt["time_s"] = round(t, 2)
+        mt["s_per_kill"] = round(t / k, 2) if k else None
+        total_shots = sum(mt["shots"].values())
+        mt["shots_total"] = total_shots
+        mt["shots_per_kill"] = round(total_shots / k, 2) if k else None
+        for key in ("fleet_hp_lost", "fleet_healed", "damage_dealt", "friendly_fire"):
+            mt[key] = round(mt[key], 1)
+        if self._waves is not None:
+            wv = self._waves
+            mt["waves"] = {"wave": wv["wave"], "spawned": wv["spawned"],
+                           "total": wv["total"], "killed": wv["killed"],
+                           "cleared": wv["killed"] >= wv["total"]}
+        return mt
 
     # ------------------------- replay recording -----------------------------
     def _new_replay(self) -> dict:
@@ -670,6 +933,8 @@ class NavalParallelEnv(ParallelEnv):
             }
         return {
             "version": 2,
+            "waves": ({k: v for k, v in self._waves.items() if k != "slots"}
+                      if self._waves else None),
             "seed": self._match_seed,
             "config": asdict(cfg),
             "agents": agents,

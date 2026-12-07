@@ -343,6 +343,9 @@ class World:
         self._charge_id = 0
         self.event_log: List[dict] = []
         self.ships: Dict[str, Ship] = {}
+        self._tick_n = 0                     # bumps every step: invalidates caches
+        self._near_cache: Dict[Tuple[str, bool], Optional[str]] = {}
+        self._near_tick = -1
         classes = classes or {}
         teams = teams or {}
         for n, (a, lo) in enumerate(loadouts.items()):
@@ -352,11 +355,96 @@ class World:
             self.ships[a].damage_control = self.ships[a].max_hp > cfg.dc_min_hp
             self.ships[a].interceptors_left = int(cfg.interceptor_stock)
 
+    def spawn_ship(self, a: str, cls: Optional[str], loadout: Optional[Loadout],
+                   x: float, y: float, heading: float, team: int) -> "Ship":
+        """(Re)create ship ``a`` at full strength (wave mode reuses dead slots)."""
+        sc: ShipClass = get_class(cls)
+        s = Ship(a, sc.stats(self.cfg, loadout), x, y, heading, team=team)
+        s.damage_control = s.max_hp > self.cfg.dc_min_hp
+        s.interceptors_left = int(self.cfg.interceptor_stock)
+        self.ships[a] = s
+        self._tick_n += 1
+        return s
+
+    def nearest_enemy(self, a: str, visible_only: bool = False) -> Optional[str]:
+        """Nearest live enemy of ``a`` (prefers ones ``a`` can see). Falls back
+        to any enemy ship (dead included) so 1v1 code always gets "the other
+        ship"; ``None`` only if ``a`` has no enemy at all. Cached per world
+        tick: call ``invalidate()`` after editing ships by hand."""
+        if self._near_tick != self._tick_n:          # positions moved: recompute
+            self._near_cache.clear()
+            self._near_tick = self._tick_n
+        key = (a, visible_only)
+        if key in self._near_cache:
+            return self._near_cache[key]
+        s = self.ships[a]
+        names = [k for k, t in self.ships.items() if k != a and t.team != s.team]
+        if not names:
+            self._near_cache[key] = None
+            return None
+        xy = np.array([(self.ships[k].x, self.ships[k].y) for k in names])
+        d = np.hypot(xy[:, 0] - s.x, xy[:, 1] - s.y)          # vectorised distances
+        order = sorted(range(len(names)), key=lambda i: (d[i], names[i]))
+        best_live = best_any = None
+        found = None
+        for i in order:
+            k = names[i]
+            if best_any is None:
+                best_any = k
+            if self.ships[k].dead:
+                continue
+            if best_live is None:
+                best_live = k
+            if self.can_see(a, k):
+                found = k
+                break
+        if visible_only:
+            out = found
+        else:
+            out = found or best_live or best_any
+        self._near_cache[key] = out
+        return out
+
+    def invalidate(self) -> None:
+        """Drop per-tick caches (after moving / killing ships by hand)."""
+        self._tick_n += 1
+
+    def _lockable(self, a: str, t: str) -> bool:
+        """Whether ``a`` holds a missile lock on ship ``t`` (live enemy, not
+        submerged, inside ``a``'s sight)."""
+        s, ts = self.ships[a], self.ships.get(t)
+        if ts is None or ts.dead or s.dead or ts.team == s.team or ts.submerged:
+            return False
+        return math.hypot(ts.x - s.x, ts.y - s.y) <= s.sight(self.cfg)
+
+    def missile_target(self, a: str) -> Optional[str]:
+        """Salvo target allocation: among the locked enemies outside the
+        minimum range, the one with the fewest missiles already inbound from
+        ``a``'s team (nearest first on ties). 1v1: the lock target."""
+        s = self.ships[a]
+        inbound: Dict[str, int] = {}
+        for m in self.missiles:
+            if m.kind == "missile" and m.target and self.ships[m.owner].team == s.team:
+                inbound[m.target] = inbound.get(m.target, 0) + 1
+        for o in self.ships.values():          # salvos already started count too
+            if o.team == s.team and o.salvo_left > 0 and o.salvo_target:
+                inbound[o.salvo_target] = inbound.get(o.salvo_target, 0) + o.salvo_left
+        best, key = None, None
+        for t_a in self.ships:
+            if not self._lockable(a, t_a) or self._too_close(a, t_a):
+                continue
+            ts = self.ships[t_a]
+            k = (inbound.get(t_a, 0), math.hypot(ts.x - s.x, ts.y - s.y), t_a)
+            if key is None or k < key:
+                best, key = t_a, k
+        return best
+
     # ------------------------------------------------------------------
     def step(self, actions: Dict[str, np.ndarray]) -> Dict:
         """Advance one tick. Returns events / damage bookkeeping / new deaths."""
         cfg = self.cfg
         dt = cfg.dt
+        self._tick_n += 1
         events: List[dict] = []
         newly_dead: Set[str] = set()
         dealt = {a: 0.0 for a in self.ships}
@@ -409,6 +497,18 @@ class World:
                 ax = s.x + math.cos(bearing) * aim
                 ay = s.y + math.sin(bearing) * aim
                 mounts = [(off, 0.0) for off in s.gun_mounts]
+                split = self._split_target(a, s) if len(mounts) >= 4 else None
+                if split is not None:
+                    # fleet: the aft mounts lay on a second enemy (director-aimed)
+                    fwd = [m for m in mounts if m[0] >= 0.0]
+                    aft = [m for m in mounts if m[0] < 0.0]
+                    t2 = self.ships[split]
+                    aim2 = min(s.max_range, math.hypot(t2.x - s.x, t2.y - s.y))
+                    sp2 = s.base_spread + s.spread_per_px * aim2
+                    self._fire_salvo(a, s, aft, s.barrels, s.barrel_gap, t2.x, t2.y, aim2, sp2,
+                                     s.range_spread_frac, s.shell_speed, s.shell_damage,
+                                     s.effect_scale, s.calibre_mm, "main", level, events)
+                    mounts = fwd
                 self._fire_salvo(a, s, mounts, s.barrels, s.barrel_gap, ax, ay, aim, spread,
                                  s.range_spread_frac, s.shell_speed, s.shell_damage,
                                  s.effect_scale, s.calibre_mm, "main", level, events)
@@ -445,9 +545,8 @@ class World:
                 s.intercept_left = left if left > 1e-6 else 0.0
                 if (fire_msl >= 1 and s.vls_left <= 0.0 and s.salvo_left == 0
                         and s.surfaced_steady):
-                    tgt = self.lock_target(a)
-                    if tgt is not None and self._too_close(a, tgt):
-                        tgt = None          # inside the missile minimum range: no launch
+                    tgt = self.missile_target(a)   # 1v1: the lock target, if not
+                                                   # inside the missile minimum range
                     if tgt is not None:     # start a rippled salvo of the chosen size
                         n_salvo = int(cfg.salvo_options[min(fire_msl, len(cfg.salvo_options)) - 1])
                         s.salvo_left = max(1, min(n_salvo, s.vls_cells))
@@ -459,7 +558,7 @@ class World:
                     s.salvo_t -= dt
                     tgt = s.salvo_target
                     if tgt not in self.ships or self.ships[tgt].dead \
-                            or self.lock_target(a) != tgt or self._too_close(a, tgt) \
+                            or not self._lockable(a, tgt) or self._too_close(a, tgt) \
                             or not s.surfaced_steady:
                         s.salvo_left = 0             # target gone / lock lost / too close
                                                      # / the submarine dives
@@ -490,6 +589,7 @@ class World:
         self._step_repairs(dt, events)
         self._step_heal(dt)
         self._step_ships(dt)
+        self._tick_n += 1                     # ships moved: drop cached lookups
         self.t += dt
         self.event_log.extend(events)
         return {"events": events, "damage_dealt": dealt,
@@ -610,6 +710,8 @@ class World:
             hit = []
             for t_a, ts in self.ships.items():
                 if ts.dead or not ts.submerged:
+                    continue
+                if not self.cfg.friendly_fire and ts.team == self.ships[c.owner].team:
                     continue
                 if _hull_dist(ts, c.x, c.y, self.cfg) <= c.radius:
                     hit.append(t_a)
@@ -765,8 +867,13 @@ class World:
                 continue
             cands = []
             for sh in self.shells:
-                if (sh.ciws_engaged or self.ships[sh.owner].team == s.team
-                        or math.hypot(sh.tx - s.x, sh.ty - s.y) > cfg.ciws_guard):
+                if sh.ciws_engaged or self.ships[sh.owner].team == s.team:
+                    continue
+                # aimed to land near this ship -- or near a live ally (fleet)
+                if math.hypot(sh.tx - s.x, sh.ty - s.y) > cfg.ciws_guard and not any(
+                        o is not s and not o.dead and o.team == s.team
+                        and math.hypot(sh.tx - o.x, sh.ty - o.y) <= cfg.ciws_guard
+                        for o in self.ships.values()):
                     continue
                 # closest approach to the ship along this tick's flight segment
                 if sh.age + dt >= sh.flight - 1e-9:
@@ -851,8 +958,11 @@ class World:
                 events.append({"type": "miss", "agent": sh.owner, "x": sh.x, "y": sh.y})
                 continue
             hit_any = False
+            own_team = self.ships[sh.owner].team
             for t_a, ts in self.ships.items():
                 if t_a == sh.owner or ts.dead or ts.submerged:   # shells pass over a sub
+                    continue
+                if not cfg.friendly_fire and ts.team == own_team:
                     continue
                 if _hull_dist(ts, sh.x, sh.y, cfg) <= ts.hull_beam + cfg.splash_radius:
                     hit_any = True
@@ -945,8 +1055,11 @@ class World:
             tp.y += math.sin(tp.heading) * step
             tp.run += step
             target = None
+            own_team = self.ships[tp.owner].team
             for t_a, ts in self.ships.items():
                 if t_a == tp.owner or ts.dead:
+                    continue
+                if not cfg.friendly_fire and ts.team == own_team:
                     continue
                 if _hull_dist(ts, tp.x, tp.y, cfg) <= ts.hull_beam + cfg.torpedo_hit_pad:
                     target = t_a
@@ -971,6 +1084,26 @@ class World:
                 continue
             keep.append(tp)
         self.torpedoes = keep
+
+    def _split_target(self, a: str, s: "Ship") -> Optional[str]:
+        """Split fire (fleet mode, director ships with >= 4 mounts): a second
+        locked enemy in gun range, other than the one the turret points at,
+        for the aft mounts. None in 1v1 (there is no second enemy)."""
+        if not s.rangefinder:
+            return None
+        cands = []
+        for t_a, ts in self.ships.items():
+            if not self._lockable(a, t_a):
+                continue
+            d = math.hypot(ts.x - s.x, ts.y - s.y)
+            if d > s.max_range:
+                continue
+            off = abs(_wrap(math.atan2(ts.y - s.y, ts.x - s.x) - s.turret))
+            cands.append((off, d, t_a))
+        if len(cands) < 2:
+            return None
+        cands.sort()
+        return min(cands[1:], key=lambda c: (c[1], c[2]))[2]   # nearest other one
 
     def _too_close(self, a: str, t: str) -> bool:
         """True if ship ``t`` is inside ``a``'s missile minimum range."""

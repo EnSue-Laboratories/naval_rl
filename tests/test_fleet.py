@@ -1,0 +1,238 @@
+"""Multi-ship melee (fleet mode) and wave mode tests."""
+import dataclasses
+import math
+
+import numpy as np
+import pytest
+
+from naval.config import MatchConfig
+from naval.env import (ACTION_SHAPE, FLEET_SLOTS, OBS_DIM, NavalParallelEnv, _DIM_FLEET,
+                       _FLEET_BASE)
+from naval.world import Shell
+
+HOLD = np.array([1, 1, 1, 0, 0, 0, 0])
+N_ACT = len(ACTION_SHAPE)
+
+
+def _quiet(**kw):
+    kw.setdefault("fire_chance", 0.0)
+    kw.setdefault("detonation_chance", 0.0)
+    kw.setdefault("part_damage", False)
+    kw.setdefault("ciws_surface_range", 0.0)
+    return MatchConfig(**kw)
+
+
+def _fleet(agents, classes, teams, cfg=None, spawns=None, waves=None, seed=1, **opt):
+    env = NavalParallelEnv(cfg or _quiet(), record_replays=False, agents=agents)
+    opts = {"classes": classes, "teams": teams}
+    if spawns:
+        opts["spawns"] = spawns
+    if waves:
+        opts["waves"] = waves
+    opts.update(opt)
+    obs, _ = env.reset(seed=seed, options=opts)
+    return env, obs
+
+
+def _kill(env, a):
+    s = env._world.ships[a]
+    s.hp, s.dead = 0.0, True
+    env._world.invalidate()
+
+
+def test_fleet_reset_spawns_obs_and_mirrored_fleet_block():
+    agents = ["f0", "f1", "f2", "e0", "e1"]
+    teams = {"f0": 0, "f1": 0, "f2": 0, "e0": 1, "e1": 1}
+    classes = {"f0": "battleship", "f1": "cruiser", "f2": "supply",
+               "e0": "patrol", "e1": "patrol"}
+    env, obs = _fleet(agents, classes, teams)
+    assert set(obs) == set(agents) and all(o.shape == (OBS_DIM,) for o in obs.values())
+    w = env._world
+    for a in agents:      # team 0 west, team 1 east; east ships see a mirrored world
+        assert (w.ships[a].x < 500) == (teams[a] == 0)
+        assert env._mirror[a] == (teams[a] == 1)
+    # every ship has some ally / enemy in its fleet block
+    o = obs["f0"]
+    present = [o[_FLEET_BASE + _DIM_FLEET * k] for k in range(FLEET_SLOTS)]
+    allies = [o[_FLEET_BASE + _DIM_FLEET * k + 1] for k in range(FLEET_SLOTS)]
+    assert sum(present) >= 2 and sum(allies) == 2          # f1, f2 (always known)
+    # mirroring: a west ally to the east-side e0 (its ally e1 north/south of it)
+    oe = obs["e0"]
+    b = _FLEET_BASE
+    assert oe[b] == 1.0 and oe[b + 1] == 1.0                # e1, its ally
+    assert abs(oe[b + 2]) < 1e-6                            # same x -> dx 0 either way
+
+
+def test_1v1_obs_fleet_block_is_zero():
+    env = NavalParallelEnv(_quiet(), record_replays=False)
+    obs, _ = env.reset(seed=3)
+    for o in obs.values():
+        assert np.all(o[_FLEET_BASE:] == 0.0)
+
+
+def test_primary_enemy_is_nearest_live_and_match_ends_only_when_a_team_is_gone():
+    agents = ["f0", "f1", "e0", "e1"]
+    teams = {"f0": 0, "f1": 0, "e0": 1, "e1": 1}
+    classes = {a: "cruiser" for a in agents}
+    sp = {"f0": ((200, 500), 0.0), "f1": ((200, 300), 0.0),
+          "e0": ((600, 500), math.pi), "e1": ((900, 500), math.pi)}
+    env, _ = _fleet(agents, classes, teams, spawns=sp)
+    assert env._enemy_of("f0") == "e0"
+    _kill(env, "e0")
+    assert env._enemy_of("f0") == "e1"
+    env.step({a: HOLD for a in agents})
+    assert env.agents, "one enemy left: the match goes on"
+    _kill(env, "e1")
+    _, _, terms, _, info = env.step({a: HOLD for a in agents})
+    assert all(terms.values())
+    assert info["f0"]["winner"] == "team_0" and info["e0"]["winner"] == "team_0"
+
+
+def test_missile_salvos_spread_over_enemies():
+    agents = ["f0", "f1", "e0", "e1"]
+    teams = {"f0": 0, "f1": 0, "e0": 1, "e1": 1}
+    classes = {"f0": "cruiser", "f1": "cruiser", "e0": "patrol", "e1": "patrol"}
+    sp = {"f0": ((100, 400), 0.0), "f1": ((100, 420), 0.0),
+          "e0": ((800, 450), math.pi), "e1": ((800, 560), math.pi)}
+    env, _ = _fleet(agents, classes, teams, spawns=sp)
+    w = env._world
+    one = np.array([1, 1, 1, 0, 0, 0, 1])       # missile option 1 = a single missile
+    assert w.missile_target("f1") == "e0"       # nearest for both cruisers
+    env.step({"f0": one, "f1": HOLD, "e0": HOLD, "e1": HOLD})
+    assert w.missiles[0].target == "e0"
+    assert w.missile_target("f1") == "e1"       # e0 already has one inbound
+    env.step({"f0": HOLD, "f1": one, "e0": HOLD, "e1": HOLD})
+    assert {m.target for m in w.missiles if m.kind == "missile"} == {"e0", "e1"}
+
+
+def test_battleship_splits_fire_over_two_targets():
+    agents = ["f0", "e0", "e1"]
+    teams = {"f0": 0, "e0": 1, "e1": 1}
+    classes = {"f0": "battleship", "e0": "patrol", "e1": "patrol"}
+    sp = {"f0": ((500, 500), 0.0), "e0": ((800, 500), math.pi),
+          "e1": ((500, 780), -math.pi / 2)}
+    env, _ = _fleet(agents, classes, teams, spawns=sp)
+    w = env._world
+    s = w.ships["f0"]
+    s.reload_t = s.reload_time
+    fire = np.array([1, 1, 1, 4, 1, 0, 0])
+    env.step({"f0": fire, "e0": HOLD, "e1": HOLD})
+    shots = [e for e in w.event_log if e["type"] == "fire" and e["agent"] == "f0"
+             and "battery" not in e]
+    near0 = [e for e in shots if math.hypot(e["tx"] - 800, e["ty"] - 500) < 120]
+    near1 = [e for e in shots if math.hypot(e["tx"] - 500, e["ty"] - 780) < 120]
+    assert near0 and near1 and len(near0) + len(near1) == len(shots)
+
+
+def test_1v1_battleship_never_splits():
+    env = NavalParallelEnv(_quiet(), record_replays=False)
+    env.reset(seed=2, options={"classes": {"ship_0": "battleship", "ship_1": "patrol"}})
+    w = env._world
+    assert w._split_target("ship_0", w.ships["ship_0"]) is None
+
+
+def test_supply_heals_allies_not_enemies():
+    agents = ["f0", "f1", "e0"]
+    teams = {"f0": 0, "f1": 0, "e0": 1}
+    classes = {"f0": "supply", "f1": "cruiser", "e0": "patrol"}
+    sp = {"f0": ((500, 500), 0.0), "f1": ((500, 560), 0.0), "e0": ((500, 420), 0.0)}
+    env, _ = _fleet(agents, classes, teams, spawns=sp)
+    w = env._world
+    w.ships["f1"].hp -= 100.0
+    w.ships["e0"].hp -= 100.0
+    hp_f1, hp_e0 = w.ships["f1"].hp, w.ships["e0"].hp
+    for _ in range(3):
+        env.step({a: HOLD for a in agents})
+    assert w.ships["f1"].hp > hp_f1
+    assert w.ships["e0"].hp == pytest.approx(hp_e0)
+    assert env.metrics()["fleet_healed"] > 0.0
+
+
+def test_ciws_covers_an_ally():
+    agents = ["f0", "f1", "e0"]
+    teams = {"f0": 0, "f1": 0, "e0": 1}
+    classes = {"f0": "cruiser", "f1": "supply", "e0": "patrol"}
+    sp = {"f0": ((500, 500), 0.0), "f1": ((610, 500), 0.0), "e0": ((100, 100), 0.0)}
+    env, _ = _fleet(agents, classes, teams, spawns=sp)
+    w = env._world
+    # an enemy shell flying along y=500 past the cruiser, to land on the supply ship
+    sh = Shell("e0", 300.0, 500.0, 500.0, 0.0, 610.0, 500.0, 0.62)
+    w.shells.append(sh)
+    for _ in range(4):
+        w.step({a: HOLD for a in agents})
+    assert any(e["type"] == "ciws_fire" and e["agent"] == "f0" for e in w.event_log)
+
+
+def test_friendly_fire_switch():
+    agents = ["f0", "f1", "e0"]
+    teams = {"f0": 0, "f1": 0, "e0": 1}
+    classes = {"f0": "patrol", "f1": "cruiser", "e0": "patrol"}
+    sp = {"f0": ((200, 200), 0.0), "f1": ((500, 500), 0.0), "e0": ((900, 900), 0.0)}
+    for ff, hurt in ((True, True), (False, False)):
+        env, _ = _fleet(agents, classes, teams, cfg=_quiet(friendly_fire=ff), spawns=sp)
+        w = env._world
+        hp = w.ships["f1"].hp
+        w.shells.append(Shell("f0", 500.0, 500.0, 0.0, 0.0, 500.0, 500.0, 0.05,
+                              damage=30.0))
+        w.step({a: HOLD for a in agents})
+        assert (w.ships["f1"].hp < hp) == hurt
+
+
+@pytest.mark.parametrize("mode", ["wave", "rolling"])
+def test_waves_respawn_until_all_are_sunk(mode):
+    agents = ["f0", "w0", "w1", "w2"]
+    teams = {"f0": 0, "w0": 1, "w1": 1, "w2": 1}
+    classes = {"f0": "battleship", "w0": "patrol", "w1": "patrol", "w2": "patrol"}
+    env, _ = _fleet(agents, classes, teams,
+                    waves={"team": 1, "size": 3, "count": 3, "mode": mode})
+    w = env._world
+    kills = 0
+    for wave in range(3):
+        for a in ("w0", "w1", "w2"):
+            assert not w.ships[a].dead
+            _kill(env, a)
+            # the sink happens outside world.step: report it like a real one
+            env._waves["killed"] += 1
+            env._metrics["kills"] += 1
+            kills += 1
+            if mode == "rolling" and kills <= 6:     # 3 start + 6 replacements = 9
+                env._step_waves({"newly_dead": set(), "events": []})
+                assert not w.ships[a].dead           # replaced at once
+        _, _, terms, _, info = env.step({a: HOLD for a in agents})
+        if wave < 2:
+            assert not any(terms.values())
+            if mode == "wave":
+                assert env._waves["wave"] == wave + 2
+    assert all(terms.values()) and info["f0"]["winner"] == "team_0"
+    m = env.metrics()
+    assert m["waves"]["spawned"] == 9 and m["waves"]["cleared"]
+
+
+def test_wave_metrics_count_real_kills_by_weapon():
+    agents = ["f0", "w0"]
+    teams = {"f0": 0, "w0": 1}
+    classes = {"f0": "patrol", "w0": "patrol"}
+    sp = {"f0": ((300, 500), 0.0), "w0": ((520, 500), math.pi)}
+    env, _ = _fleet(agents, classes, teams, spawns=sp,
+                    waves={"team": 1, "size": 1, "count": 2})
+    w = env._world
+    for _ in range(2):
+        t = w.ships["w0"]
+        t.hp = 1.0
+        w.shells.append(Shell("f0", t.x, t.y, 0.0, 0.0, t.x, t.y, 0.05, damage=30.0))
+        env.step({a: HOLD for a in agents})
+    m = env.metrics()
+    assert m["kills"] == 2 and m["kills_by_weapon"] == {"main": 2}
+    assert m["waves"]["cleared"] and not env.agents
+
+
+def test_scripted_captains_pick_the_nearest_enemy_in_a_fleet():
+    from naval.scripted import scripted_env
+    agents = ["f0", "e0", "e1"]
+    teams = {"f0": 0, "e0": 1, "e1": 1}
+    classes = {"f0": "destroyer", "e0": "patrol", "e1": "patrol"}
+    sp = {"f0": ((500, 500), 0.0), "e0": ((900, 900), 0.0), "e1": ((600, 500), 0.0)}
+    env, _ = _fleet(agents, classes, teams, spawns=sp)
+    act = scripted_env(env, "f0", {})
+    assert act.shape == (N_ACT,)
+    assert env._world.nearest_enemy("f0") == "e1"

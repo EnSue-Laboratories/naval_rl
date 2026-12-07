@@ -429,7 +429,7 @@ def test_damage_control_halves_fire_duration():
 
 def test_part_damage_effects_and_repair():
     from naval.env import OBS_DIM
-    assert OBS_DIM == 140
+    assert OBS_DIM == 168
     env = _world_env(450.0, fire_chance=0.0, detonation_chance=0.0)
     s0 = env._world.ships["ship_0"]
     hold = np.array([1, 1, 1, 0, 0])
@@ -1044,7 +1044,7 @@ def test_init_adapter_pads_inputs_and_adds_a_hold_biased_launch_head():
         old[k] = torch.randn(256, 88)
     fitted, notes = adapt_state_dict(old, dst)
     new.load_state_dict(fitted)
-    assert fitted["trunk.0.weight"].shape == (256, 140)
+    assert fitted["trunk.0.weight"].shape == (256, OBS_DIM)
     assert torch.equal(fitted["trunk.0.weight"][:, :88], old["trunk.0.weight"])
     assert torch.all(fitted["trunk.0.weight"][:, 88:] == 0)
     for h in (5, 6):
@@ -1052,7 +1052,7 @@ def test_init_adapter_pads_inputs_and_adds_a_hold_biased_launch_head():
         assert b[0] == 2.0 and all(x <= -2.0 for x in b[1:])     # starts on "hold"
         assert torch.all(fitted[f"policy_heads.{h}.weight"] == 0)
     assert len(notes) == 4
-    obs = torch.zeros(4, 140)
+    obs = torch.zeros(4, OBS_DIM)
     for h in (5, 6):
         probs = torch.softmax(new.policy_heads[h](new.trunk(obs)), -1)
         assert torch.all(probs[:, 0] > 0.97)
@@ -1401,7 +1401,7 @@ def test_adapter_loads_a_torpedo_era_checkpoint():
     assert torch.equal(fitted["trunk.0.weight"][:, :107], old["trunk.0.weight"])
     assert torch.all(fitted["trunk.0.weight"][:, 107:] == 0)
     assert torch.equal(fitted["policy_heads.5.bias"], old["policy_heads.5.bias"])
-    probs = torch.softmax(new.policy_heads[6](new.trunk(torch.randn(8, 140))), -1)
+    probs = torch.softmax(new.policy_heads[6](new.trunk(torch.randn(8, OBS_DIM))), -1)
     assert torch.all(probs[:, 0] > 0.97)
 
 

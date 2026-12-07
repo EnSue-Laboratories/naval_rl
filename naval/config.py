@@ -333,6 +333,9 @@ class MatchConfig:
     # surfaced start let a battleship's opening big missiles (2 x 300) sink
     # the 600 HP sub before its 5 s dive finished); False = v1 surfaced start
     sub_start_submerged: bool = True
+    # fleet mode: shells, torpedoes and ASW charges also hit allies (True,
+    # realistic); False = they pass friendly hulls. (Nukes always hit all.)
+    friendly_fire: bool = True
     nuke_damage: float = NUKE_DAMAGE
     nuke_sub_factor: float = NUKE_SUB_FACTOR
     ping_range: float = PING_RANGE

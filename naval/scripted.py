@@ -27,7 +27,7 @@ def steam_captain(w, me: str, memo: dict) -> np.ndarray:
     level nearest the distance and fire when on target. Out of sight: steam
     towards where it last saw the enemy, else the map centre."""
     s = w.ships[me]
-    e = next(x for k, x in w.ships.items() if k != me)
+    e = w.ships[w.nearest_enemy(me)]      # 1v1: the other ship
     d = math.hypot(e.x - s.x, e.y - s.y)
     n = len(ACTION_SHAPE)
     if not e.dead and d <= s.sight(w.cfg):
@@ -71,10 +71,11 @@ def torpedo_sub(w, me: str, memo: dict) -> np.ndarray:
     the bearing is within 0.2 rad and the range under 330 px. Out of contact:
     head for where it last heard the enemy, else the map centre."""
     s = w.ships[me]
-    e = next(x for k, x in w.ships.items() if k != me)
+    en = w.nearest_enemy(me)              # 1v1: the other ship
+    e = w.ships[en]
     n = len(ACTION_SHAPE)
     d = math.hypot(e.x - s.x, e.y - s.y)
-    if not e.dead and w.can_see(me, next(k for k in w.ships if k != me)):
+    if not e.dead and w.can_see(me, en):
         memo["seen"] = (e.x, e.y)
         t = d / max(w.cfg.torpedo_speed, 1e-6)
         tx, ty = e.x + e.vx * t, e.y + e.vy * t
@@ -117,7 +118,7 @@ def asw_hunter(w, me: str, memo: dict) -> np.ndarray:
     a torpedo whenever a beam tube bears on the lead point; the gun on a
     surfaced enemy."""
     s = w.ships[me]
-    en = next(k for k in w.ships if k != me)
+    en = w.nearest_enemy(me)              # 1v1: the other ship
     e = w.ships[en]
     cfg = w.cfg
     n = len(ACTION_SHAPE)
