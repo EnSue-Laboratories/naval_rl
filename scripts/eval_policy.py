@@ -53,6 +53,19 @@ def random_actions(rng: np.random.Generator) -> np.ndarray:
     return rng.integers(0, ACTION_SHAPE, size=len(ACTION_SHAPE), dtype=np.int64)
 
 
+def steam_captain_env(env, me: str, memo: dict) -> np.ndarray:
+    """``steam_captain`` for a ship inside ``env``: the env mirrors the turn /
+    turret inputs of a ship that starts in the east (so policies always see
+    "start west"), but the captain thinks in world coordinates, so pre-flip
+    them and the env's mirroring flips them back."""
+    a = steam_captain(env._world, me, memo)
+    if env._mirror.get(me):
+        a = a.copy()
+        a[1] = 2 - a[1]
+        a[2] = 2 - a[2]
+    return a
+
+
 def steam_captain(w, me: str, memo: dict) -> np.ndarray:
     """蒸汽战列舰's scripted captain: only what it can see (eyes, no radar).
     In sight: steer at the enemy, train the turrets on it, pick the range
@@ -105,7 +118,7 @@ def play_match(policy, opponent_kind, opponent, cfg, seed, record, replays_dir,
         if opponent_kind == "random":
             a_opp = random_actions(rng)
         elif opponent_kind == "steam":      # scripted 1890s captain
-            a_opp = steam_captain(env._world, "ship_1", memo)
+            a_opp = steam_captain_env(env, "ship_1", memo)
         elif opponent_kind == "idle":       # a target that just floats there
             a_opp = np.array([1, 1, 1] + [0] * (len(ACTION_SHAPE) - 3), dtype=np.int64)
         else:
@@ -233,6 +246,12 @@ def main():
           f"({args.matches} matches, spawn gap {cfg.map_size - 2 * cfg.spawn_margin:g})")
     print(f"policy wins {pol_wins}, opponent wins {opp_wins}, draws {draws} "
           f"| win rate {pol_wins / max(1, args.matches):.2f} | reasons: {by_reason}")
+    for side, par in (("west", 0), ("east", 1)):    # swap_sides = odd seeds: policy in the east
+        sr = [r for r in rows if r["seed"] % 2 == par]
+        if sr:
+            print(f"  policy starting {side}: wins {sum(r['winner'] == 'ship_0' for r in sr)}, "
+                  f"losses {sum(r['winner'] == 'ship_1' for r in sr)}, "
+                  f"draws {sum(r['winner'] is None for r in sr)}")
     print(f"avg steps: {np.mean([r['steps'] for r in rows]):.0f}, "
           f"avg policy reward: {np.mean([r['policy_reward'] for r in rows]):+.1f}")
     n = max(1, len(rows))

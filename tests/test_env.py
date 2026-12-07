@@ -1861,3 +1861,30 @@ def test_steam_battleship_class_guns_only_eyes_only():
     c = get_class("steam")
     assert c.telescope == 400.0
     assert c.radar_range == 0.0 and c.vls_cells == 0 and c.torpedo_tubes == () and c.ciws == 0
+
+
+def test_steam_captain_turns_its_turret_onto_the_enemy_from_either_side():
+    """Regression: the env mirrors the inputs of an east-side ship; the
+    scripted captain must still train its turret onto the enemy (from the
+    east it used to slew away from it and never fired its main guns)."""
+    import importlib.util, math, pathlib
+    spec = importlib.util.spec_from_file_location(
+        "eval_policy", pathlib.Path(__file__).resolve().parents[1] / "scripts" / "eval_policy.py")
+    ep = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(ep)
+    cfg = MatchConfig(spawn_margin=350.0)                 # 300 px: inside the telescope
+    hold = np.array([1, 1, 1, 0, 0, 0, 0])
+    for swap in (False, True):
+        env = NavalParallelEnv(cfg, record_replays=False)
+        env.reset(seed=0, options={"classes": {"ship_0": "patrol", "ship_1": "steam"},
+                                   "swap_sides": swap})
+        st, en = env._world.ships["ship_1"], env._world.ships["ship_0"]
+        st.turret += 0.8                                  # turret trained 0.8 rad off target
+
+        def err():
+            want = math.atan2(en.y - st.y, en.x - st.x)
+            return abs((want - st.turret + math.pi) % (2 * math.pi) - math.pi)
+        e0, memo = err(), {}
+        for _ in range(10):
+            env.step({"ship_0": hold, "ship_1": ep.steam_captain_env(env, "ship_1", memo)})
+        assert err() < e0 - 0.1, f"turret slewed the wrong way (swap_sides={swap})"
