@@ -65,6 +65,9 @@ class GunSpec:
     rangefinder: bool = False      # 测距仪 + 激光: the aimed distance snaps to the true
                                    # distance of the locked enemy (the policy still
                                    # picks the bearing; its range level is the fallback)
+    fire_control_arc: float = 0.0  # rad: with the rangefinder, a locked enemy within
+                                   # this of the turret bearing is auto-aimed (each
+                                   # mount aims at its current position, no lead)
 
 
 @dataclass(frozen=True)
@@ -202,6 +205,7 @@ class ShipClass:
             "ciws": int(self.ciws),
             "sonar_range": float(self.sonar_range),
             "rangefinder": bool(g.rangefinder),
+            "fire_control_arc": float(g.fire_control_arc),
             "armor": bool(self.armor),
             "secondary": (None if self.secondary is None else {
                 "name": self.secondary.name,
@@ -314,7 +318,7 @@ BATTLESHIP = ShipClass(
         barrels=3,
         barrel_gap=2.5,
         shell_damage=150.0,
-        reload_s=30.0,
+        reload_s=15.0,            # proposal was ~30 s: too slow vs cruiser6 (see ROADMAP)
         shell_speed=585.0,        # ~760 m/s
         max_range=800.0,          # out to the radar horizon
         base_spread=0.008,        # rangefinder + laser: tighter than the 76 mm
@@ -324,6 +328,7 @@ BATTLESHIP = ShipClass(
         calibre_mm=406.0,
         effect_scale=10.0 / 3.0,  # 406 mm: ~10 % detonation per hit (76 mm: 3 %)
         rangefinder=True,
+        fire_control_arc=0.15,    # ~9 deg: point the turrets roughly, the director aims
     ),
     secondary=SecondarySpec(
         name="127mm",

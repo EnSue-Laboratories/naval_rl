@@ -1699,7 +1699,7 @@ def test_battleship_class_stats():
     assert st["max_hp"] == 1200.0 and st["thrust"] == pytest.approx(knots_to_px(22.0))
     assert st["armor"] and st["rangefinder"] and not st["satellite"]
     assert len(st["gun_mounts"]) == 4 and st["barrels"] == 3
-    assert st["shell_damage"] == 150.0 and st["reload_s"] == 30.0
+    assert st["shell_damage"] == 150.0 and st["reload_s"] == 15.0
     assert st["calibre_mm"] == 406.0 and st["max_range"] == 800.0
     assert st["radar_range"] == 800.0 and st["sonar_range"] == 250.0
     assert st["ciws"] == 4 and len(st["torpedo_tubes"]) == 2
@@ -1789,3 +1789,18 @@ def test_battleship_smoke_matches():
                 obs, rew, term, trunc, info = env.step(acts)
                 assert all(np.isfinite(o).all() for o in obs.values())
                 done = all(term.values())
+
+
+def test_battleship_fire_control_arc():
+    """Turret 0.1 rad off: the director still aims at the enemy; 0.3 rad off: it
+    does not (the shells follow the turret bearing)."""
+    for off, near in ((0.1, True), (0.3, False)):
+        env = _bb_env(700.0)
+        w = env._world
+        w.ships["ship_0"].turret += off
+        env.step({"ship_0": np.array([1, 1, 1, 0, 1, 0, 0]), "ship_1": HOLD7})
+        e = w.ships["ship_1"]
+        d = np.mean([math.hypot(sh.tx - e.x, sh.ty - e.y) for sh in w.shells
+                     if sh.battery == "main"])
+        assert (d < 60.0) == near
+

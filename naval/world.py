@@ -133,7 +133,7 @@ class Ship:
         "healed", "torpedo_tubes", "tube_left", "satellite",
         "vls_cells", "vls_left", "intercept_left", "salvo_left", "salvo_t", "salvo_target", "salvo_n",
         "interceptors_left", "calibre_mm", "ciws_left", "sonar_range",
-        "rangefinder", "armor", "sec", "sec_reload_t", "missile_damage", "vls_per_missile",
+        "rangefinder", "fire_control_arc", "armor", "sec", "sec_reload_t", "missile_damage", "vls_per_missile",
     )
 
     def __init__(self, agent: str, stats: Dict, x: float, y: float, heading: float,
@@ -211,6 +211,7 @@ class Ship:
         self.ciws_left: List[float] = [0.0] * int(stats.get("ciws", 0))
         self.sonar_range: float = float(stats.get("sonar_range", 0.0))
         self.rangefinder: bool = bool(stats.get("rangefinder", False))
+        self.fire_control_arc: float = float(stats.get("fire_control_arc", 0.0))
         self.armor: bool = bool(stats.get("armor", False))
         self.sec: Optional[Dict] = stats.get("secondary")    # 副炮 spec (automatic)
         self.sec_reload_t = 0.0
@@ -336,20 +337,24 @@ class World:
                 # spread depends only on what the shooter chose (aimed
                 # distance, turret motion), never on the true enemy position
                 aim = s.shell_ranges[level]
+                bearing = s.turret
                 if s.rangefinder:      # 测距仪: aim at the locked enemy's true distance
                     tgt = self.lock_target(a)
                     if tgt is not None:
                         ts = self.ships[tgt]
                         aim = min(s.max_range, max(cfg.ship_radius * 2.0,
                                                    math.hypot(ts.x - s.x, ts.y - s.y)))
+                        tb = math.atan2(ts.y - s.y, ts.x - s.x)
+                        if abs(_wrap(tb - s.turret)) <= s.fire_control_arc:
+                            bearing = tb   # director: laser-aimed at where it is now
                 spread = (s.base_spread
                           + s.spread_per_px * aim
                           + (s.turn_spread_penalty if s.turret_in in (0, 2) else 0.0))
                 # salvo: every mount (patrol: fore + aft turret) and barrel aims
                 # at the same point (turret bearing x aimed distance from the
                 # ship's centre), each shell with its own spread
-                ax = s.x + math.cos(s.turret) * aim
-                ay = s.y + math.sin(s.turret) * aim
+                ax = s.x + math.cos(bearing) * aim
+                ay = s.y + math.sin(bearing) * aim
                 mounts = [(off, 0.0) for off in s.gun_mounts]
                 self._fire_salvo(a, s, mounts, s.barrels, s.barrel_gap, ax, ay, aim, spread,
                                  s.range_spread_frac, s.shell_speed, s.shell_damage,
