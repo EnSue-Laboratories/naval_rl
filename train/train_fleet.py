@@ -266,6 +266,8 @@ def main():
                     help="classes played by their --init checkpoint but not trained")
     ap.add_argument("--pirate-mix", type=float, default=0.0,
                     help="share of episodes against scripted pirate waves")
+    ap.add_argument("--skiffs", type=int, default=0,
+                    help="pirate episodes: skiffs per wave (the rest are galleons)")
     ap.add_argument("--wave-size", type=int, default=10)
     ap.add_argument("--waves", type=int, default=4)
     ap.add_argument("--sub-mix", type=float, default=0.3,
@@ -314,7 +316,8 @@ def main():
     def new_episode(i):
         seed_ctr[0] += 1
         if rng.random() < args.pirate_mix:
-            o = reset_opts(fleet, args.wave_size, args.waves, pirates=True)
+            o = reset_opts(fleet, args.wave_size, args.waves, pirates=True,
+                           skiffs=args.skiffs)
         else:
             subs = 2 if rng.random() < args.sub_mix else 0
             o = reset_opts(fleet, args.wave_size, args.waves, enemy_subs=subs)
