@@ -343,13 +343,15 @@ class NavalParallelEnv(ParallelEnv):
                 for ev in res["events"]:
                     md = ev.get("miss_dist")
                     if (ev["type"] == "miss" and ev["agent"] == a and md is not None
-                            and md < cfg.near_miss_radius):
+                            and md < cfg.near_miss_radius
+                            and "battery" not in ev):    # not the automatic 副炮
                         rewards[a] += cfg.near_miss_reward * (1.0 - md / cfg.near_miss_radius)
                 if cfg.aim_reward:
                     rewards[a] += cfg.aim_reward * self._aim_quality(a)
                 if cfg.blind_fire_penalty and not seen_before[a]:
                     evs = res["events"]
-                    if any(ev["type"] == "fire" and ev["agent"] == a for ev in evs):
+                    if any(ev["type"] == "fire" and ev["agent"] == a
+                           and "battery" not in ev for ev in evs):
                         rewards[a] -= cfg.blind_fire_penalty   # one per salvo ...
                     rewards[a] -= cfg.blind_fire_penalty * sum(   # ... and per torpedo
                         ev["type"] in ("torpedo_launch", "missile_launch")   # / missile

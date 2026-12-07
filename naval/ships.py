@@ -62,6 +62,32 @@ class GunSpec:
     effect_scale: float = 1.0      # x the per-hit fire / part / detonation chances
     rapid_fire: bool = False       # keep leftover reload time between salvos, so a
                                    # reload shorter than a few ticks averages right
+    rangefinder: bool = False      # 测距仪 + 激光: the aimed distance snaps to the true
+                                   # distance of the locked enemy (the policy still
+                                   # picks the bearing; its range level is the fallback)
+
+
+@dataclass(frozen=True)
+class SecondarySpec:
+    """副炮: an automatic secondary battery. Each mount sits at (along the
+    bow, across: + = left) px; a salvo fires only the mounts on the side
+    facing the target (across == 0: both sides). Fire control is automatic:
+    it fires whenever reloaded at the nearest enemy in sight within
+    ``max_range``, aiming at the predicted position (one-step lead)."""
+
+    name: str = "127mm"
+    mounts: Tuple[Tuple[float, float], ...] = ()
+    barrels: int = 2
+    barrel_gap: float = 2.0
+    shell_damage: float = 20.0
+    reload_s: float = 3.0
+    shell_speed: float = 600.0
+    max_range: float = 350.0
+    base_spread: float = 0.012
+    spread_per_px: float = 0.00005
+    range_spread_frac: float = 0.04
+    calibre_mm: float = 127.0
+    effect_scale: float = 0.5
 
 
 @dataclass(frozen=True)
@@ -104,6 +130,13 @@ class ShipClass:
     # px; 0 = eyes only. (Submarines later: sonar will also be the only way
     # to see a submerged submarine.)
     sonar_range: float = 0.0
+    # armour belt: shells below cfg.armor_min_mm calibre do cfg.armor_factor
+    # of their damage (missiles and torpedoes always do full damage)
+    armor: bool = False
+    secondary: Optional[SecondarySpec] = None   # 副炮 (automatic)
+    missile_damage: Optional[float] = None      # None: cfg.missile_damage
+    vls_per_missile: Optional[float] = None     # VLS s per missile; None: cfg value
+                                                # (a salvo is also capped at vls_cells)
 
     def stats(self, cfg: MatchConfig, loadout: Optional[Loadout] = None) -> Dict:
         """Flat stats dict for ``world.Ship`` (``loadout`` needed iff
@@ -168,6 +201,25 @@ class ShipClass:
             "calibre_mm": float(g.calibre_mm),
             "ciws": int(self.ciws),
             "sonar_range": float(self.sonar_range),
+            "rangefinder": bool(g.rangefinder),
+            "armor": bool(self.armor),
+            "secondary": (None if self.secondary is None else {
+                "name": self.secondary.name,
+                "mounts": tuple(tuple(m) for m in self.secondary.mounts),
+                "barrels": self.secondary.barrels,
+                "barrel_gap": self.secondary.barrel_gap,
+                "shell_damage": self.secondary.shell_damage,
+                "reload_s": self.secondary.reload_s,
+                "shell_speed": self.secondary.shell_speed,
+                "max_range": self.secondary.max_range,
+                "base_spread": self.secondary.base_spread,
+                "spread_per_px": self.secondary.spread_per_px,
+                "range_spread_frac": self.secondary.range_spread_frac,
+                "calibre_mm": self.secondary.calibre_mm,
+                "effect_scale": self.secondary.effect_scale,
+            }),
+            "missile_damage": pick(self.missile_damage, cfg.missile_damage),
+            "vls_per_missile": pick(self.vls_per_missile, cfg.vls_per_missile),
         })
         return st
 
@@ -244,8 +296,52 @@ CRUISER = ShipClass(
     sonar_range=300.0,            # hull sonar: enemy torpedoes within 300 px
 )
 
+BATTLESHIP = ShipClass(
+    name="battleship",
+    display_name="狗子号",
+    en_name="Goz",
+    max_hp=1200.0,                # > dc_min_hp: damage control
+    armor=True,                   # shells under 200 mm: half damage
+    top_speed_kn=22.0,
+    turn_rate=0.7,                # a 270 m hull turns slowly
+    hull_half_len=44.0,           # the biggest hull (~115 m drawn; the map is 1.3 km)
+    hull_beam=13.0,
+    draw_half_len=44.0,
+    draw_beam=13.0,
+    gun=GunSpec(
+        name="406mm",
+        mounts=(30.0, 17.0, -17.0, -30.0),   # 4 triple turrets: 2 fore, 2 aft
+        barrels=3,
+        barrel_gap=2.5,
+        shell_damage=150.0,
+        reload_s=30.0,
+        shell_speed=585.0,        # ~760 m/s
+        max_range=800.0,          # out to the radar horizon
+        base_spread=0.008,        # rangefinder + laser: tighter than the 76 mm
+        spread_per_px=0.00002,
+        range_spread_frac=0.02,
+        turret_rate=0.4,
+        calibre_mm=406.0,
+        effect_scale=10.0 / 3.0,  # 406 mm: ~10 % detonation per hit (76 mm: 3 %)
+        rangefinder=True,
+    ),
+    secondary=SecondarySpec(
+        name="127mm",
+        # 4 twin 127 mm, 2 per side, amidships
+        mounts=((8.0, 10.0), (-6.0, 10.0), (8.0, -10.0), (-6.0, -10.0)),
+    ),
+    radar_range=800.0,            # big radar with lock boxes, not the whole map
+    torpedo_tubes=(90.0, -90.0),  # 2 launchers, one per beam (anti-sub later)
+    vls_cells=2,                  # 2 big anti-ship missile launchers
+    missile_damage=300.0,
+    vls_per_missile=15.0,         # each launcher reloads 30 s (2 per 30 s)
+    ciws=4,                       # 4 CIWS, 2 per side
+    sonar_range=250.0,
+)
+
 #: registry: class name -> ShipClass
-SHIP_CLASSES: Dict[str, ShipClass] = {c.name: c for c in (PATROL, SUPPLY, CRUISER)}
+SHIP_CLASSES: Dict[str, ShipClass] = {c.name: c for c in (PATROL, SUPPLY, CRUISER,
+                                                          BATTLESHIP)}
 DEFAULT_CLASS = "patrol"
 
 
