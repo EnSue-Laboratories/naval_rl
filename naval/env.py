@@ -533,7 +533,8 @@ class NavalParallelEnv(ParallelEnv):
         # missiles: own VLS, enemy missiles in sight (seen like ships), own missiles
         if s.has_vls:
             o[_VLS_BASE] = min(1.0, s.vls_left / max(8.0 * cfg.vls_per_missile, 1e-6))
-            o[_VLS_BASE + 1] = 1.0 if (not s.dead and w.lock_target(a) is not None) else 0.0
+            lk = None if s.dead else w.lock_target(a)
+            o[_VLS_BASE + 1] = 1.0 if (lk is not None and not w._too_close(a, lk)) else 0.0
         else:
             o[_VLS_BASE] = 1.0
         msp = max(cfg.missile_speed, 1e-6)

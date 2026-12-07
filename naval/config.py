@@ -121,6 +121,7 @@ MISSILE_DAMAGE = 150.0
 MISSILE_HIT_PAD = 4.0          # hits the target's hull capsule within hull_beam + this
 MISSILE_EFFECT = 1.5           # x fire / part / detonation chances (big warhead)
 MISSILE_DET_CAP = 0.06         # cap on the per-hit magazine-detonation chance
+MISSILE_MIN_RANGE = 300.0      # px (~390 m): too close to arm/home -> no launch (wpd: 太近了不能用)
 MISSILE_MAX_FLIGHT = 12.0      # s (2280 px: the whole map, with room to turn)
 SALVO_OPTIONS = (1, 2, 4, 8, 16, 32, 90)   # salvo sizes the policy chooses from
                                # (wpd: 包括连射的数量; 90 = empty the VLS)
@@ -240,6 +241,7 @@ class MatchConfig:
     torpedo_cost: float = 0.0         # shaping: - this per torpedo launched (train: 0.3)
 
     missile_speed: float = MISSILE_SPEED
+    missile_min_range: float = MISSILE_MIN_RANGE
     missile_turn_rate: float = MISSILE_TURN_RATE
     missile_damage: float = MISSILE_DAMAGE
     missile_hit_pad: float = MISSILE_HIT_PAD

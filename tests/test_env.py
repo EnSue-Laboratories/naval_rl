@@ -718,7 +718,8 @@ def test_mirror_symmetry_holds_with_torpedoes_and_missiles():
     each other's missiles at once, torpedoes up close). Interceptors always
     kill here (p = 1) so no one-sided random roll breaks the symmetry."""
     cfg = MatchConfig(fire_chance=0.0, detonation_chance=0.0, part_damage=False, 
-                      spawn_margin=380.0, intercept_p=1.0)    # 240 px apart
+                      spawn_margin=380.0, intercept_p=1.0,  # 240 px apart
+                      missile_min_range=0.0)
     env = NavalParallelEnv(cfg, record_replays=False)
     classes = {"ship_0": "cruiser", "ship_1": "cruiser"}
     obs, _ = env.reset(seed=3, options={"classes": classes})
@@ -1174,6 +1175,20 @@ def test_missile_launch_needs_lock_and_vls_cooldown():
     s0.vls_left = 0.0
     env.step({"ship_0": MSL, "ship_1": HOLD7})
     assert sum(e["type"] == "missile_launch" for e in w.event_log) == 2
+
+
+def test_missile_minimum_range_blocks_close_launch():
+    from naval.env import _VLS_BASE
+    env = _cruiser_env(250.0)                  # inside the 300 px minimum range
+    w = env._world
+    obs, *_ = env.step({"ship_0": HOLD7, "ship_1": HOLD7})
+    assert obs["ship_0"][_VLS_BASE + 1] == 0.0  # no launchable lock
+    env.step({"ship_0": MSL, "ship_1": HOLD7})
+    assert w.missiles == []
+    env = _cruiser_env(400.0)                  # outside it: launches
+    w = env._world
+    env.step({"ship_0": MSL, "ship_1": HOLD7})
+    assert len(w.missiles) == 1
 
 
 def test_classes_without_vls_ignore_missile_launch():

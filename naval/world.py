@@ -385,6 +385,8 @@ class World:
                 s.intercept_left = left if left > 1e-6 else 0.0
                 if fire_msl >= 1 and s.vls_left <= 0.0 and s.salvo_left == 0:
                     tgt = self.lock_target(a)
+                    if tgt is not None and self._too_close(a, tgt):
+                        tgt = None          # inside the missile minimum range: no launch
                     if tgt is not None:     # start a rippled salvo of the chosen size
                         n_salvo = int(cfg.salvo_options[min(fire_msl, len(cfg.salvo_options)) - 1])
                         s.salvo_left = max(1, n_salvo)
@@ -396,8 +398,8 @@ class World:
                     s.salvo_t -= dt
                     tgt = s.salvo_target
                     if tgt not in self.ships or self.ships[tgt].dead \
-                            or self.lock_target(a) != tgt:
-                        s.salvo_left = 0             # target gone / lock lost
+                            or self.lock_target(a) != tgt or self._too_close(a, tgt):
+                        s.salvo_left = 0             # target gone / lock lost / too close
                     elif s.salvo_t <= 1e-9:
                         ts = self.ships[tgt]
                         n = max(1, s.salvo_n)
@@ -620,6 +622,11 @@ class World:
                 continue
             keep.append(tp)
         self.torpedoes = keep
+
+    def _too_close(self, a: str, t: str) -> bool:
+        """True if ship ``t`` is inside ``a``'s missile minimum range."""
+        s, ts = self.ships[a], self.ships[t]
+        return math.hypot(ts.x - s.x, ts.y - s.y) < self.cfg.missile_min_range
 
     def lock_target(self, a: str) -> Optional[str]:
         """The nearest live enemy ship in ``a``'s sight (a missile lock), or None."""
