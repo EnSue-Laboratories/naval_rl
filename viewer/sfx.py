@@ -110,6 +110,15 @@ def _make() -> Dict[str, np.ndarray]:
     gate = np.where(t < 0.33, 1.0, np.exp(-(t - 0.33) / 0.02))
     s["ciws"] = (0.45 * buzz + 0.25 * np.sin(2 * np.pi * 140 * t) * rounds) \
         * gate * np.minimum(1.0, t / 0.004)
+    # ping: active sonar, a clear ~1.3 kHz tone with a long ringing tail
+    n = int(SR * 1.4)
+    t = np.arange(n) / SR
+    s["ping"] = 0.35 * np.sin(2 * np.pi * 1320 * t) * _env(n, 0.004, 0.45)
+    # depth charge / ASW rocket burst: a muffled underwater thud
+    n = int(SR * 0.9)
+    t = np.arange(n) / SR
+    s["thud"] = (0.7 * np.sin(2 * np.pi * (55 - 20 * t) * t) * _env(n, 0.01, 0.3)
+                 + 0.4 * _lowpass(_noise(n, 21), 20) * _env(n, 0.01, 0.2))
     return {k: v.astype(np.float32) for k, v in s.items()}
 
 
@@ -153,6 +162,12 @@ def tick_sounds(tick: dict, small_gun: Iterable[str] = ()) -> List[str]:
     if "nuke_detonation" in types:
         names += ["big", "big", "torpedo"]   # 核爆: stacked deep booms
     if "nuke_launch" in types:
+        names.append("missile_launch")
+    if "ping" in types:
+        names.append("ping")
+    if "depth_charge_burst" in types or "asw_rocket_burst" in types:
+        names.append("thud")
+    if "asw_rocket" in types:
         names.append("missile_launch")
     if "ignite" in types:
         names.append("crackle")

@@ -1265,12 +1265,15 @@ class World:
 
     def _collide_ships(self) -> None:
         """Hulls can't overlap: push apart equally and cancel the closing speed
-        (equal-mass inelastic contact, no damage)."""
+        (equal-mass inelastic contact, no damage). A submerged submarine is
+        below the keel: no contact (a destroyer can run right over it)."""
         cfg = self.cfg
         live = [s for s in self.ships.values() if not s.dead]
         for i in range(len(live)):
             for j in range(i + 1, len(live)):
                 a, b = live[i], live[j]
+                if a.submerged or b.submerged:
+                    continue           # a submerged sub passes under a surface ship
                 dx, dy = b.x - a.x, b.y - a.y
                 d = math.hypot(dx, dy)
                 min_d = 2.0 * cfg.ship_radius

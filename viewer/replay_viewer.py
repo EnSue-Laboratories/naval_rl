@@ -71,6 +71,7 @@ INTERCEPT_TICKS = 12   # interception flash + debris
 CIWS_TICKS = 6         # CIWS tracer burst (ship -> shell)
 CIWS_KILL_TICKS = 12   # small air-burst of a shell the CIWS shot down
 SONAR_COLOR = (140, 200, 255)
+PING_TICKS = 18          # active-sonar ping ring animation
 RADAR_RING = (70, 150, 195)     # radar range ring: brighter than the sweep
 NUKE_TICKS = 90        # nuclear blast: flash, shock ring, mushroom cloud
 SUB_HULL = (26, 28, 34)          # 猫猫号: black teardrop hull
@@ -179,6 +180,7 @@ class Viewer:
         self._draw_wakes(fx, P, scale)
         self._draw_oil(fx, P, scale)
         self._draw_events_under(fx, P, scale)
+        self._draw_asw(fx, tick, P, scale)
         self._draw_torpedoes(fx, tick, P)
         world.blit(fx, (0, 0))
         fx.fill((0, 0, 0, 0))
@@ -666,6 +668,12 @@ class Viewer:
                      (-L - 6, -B * 0.15), (-L, -B * 0.35), (-L * 0.5, -B * 0.8),
                      (L * 0.2, -B), (L - 4, -B * 0.95), (L + 2, -B * 0.55)]
             color = SUB_HULL
+        elif cls == "destroyer":   # 柯基号: slim, sharp bow, transom stern
+            L = float(stats.get("draw_half_len") or stats.get("hull_half_len", 24.0))
+            B = float(stats.get("draw_beam") or stats.get("hull_beam", 6.0))
+            local = [(L + 12, 0), (L - 2, B * 0.8), (L - 10, B), (-L + 2, B),
+                     (-L, B * 0.85), (-L, -B * 0.85), (-L + 2, -B), (L - 10, -B),
+                     (L - 2, -B * 0.8)]
         elif cls == "supply":   # boxy cargo hull: blunt bow, square stern
             L = float(stats.get("draw_half_len") or stats.get("hull_half_len", 27.0))
             B = float(stats.get("draw_beam") or stats.get("hull_beam", 11.0))
@@ -706,6 +714,8 @@ class Viewer:
             self._draw_steam_deck(world, fx, s, color, W, L, B, tb, P, stats, t_now)
         elif cls == "cruiser":
             self._draw_cruiser_deck(world, s, color, W, L, B, tb, P, stats)
+        elif cls == "destroyer":
+            self._draw_destroyer_deck(world, fx, s, color, W, L, B, tb, P, stats, t_now)
         else:
             # superstructure + fore / aft turrets (both follow the same bearing)
             bridge = [W(lx, ly) for lx, ly in ((5, 5), (-5, 5), (-5, -5), (5, -5))]
@@ -983,6 +993,108 @@ class Viewer:
             loaded = n >= len(tubes) or tubes[n] <= 0.0
             col = (235, 240, 245) if loaded else (60, 60, 70)
             pygame.draw.line(world, col, W(lx, ly), W(ex, ey), 2)
+
+    def _draw_destroyer_deck(self, world, fx, s, color, W, L, B, tb, P, stats, t_now):
+        """柯基号: low superstructure with a corgi-head mast (two perky
+        triangular ears + a snout, facing the bow), a 76 mm mount forward,
+        one torpedo launcher per beam, depth-charge racks at the stern and a
+        pulsing sonar dome while its active ping still reveals."""
+        dark = tuple(int(c * 0.62) for c in color)
+        sup = [W(6, B * 0.6), W(-10, B * 0.6), W(-13, 0), W(-10, -B * 0.6), W(6, -B * 0.6)]
+        pygame.draw.polygon(world, dark, sup)
+        pygame.draw.polygon(world, OUTLINE, sup, 1)
+        # corgi head on the mast: face, snout toward the bow, two ears
+        fur = (214, 150, 80)
+        head = [W(2, 2.6), W(-3, 2.6), W(-3, -2.6), W(2, -2.6)]
+        pygame.draw.polygon(world, fur, head)
+        snout = [W(2, 1.4), W(6, 0.8), W(6, -0.8), W(2, -1.4)]
+        pygame.draw.polygon(world, (240, 225, 200), snout)
+        pygame.draw.circle(world, (30, 25, 25), [int(v) for v in W(6.2, 0)], 1)
+        for side in (1, -1):
+            ear = [W(-1, side * 2.4), W(-4.5, side * 4.8), W(-3.5, side * 1.2)]
+            pygame.draw.polygon(world, fur, ear)
+            pygame.draw.polygon(world, OUTLINE, ear, 1)
+        # 76 mm forward
+        mount = float((stats.get("gun_mounts") or [14.0])[0])
+        h = s["heading"]
+        mx = s["x"] + mount * math.cos(h)
+        my = s["y"] + mount * math.sin(h)
+        c0 = P(mx, my)
+        pygame.draw.line(world, OUTLINE, c0, P(mx + 11 * math.cos(tb), my + 11 * math.sin(tb)), 2)
+        pygame.draw.circle(world, OUTLINE, (int(c0[0]), int(c0[1])), 3)
+        # beam torpedo launchers (bright = loaded)
+        hl = float(stats.get("hull_half_len", L))
+        hb = float(stats.get("hull_beam", B))
+        tubes = s.get("tubes") or []
+        for n, a_deg in enumerate(stats.get("torpedo_tubes") or ()):
+            a = math.radians(a_deg)
+            lx, ly = -4.0, math.sin(a) * hb * 0.75
+            ex, ey = lx, ly + math.sin(a) * 4
+            loaded = n >= len(tubes) or tubes[n] <= 0.0
+            col = (235, 240, 245) if loaded else (60, 60, 70)
+            pygame.draw.line(world, col, W(lx, ly), W(ex, ey), 2)
+        # depth-charge racks at the stern (bright = ready)
+        ready = float(s.get("dc_cd", 0.0) or 0.0) <= 0.0
+        for side in (1, -1):
+            pygame.draw.line(world, (235, 235, 210) if ready else (70, 70, 70),
+                             W(-hl + 3, side * hb * 0.45), W(-hl + 9, side * hb * 0.45), 2)
+        # sonar dome under the bow pulses while the ping reveals
+        if float(s.get("ping_t", 0.0) or 0.0) > 0.0:
+            pulse = 0.5 + 0.5 * math.sin(t_now * 12.0)
+            pygame.draw.circle(fx, SONAR_COLOR + (int(120 + 120 * pulse),),
+                               [int(v) for v in W(hl * 0.6, 0)], 3)
+
+    def _draw_asw(self, fx, tick, P, scale):
+        """Active-sonar pings (an expanding ring out to their range),
+        depth charges sinking / rockets in flight, and their bursts."""
+        dt_cfg = float(self.cfg.get("dt") or 0.1)
+        for j, k, ev, age in self._recent(PING_TICKS):
+            if ev["type"] != "ping":
+                continue
+            f = age / PING_TICKS
+            x, y = P(ev["x"], ev["y"])
+            rr = float(ev.get("range", 800.0)) * scale * min(1.0, f * 1.4)
+            if rr > 2:
+                pygame.draw.circle(fx, SONAR_COLOR + (int(200 * (1 - f)),),
+                                   (int(x), int(y)), int(rr), 2)
+                pygame.draw.circle(fx, SONAR_COLOR + (int(90 * (1 - f)),),
+                                   (int(x), int(y)), max(1, int(rr * 0.8)), 1)
+            if age < PING_TICKS // 2:
+                self._ring_label(fx, x, y, max(rr, 30.0), "PING", SONAR_COLOR)
+        for c in tick.get("charges", ()):
+            if c["kind"] == "depth_charge":     # a dark can sinking, rings of bubbles
+                x, y = P(c["x"], c["y"])
+                pygame.draw.circle(fx, (30, 35, 40, 220), (int(x), int(y)), 3)
+                pygame.draw.circle(fx, (220, 235, 250, 120), (int(x), int(y)), 6, 1)
+            else:                               # rocket pattern in flight
+                fuse = max(1e-6, math.hypot(c["x"] - c["sx"], c["y"] - c["sy"])
+                           / float(self.cfg.get("rocket_speed", 200.0)))
+                p = 1.0 - max(0.0, min(1.0, c["t_left"] / fuse))
+                for n in range(5):
+                    ox = (n - 2) * 4.0
+                    rx = c["sx"] + (c["x"] - c["sx"]) * p + ox
+                    ry = c["sy"] + (c["y"] - c["sy"]) * p + 18.0 * math.sin(p * math.pi)
+                    px, py = P(rx, ry)
+                    pygame.draw.circle(fx, (255, 220, 150, 230), (int(px), int(py)), 2)
+        for j, k, ev, age in self._recent(SPLASH_TICKS * 2):
+            if ev["type"] not in ("depth_charge_burst", "asw_rocket_burst"):
+                continue
+            f = age / (SPLASH_TICKS * 2)
+            x, y = P(ev["x"], ev["y"])
+            rad = float(ev.get("radius", 50.0)) * scale
+            hit = bool(ev.get("hit"))
+            pygame.draw.circle(fx, (235, 245, 255, int(200 * (1 - f))), (int(x), int(y)),
+                               max(2, int(rad * (0.3 + 0.9 * f))), 2)
+            r = _rng(j, k)
+            spots = 1 if ev["type"] == "depth_charge_burst" else 6
+            for _ in range(spots):     # white water columns
+                ang, dd = r.random() * 6.283, r.random() * rad * (0.0 if spots == 1 else 0.8)
+                cx, cy = x + math.cos(ang) * dd, y + math.sin(ang) * dd
+                hgt = (14 if spots == 1 else 7) * math.sin(min(1.0, f * 2.0) * math.pi)
+                pygame.draw.ellipse(fx, (240, 248, 255, int(220 * (1 - f))),
+                                    (cx - 3, cy - hgt - 2, 6, hgt + 4))
+            if hit and age < 4:
+                pygame.draw.circle(fx, (255, 200, 120, 200), (int(x), int(y)), 6)
 
     def _draw_battleship_deck(self, world, s, color, W, L, B, tb, P, stats):
         """狗子号: tower superstructure + funnel amidships, 4 triple 406 mm
@@ -1273,6 +1385,12 @@ class Viewer:
                           " SURFACING" if s.get("dive_dir") == -1 else " SURFACE")
                 if s.get("nukes"):
                     cargo += " NUKE x1"
+            if st_.get("asw") and not s["dead"]:      # 柯基号's ASW kit
+                pc = float(s.get("ping_cd", 0.0) or 0.0)
+                rc = float(s.get("rocket_cd", 0.0) or 0.0)
+                cargo += (" PING" if pc <= 0 else f" PING {pc:.0f}s")
+                cargo += (" DC" if float(s.get("dc_cd", 0.0) or 0.0) <= 0 else " dc")
+                cargo += (" RKT" if rc <= 0 else f" RKT {rc:.0f}s")
             if st_.get("satellite"):
                 cargo += " SAT"
             if st_.get("sonar_range"):

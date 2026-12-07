@@ -2345,3 +2345,12 @@ def test_non_asw_classes_ignore_asw_commands_and_report_unavailable():
     assert env._world.charges == []
     assert not any(e["type"] in ("ping", "asw_rocket") for e in env._world.event_log)
     assert obs["ship_0"][_ASW_BASE] == 1.0 and obs["ship_0"][_ASW_BASE + 3] == 1.0
+
+
+def test_surface_ship_passes_over_a_submerged_sub():
+    env = _dd_env(600.0)
+    w = env._world
+    d, sub = w.ships["ship_0"], w.ships["ship_1"]
+    sub.x, sub.y = d.x + 5.0, d.y            # right under the destroyer
+    env.step({"ship_0": DD_HOLD, "ship_1": SUB_DIVE})
+    assert math.hypot(sub.x - d.x, sub.y - d.y) < 10.0   # not pushed apart
