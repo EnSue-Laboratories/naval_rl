@@ -14,7 +14,7 @@ events (the env runs with ``shaping=False``):
 * friendly fire: -3 per 100 HP dealt to allies (friendly fire stays ON — wpd)
 * gun discipline (wpd: 小狗子号在乱射): per main-battery shell aimed more
   than 80 px from every visible enemy (or with no enemy in sight): cruiser
-  -0.1, battleship -0.03 (12-shell salvos), others -0.05
+  -0.3, battleship -0.03 (12-shell salvos), others -0.05
 * launches: -0.02 per missile / torpedo (no spamming)
 * supply: +0.01 per HP healed, a penalty for being within 250 px of a
   visible enemy and a small bonus for keeping station behind the fleet
@@ -57,7 +57,7 @@ FLEET_CLASSES = ("battleship", "cruiser", "destroyer", "supply", "submarine")
 FF_PENALTY = 3.0
 #: gun discipline: per main-battery shell aimed > 80 px from every visible
 #: enemy (wpd: 小狗子号在乱射 — the 0.5 s 76 mm sprayed at 700 px)
-BAD_SHELL = {"cruiser": 0.1, "battleship": 0.03, "supply": 0.05, "patrol": 0.05}
+BAD_SHELL = {"cruiser": 0.3, "battleship": 0.03, "supply": 0.05, "patrol": 0.05}
 HOLD = np.array([1, 1, 1] + [0] * (len(ACTION_SHAPE) - 3), dtype=np.int64)
 
 
