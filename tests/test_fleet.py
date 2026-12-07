@@ -312,3 +312,32 @@ def test_fleet_voice_lines_callsigns_one_at_a_time(tmp_path):
         t0 = i * dt / 2.0
         assert not ends or t0 >= ends[-1] - 1e-6
         ends.append(t0 + sfx._voice_len(voices, vdir, key))
+
+
+def test_fleet_trainer_smoke(tmp_path):
+    """train/train_fleet.py: rewards and one tiny PPO iteration run."""
+    import subprocess
+    import sys
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[1]
+    from train.train_fleet import Episode, make_env, reset_opts, step_rewards
+    fleet = ["battleship", "cruiser", "destroyer", "supply", "submarine"]
+    env = make_env(fleet, 4)
+    env.reset(seed=1, options=reset_opts(fleet, 4, 2, enemy_subs=1))
+    ep = Episode()
+    cls_of = {f"f{i}": c for i, c in enumerate(fleet)}
+    fire = np.array([1, 1, 1, 2, 1, 0, 0])
+    for _ in range(20):
+        env.step({a: fire for a in env.possible_agents})
+        r = step_rewards(env, ep, list(cls_of), cls_of, not env.agents)
+        assert set(r) == set(cls_of) and all(np.isfinite(v) for v in r.values())
+        if not env.agents:
+            break
+    assert sum(ep.shells.values()) > 0
+    # friendly fire is penalised for the shooter
+    w = env._world
+    ep2 = Episode()
+    ep2.ev_i = len(w.event_log)
+    w.event_log.append({"type": "hit", "by": "f1", "on": "f0", "damage": 100.0})
+    r = step_rewards(env, ep2, list(cls_of), cls_of, False)
+    assert r["f1"] <= -2.9

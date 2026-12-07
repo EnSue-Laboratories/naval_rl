@@ -11,10 +11,10 @@ events (the env runs with ``shaping=False``):
   +5 for clearing every wave / -2 otherwise, -1 when a fleet ship sinks
 * own: +1 x damage dealt to enemies / target max HP, +1 per own kill,
   -0.5 x damage taken / own max HP, -2 when sunk
-* friendly fire: -3 x damage dealt to allies / ally max HP (friendly fire
-  stays ON — wpd)
-* gun discipline (wpd: 小狗子号在乱射): -0.02 per main-battery shell aimed
-  more than 80 px from every visible enemy (or with no enemy in sight)
+* friendly fire: -3 per 100 HP dealt to allies (friendly fire stays ON — wpd)
+* gun discipline (wpd: 小狗子号在乱射): per main-battery shell aimed more
+  than 80 px from every visible enemy (or with no enemy in sight): cruiser
+  -0.1, battleship -0.03 (12-shell salvos), others -0.05
 * launches: -0.02 per missile / torpedo (no spamming)
 * supply: +0.01 per HP healed, a penalty for being within 250 px of a
   visible enemy and a small bonus for keeping station behind the fleet
@@ -53,6 +53,11 @@ from naval.scripted import scripted_env
 from train.train_ppo import ActorCritic, adapt_state_dict
 
 FLEET_CLASSES = ("battleship", "cruiser", "destroyer", "supply", "submarine")
+#: friendly fire: reward -FF_PENALTY per 100 HP dealt to allies (wpd: 误伤开着)
+FF_PENALTY = 3.0
+#: gun discipline: per main-battery shell aimed > 80 px from every visible
+#: enemy (wpd: 小狗子号在乱射 — the 0.5 s 76 mm sprayed at 700 px)
+BAD_SHELL = {"cruiser": 0.1, "battleship": 0.03, "supply": 0.05, "patrol": 0.05}
 HOLD = np.array([1, 1, 1] + [0] * (len(ACTION_SHAPE) - 3), dtype=np.int64)
 
 
@@ -143,7 +148,7 @@ def step_rewards(env, ep: Episode, fleet_agents, cls_of, ended: bool):
                 r[on] -= 0.5 * dmg / ships[on].max_hp
             if by in r and on in ships and on != by:
                 if ships[on].team == fleet_team:
-                    r[by] -= 3.0 * dmg / ships[on].max_hp        # friendly fire
+                    r[by] -= FF_PENALTY * dmg / 100.0             # friendly fire
                 else:
                     r[by] += 1.0 * dmg / ships[on].max_hp
         elif t == "sink":
@@ -170,7 +175,7 @@ def step_rewards(env, ep: Episode, fleet_agents, cls_of, ended: bool):
             ok = tx is not None and any(
                 math.hypot(o.x - tx, o.y - ty) <= 80.0 for o in visible())
             if not ok:
-                r[a] -= 0.02
+                r[a] -= BAD_SHELL.get(cls_of[a], 0.05)
                 ep.shells_bad[cls_of[a]] += 1
         elif t in ("missile_launch", "torpedo_launch") and ev.get("agent") in r:
             r[ev["agent"]] -= 0.02
@@ -244,7 +249,7 @@ def main():
     ap.add_argument("--waves", type=int, default=4)
     ap.add_argument("--sub-mix", type=float, default=0.3,
                     help="share of episodes whose waves include 2 scripted enemy subs")
-    ap.add_argument("--lr", type=float, default=1e-4)
+    ap.add_argument("--lr", type=float, default=2e-4)
     ap.add_argument("--gamma", type=float, default=0.99)
     ap.add_argument("--lam", type=float, default=0.95)
     ap.add_argument("--clip", type=float, default=0.2)

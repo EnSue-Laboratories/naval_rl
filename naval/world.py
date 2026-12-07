@@ -607,7 +607,7 @@ class World:
                         s.salvo_left = 0             # target gone / lock lost / too close
                                                      # / the submarine dives
                     elif s.salvo_t <= 1e-9:
-                        if s.salvo_n > 1:      # multi-target salvo: re-pick per missile
+                        if s.salvo_n > 1 and cfg.salvo_retarget:   # multi-target salvo
                             nt, saturated = self.missile_retarget(a)
                             if saturated:      # every target covered: stop, refund cells
                                 s.vls_left = max(0.0, s.vls_left

@@ -333,6 +333,9 @@ class MatchConfig:
     # surfaced start let a battleship's opening big missiles (2 x 300) sink
     # the 600 HP sub before its 5 s dive finished); False = v1 surfaced start
     sub_start_submerged: bool = True
+    # multi-target salvos (wpd: 导弹锁定多个目标): with >= 2 locked enemies each
+    # rippled missile re-picks its target and the salvo stops once all are covered
+    salvo_retarget: bool = True
     # fleet mode: shells, torpedoes and ASW charges also hit allies (True,
     # realistic); False = they pass friendly hulls. (Nukes always hit all.)
     friendly_fire: bool = True
