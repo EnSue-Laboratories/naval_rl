@@ -71,6 +71,8 @@ def play_match(policy, opponent_kind, opponent, cfg, seed, record, replays_dir,
         a_pol = a0.cpu().numpy()[0]
         if opponent_kind == "random":
             a_opp = random_actions(rng)
+        elif opponent_kind == "idle":       # a target that just floats there
+            a_opp = np.array([1, 1, 1] + [0] * (len(ACTION_SHAPE) - 3), dtype=np.int64)
         else:
             with torch.no_grad():
                 a1, _ = opponent.sample(tobs[1:2])
@@ -119,7 +121,7 @@ def main():
     ap = argparse.ArgumentParser(description="evaluate a naval PPO checkpoint")
     ap.add_argument("--ckpt", required=True, help="checkpoint .pt of the policy")
     ap.add_argument("--against", default="random",
-                    help="'random' or a second checkpoint .pt")
+                    help="'random', 'idle' (never moves or fires) or a second checkpoint .pt")
     ap.add_argument("--matches", type=int, default=32)
     ap.add_argument("--seed-base", type=int, default=50_000)
     ap.add_argument("--no-shaping", action="store_true",
@@ -147,7 +149,7 @@ def main():
     from naval.ships import get_class
 
     def _ckpt_cfg(path) -> dict:
-        if not path or path == "random":
+        if not path or path in ("random", "idle"):
             return {}
         return torch.load(path, map_location="cpu", weights_only=True).get("cfg", {})
 
@@ -156,7 +158,7 @@ def main():
 
     pol_cfg = _ckpt_cfg(args.ckpt)
     ship_class = get_class(args.ship_class or pol_cfg.get("ship_class")).name
-    opp_default = (_ckpt_cfg(args.against).get("ship_class") if args.against != "random"
+    opp_default = (_ckpt_cfg(args.against).get("ship_class") if args.against not in ("random", "idle")
                    else pol_cfg.get("opp_class"))
     opp_class = get_class(args.opp_class or opp_default).name
     reset_opts = {"loadouts": {}, "names": {},
@@ -177,11 +179,11 @@ def main():
         cfg = dataclasses.replace(cfg, spawn_margin=args.spawn_margin)
     policy = load_policy(args.ckpt)
     opponent = None
-    if args.against != "random":
+    if args.against not in ("random", "idle"):
         opponent = load_policy(args.against)
 
     rows = [
-        play_match(policy, args.against if args.against != "random" else "random",
+        play_match(policy, args.against,
                    opponent, cfg, args.seed_base + i, args.record, args.replays_dir,
                    reset_opts)
         for i in range(args.matches)

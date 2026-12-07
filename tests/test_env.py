@@ -1834,3 +1834,18 @@ def test_battleship_fire_control_arc():
                      if sh.battery == "main"])
         assert (d < 60.0) == near
 
+
+def test_target_hulk_class_is_unarmed_and_tough():
+    from naval.ships import get_class
+    from naval.config import MatchConfig
+    st = get_class("target").stats(MatchConfig())
+    assert st["max_hp"] == 10000.0 and st["gun_mounts"] == ()
+    cfg = MatchConfig()
+    env = NavalParallelEnv(cfg, record_replays=False)
+    env.reset(seed=1, options={"classes": {"ship_0": "patrol", "ship_1": "target"}})
+    idle = np.array([1, 1, 1, 0, 1, 1, 1])     # even "fire" / "launch" do nothing
+    for _ in range(30):
+        env.step({"ship_0": np.array([1, 1, 1, 0, 0, 0, 0]), "ship_1": idle})
+    assert not [e for e in env._world.event_log if e.get("agent") == "ship_1"
+                and e["type"] in ("fire", "torpedo_launch", "missile_launch")]
+

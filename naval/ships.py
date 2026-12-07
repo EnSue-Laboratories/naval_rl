@@ -344,9 +344,28 @@ BATTLESHIP = ShipClass(
     sonar_range=250.0,
 )
 
+# 大靶船 (wpd: 专门挨打的厚血量靶船, 10000 血, 没有武器): a huge unarmed hulk
+# for weapon tests. Its "gun" never reloads and it has no radar; play it with
+# ``eval_policy.py --against idle`` (no model needed).
+TARGET = ShipClass(
+    name="target",
+    display_name="大靶船",
+    en_name="Target Hulk",
+    max_hp=10000.0,
+    top_speed_kn=10.0,
+    turn_rate=0.5,
+    hull_half_len=45.0,
+    hull_beam=14.0,
+    draw_half_len=45.0,
+    draw_beam=14.0,
+    gun=GunSpec(name="none", mounts=(), reload_s=1e9, max_range=1.0, turret_rate=0.1),
+    radar_range=0.0,
+    detonation_mult=0.0,          # no magazine on board
+)
+
 #: registry: class name -> ShipClass
 SHIP_CLASSES: Dict[str, ShipClass] = {c.name: c for c in (PATROL, SUPPLY, CRUISER,
-                                                          BATTLESHIP)}
+                                                          BATTLESHIP, TARGET)}
 DEFAULT_CLASS = "patrol"
 
 
