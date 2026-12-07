@@ -1736,7 +1736,7 @@ def test_battleship_class_stats():
     assert st["radar_range"] == 800.0 and st["sonar_range"] == 250.0
     assert st["ciws"] == 4 and len(st["torpedo_tubes"]) == 2
     assert st["vls_cells"] == 2 and st["missile_damage"] == 300.0
-    assert len(st["secondary"]["mounts"]) == 4 and st["secondary"]["calibre_mm"] == 127.0
+    assert len(st["secondary"]["mounts"]) == 4 and st["secondary"]["calibre_mm"] == 152.0
     env = _bb_env(700.0)
     s0 = env._world.ships["ship_0"]
     assert s0.damage_control and s0.sight(env.cfg) == 800.0
@@ -1790,11 +1790,13 @@ def test_battleship_secondary_auto_fires_one_side():
     ch, sh_ = math.cos(s0.heading), math.sin(s0.heading)
     sides = {round(-(sh.x - s0.x) * sh_ + (sh.y - s0.y) * ch) > 0 for sh in sec}
     assert len(sides) == 1
-    assert all(sh.calibre == 127.0 for sh in sec)
+    assert all(sh.calibre == 152.0 for sh in sec)
     from naval.ships import get_class
-    assert get_class("battleship").secondary.max_range == 500.0   # outranges the 76 mm
+    sp = get_class("battleship").secondary                         # wpd: 152 mm secondaries
+    assert (sp.name, sp.shell_damage, sp.reload_s, sp.max_range, sp.calibre_mm,
+            sp.effect_scale) == ("152mm", 50.0, 4.0, 600.0, 152.0, 0.8)
     # out of range: no secondary fire
-    env2 = _bb_env(600.0)
+    env2 = _bb_env(700.0)
     env2._world.ships["ship_0"].sec_reload_t = 10.0
     env2.step({"ship_0": HOLD7, "ship_1": HOLD7})
     assert not [sh for sh in env2._world.shells if sh.battery == "secondary"]
