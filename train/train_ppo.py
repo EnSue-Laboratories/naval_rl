@@ -130,6 +130,17 @@ def adapt_state_dict(src: dict, dst: dict):
             w[:, :v.shape[1]] = v
             out[k] = w
             notes.append(f"padded {k} {tuple(v.shape)} -> {tuple(w.shape)}")
+        elif (k.startswith("policy_heads.") and d.shape[0] > v.shape[0]
+              and d.shape[1:] == v.shape[1:]):
+            # a head gained options (e.g. missile launch 2 -> 5 salvo sizes):
+            # keep the old rows; new options get zero weights and a bias one
+            # below the old last option, so behaviour barely changes at first
+            w = torch.zeros_like(d)
+            w[:v.shape[0]] = v
+            if v.dim() == 1:
+                w[v.shape[0]:] = v[-1] - 1.0
+            out[k] = w
+            notes.append(f"grew head {k} {tuple(v.shape)} -> {tuple(w.shape)}")
         else:
             raise ValueError(f"shape mismatch for {k}: {tuple(v.shape)} vs {tuple(d.shape)}")
     head = re.compile(r"policy_heads\.(\d+)\.(weight|bias)$")
@@ -145,6 +156,9 @@ def adapt_state_dict(src: dict, dst: dict):
         else:
             b = torch.full_like(d, -2.0)
             b[0] = 2.0
+            if d.shape[0] > 2:   # keep P(hold) ~0.98 however many launch options
+                import math as _m
+                b[1:] = -2.0 - _m.log(d.shape[0] - 1)
             if d.shape[0] == len(NEW_HEAD_BIAS):
                 b = torch.tensor(NEW_HEAD_BIAS, dtype=d.dtype)
             out[k] = b
@@ -215,6 +229,9 @@ def collect(envs, seed_base, policy, opponent, steps, gamma, lam, static_opp=Fal
     torps = np.zeros(2, dtype=int)
     torp_hits = np.zeros(2, dtype=int)
     torp_wins = np.zeros(2, dtype=int)   # matches won with a torpedo in the final blow
+    msls = np.zeros(2, dtype=int)
+    msl_hits = np.zeros(2, dtype=int)
+    kills = np.zeros(2, dtype=int)       # enemy missiles shot down by own interceptors
 
     for t in range(steps):
         obs0 = np.stack([obs_prev[e][0] for e in range(n_envs)])
@@ -264,6 +281,12 @@ def collect(envs, seed_base, policy, opponent, steps, gamma, lam, static_opp=Fal
                         torps[AGENT_IDS.index(ev["agent"])] += 1
                     elif ev["type"] == "torpedo_hit":
                         torp_hits[AGENT_IDS.index(ev["agent"])] += 1
+                    elif ev["type"] == "missile_launch":
+                        msls[AGENT_IDS.index(ev["agent"])] += 1
+                    elif ev["type"] == "missile_hit":
+                        msl_hits[AGENT_IDS.index(ev["agent"])] += 1
+                    elif ev["type"] == "intercept_kill":
+                        kills[AGENT_IDS.index(ev["agent"])] += 1
                 if winner in AGENT_IDS and torpedo_decided(env._world.event_log, winner):
                     torp_wins[AGENT_IDS.index(winner)] += 1
                 s_ = seed_base + e + ep_seed[e] + 1
@@ -327,6 +350,9 @@ def collect(envs, seed_base, policy, opponent, steps, gamma, lam, static_opp=Fal
         "torps_per_ep_policy": float(torps[0]) / max(1, int(ep_count[:, 0].sum())),
         "torp_hits_per_ep_policy": float(torp_hits[0]) / max(1, int(ep_count[:, 0].sum())),
         "torp_wins_policy": int(torp_wins[0]),
+        "missiles_per_ep_policy": float(msls[0]) / max(1, int(ep_count[:, 0].sum())),
+        "missile_hits_per_ep_policy": float(msl_hits[0]) / max(1, int(ep_count[:, 0].sum())),
+        "intercepts_per_ep_policy": float(kills[0]) / max(1, int(ep_count[:, 0].sum())),
         "mean_ep_len": float(ep_len[:, 0].mean()) if ep_count[:, 0].sum() else float(steps),
     }
     return pool, stats
@@ -423,6 +449,12 @@ def main():
                     help="penalty per salvo (and per torpedo) fired while no enemy is "
                          "in sight (radar / visual / satellite): teaches the policy "
                          "to hold fire until it finds the enemy. 0 disables")
+    ap.add_argument("--torpedo-cost", type=float, default=0.3,
+                    help="shaping: cost per torpedo launched (discourages spamming); "
+                         "0 disables")
+    ap.add_argument("--missile-cost", type=float, default=0.5,
+                    help="shaping: cost per missile launched (discourages spamming); "
+                         "0 disables")
     ap.add_argument("--aim-reward", type=float, default=0.02,
                     help="per-tick aiming shaping at the start (0 to disable); "
                          "ignored with --no-shaping")
@@ -491,6 +523,8 @@ def main():
                            reward_lose=-args.win_reward,
                            aim_reward=args.aim_reward,
                            blind_fire_penalty=args.blind_fire_penalty,
+                           torpedo_cost=args.torpedo_cost,
+                           missile_cost=args.missile_cost,
                            draw_penalty=args.draw_penalty,
                            part_damage=not args.no_part_damage,
                            hit_reward_per_damage=args.hit_reward,

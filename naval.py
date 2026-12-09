@@ -4,7 +4,8 @@
     python naval.py train fleet2                 # train a general model (~15 min, 16 envs)
     python naval.py train goz --ship goz --from fleet1_best   # ship specialist
     python naval.py train kibble --class supply  # a supply-ship (狗粮袋子号) model
-    python naval.py train cruiser1 --class cruiser   # 小狗子号: 76 mm + 6 torpedo tubes
+    python naval.py train cruiser3 --class cruiser   # 小狗子号: 76 mm, torpedoes, missiles
+                                                     # (vs patrol boats unless --opp-class)
     python naval.py eval goz                   # 64 matches vs random, full map
     python naval.py duel goz fleet1_best       # model vs model, replays saved
     python naval.py watch goz                  # play one match and open the viewer
@@ -82,6 +83,7 @@ def main():
     t.add_argument("--iters", type=int, default=None,
                    help="iterations (default 400, or 200 with --from)")
     t.add_argument("--envs", type=int, default=16, help="parallel matches (CPU cores)")
+    t.add_argument("--dry-run", action="store_true", help="print the command, do not train")
 
     e = sub.add_parser("eval", help="win rate vs random (or --vs MODEL)")
     e.add_argument("model")
@@ -115,7 +117,9 @@ def main():
                              + ("" if p_ is t else "; default: the model's"))
         p_.add_argument("--opp-class", default=None,
                         help="opponent's ship class; default: " +
-                             ("same as --class" if p_ is t else "the opponent model's"))
+                             ("same as --class (cruiser: patrol, mirror cruiser "
+                              "self-play degenerated)" if p_ is t
+                              else "the opponent model's"))
     a = ap.parse_args()
 
     if a.cmd == "train":
@@ -125,8 +129,11 @@ def main():
             cmd += ["--loadout", a.ship]
         if a.ship_class:
             cmd += ["--ship-class", a.ship_class]
-        if a.opp_class:
-            cmd += ["--opp-class", a.opp_class]
+        opp = a.opp_class
+        if opp is None and (a.ship_class or "").strip().lower() == "cruiser":
+            opp = "patrol"      # mirror cruiser self-play degenerated (both hid)
+        if opp:
+            cmd += ["--opp-class", opp]
         if a.init:
             cmd += ["--init", model_path(a.init), "--static-until", 0, "--aim-reward", 0,
                     "--iters", a.iters or 200]
@@ -135,6 +142,9 @@ def main():
             no_radar = not get_class(a.ship_class).has_radar
             cmd += ["--curriculum", CURRICULUM_NO_RADAR if no_radar else CURRICULUM,
                     "--iters", a.iters or 400]
+        if a.dry_run:
+            print("$", " ".join(str(c) for c in cmd))
+            sys.exit(0)
         rc = run(cmd)
         if rc == 0:
             print(f"\ndone. next: python naval.py eval {a.name}   |   python naval.py watch {a.name}")

@@ -6,7 +6,11 @@ Generated with [Kokoro-82M](https://huggingface.co/hexgrad/Kokoro-82M) (Apache-2
 (`voice_schedule`): one line per side every 3 game seconds at most, most
 important event first (sinking > incoming torpedo > fire/damage > hits >
 contact > "Torpedo away!" > "Fire!"). "Torpedo in the water!" is said by the
-side an enemy torpedo first comes within the 100 px detection range of.
+side an enemy torpedo first comes within the 100 px detection range of;
+"Vampire, vampire!" when an enemy missile shows up in a side's sight (once per
+raid: again only after no enemy missile was in sight), "Splash one!" when its
+own interceptor shoots a missile down. Phonemes were checked for every word
+(US: `vˈæmpˌIəɹ`, UK: `vˈampIə` — nothing dropped).
 
 | file | line |
 |---|---|
@@ -26,3 +30,6 @@ side an enemy torpedo first comes within the 100 px detection range of.
 | magazine | Enemy magazine detonated! |
 | torpedo_warn | Torpedo in the water! |
 | torpedo_away | Torpedo away! |
+| missile_away | Missile away! |
+| vampire | Vampire, vampire! |
+| splash_one | Splash one! |

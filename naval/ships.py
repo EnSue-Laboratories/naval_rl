@@ -11,8 +11,9 @@ system existed, so matches without a class are bit-for-bit unchanged.
 
 Adding a class later (battleship, submarine, ...) = one more ``ShipClass``
 entry in ``SHIP_CLASSES``. Torpedo tubes (``torpedo_tubes``) and the
-satellite link (``satellite``) exist since the cruiser (小狗子号); missiles /
-sonar will need new fields (and new world code), not a new structure.
+satellite link (``satellite``) and the missile VLS (``vls_cells``) exist
+since the cruiser (小狗子号); sonar / submarines will need new fields (and
+new world code), not a new structure.
 
 Units: lengths in px (1 px ~ 1.3 m), speeds in knots where the field name
 says ``_kn`` (1 kn ~ 0.3957 px/s), otherwise px/s; times in seconds.
@@ -92,6 +93,9 @@ class ShipClass:
     # satellite data link: sees every surface ship on the map (not torpedoes,
     # they run under water), even with the radar knocked out
     satellite: bool = False
+    # vertical launch system: anti-ship missiles (one per cfg.vls_interval,
+    # unlimited ammo in v1) and automatic missile interceptors; 0 = none
+    vls_cells: int = 0
 
     def stats(self, cfg: MatchConfig, loadout: Optional[Loadout] = None) -> Dict:
         """Flat stats dict for ``world.Ship`` (``loadout`` needed iff
@@ -152,6 +156,7 @@ class ShipClass:
                              if self.empty_speed_kn is not None else st["thrust"]),
             "torpedo_tubes": tuple(float(a) for a in self.torpedo_tubes),
             "satellite": bool(self.satellite),
+            "vls_cells": int(self.vls_cells),
         })
         return st
 
@@ -221,8 +226,7 @@ CRUISER = ShipClass(
     # 6 tubes: bow, +-60, +-120, stern
     torpedo_tubes=(0.0, 60.0, -60.0, 120.0, -120.0, 180.0),
     satellite=True,               # full-map sight for surface ships
-    # TODO(missiles): 90 VLS cells with medium missiles (150 dmg, lock-on
-    # required) come with the missile system; not implemented yet.
+    vls_cells=90,                 # medium anti-ship missiles + interceptors
 )
 
 #: registry: class name -> ShipClass

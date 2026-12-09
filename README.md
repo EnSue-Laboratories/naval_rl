@@ -12,7 +12,7 @@ naval_rl/
 │   ├── config.py        # MatchConfig: every tunable constant (map, physics, radar, rewards)
 │   ├── loadout.py       # 100-point loadout (armor/speed/turret/range/reload) + validation
 │   ├── ships.py         # ship classes (舰种): patrol (default), supply (狗粮袋子号), cruiser (小狗子号)
-│   ├── world.py         # deterministic simulation: ships, turrets, shells, torpedoes, islands
+│   ├── world.py         # deterministic simulation: ships, turrets, shells, torpedoes, missiles, islands
 │   └── env.py           # NavalParallelEnv (PettingZoo AParallelEnv) + JSON replay recording
 ├── scripts/
 │   └── play_random.py   # random-policy vs random-policy runner (env sanity check)
@@ -48,7 +48,8 @@ python3 -m venv .venv
 .venv/bin/python naval.py train kibble --class supply   # supply ship 狗粮袋子号 (mirror self-play)
 .venv/bin/python naval.py eval kibble --close            # classes come from the checkpoint
 .venv/bin/python naval.py video kibble --vs kibble       # --class / --opp-class override
-.venv/bin/python naval.py train cruiser1 --class cruiser # 小狗子号: 76 mm + 6 torpedo tubes
+.venv/bin/python naval.py train cruiser3 --class cruiser --from cruiser2   # 小狗子号: 76 mm,
+                                                         # torpedoes, missiles; vs patrol by default
 .venv/bin/python naval.py eval cruiser1 --opp-class patrol   # vs a random patrol boat
 ```
 
@@ -149,7 +150,7 @@ Flags: `--no-shaping` (pure win/lose terminal rewards), `--islands`
     (1 shell × 30 per salvo, patrol ballistics, reload 4.4 s, max range 450 px);
     **6 torpedo tubes** at 0°, ±60°, ±120°, 180° from the bow; **satellite
     link**: sees every surface ship on the map (not torpedoes — they run under
-    water), even with the radar knocked out. Missiles (90 VLS cells) come later.
+    water), even with the radar knocked out; **90 VLS cells** (missiles, below).
 - **Torpedoes** (v1, surface mode only): the launch action fires one torpedo
   along the **turret bearing** from the closest *loaded* tube within ±35° of it
   (with tubes every 60° there is always one in reach while it is loaded); each
@@ -163,10 +164,39 @@ Flags: `--no-shaping` (pure win/lose terminal rewards), `--islands`
   invisible to radar and satellite: a ship notices an **enemy torpedo only
   within 100 px**; its own torpedoes are always known. Launching with no enemy
   in sight costs the blind-fire penalty like a salvo.
+- **Missiles** (v1, only the cruiser has a VLS): a medium anti-ship missile
+  (~250 m/s = 190 px/s, full-map range, unlimited ammo) **homes** on the enemy it
+  was locked on (pure pursuit, turns at most 1.2 rad/s) and hits its hull capsule
+  (within `hull_beam + 4` px) for **150 damage**, credited to the launcher, with
+  fire / part / detonation rolls at 1.5× (detonation capped at 6 %). **Lock
+  required**: the missile action launches only at an enemy currently in the
+  launcher's sight (radar / visual / satellite — so the cruiser can always lock);
+  one missile per action, at most one every **2.5 s**. If its target sinks first
+  it self-destructs; after 12 s of flight it falls into the sea.
+- **Interception**: only missiles stop missiles, and it is **automatic** (not a
+  policy action): a ship with a VLS fires an interceptor at the nearest enemy
+  missile that comes within **400 px** and has no interceptor on it yet, at most
+  one every **1.5 s** (separate from the missile cooldown). The interceptor
+  (300 px/s, homing) kills the missile with **70 %** (match RNG) when it reaches
+  it; on a miss the next one can go after the cooldown. Ships without a VLS
+  (patrol, supply) cannot intercept, so against a patrol boat every missile
+  hits: one sinks a light boat, two sink any. Missiles are **visible** to radar /
+  satellite / eyes (unlike torpedoes).
+- **Launch costs** (training shaping, `train_ppo.py --torpedo-cost 0.3
+  --missile-cost 0.5` by default, 0 in a plain `MatchConfig`): every torpedo /
+  missile launched costs that much reward, so the policy doesn't spam.
+  `naval.py train NAME --class cruiser` trains against **patrol boats** by
+  default (mirror cruiser self-play degenerated); `--opp-class` overrides it.
+- Viewer: missiles are small light bodies with a fading grey smoke trail,
+  interceptors thinner and white; an interception is a bright white flash with
+  debris, a missile hit a big orange blast (`MISSILE! -150`); the HUD shows
+  `VLS n.ns` / `VLS RDY`. Sounds `missile_launch` (rising whoosh) and
+  `intercept` (sharp crack); crew lines "Missile away!", "Vampire, vampire!",
+  "Splash one!" (`viewer/voice/README.md`).
 
 ## Interface
 
-**Action** — `MultiDiscrete([3, 3, 3, 5, 2, 2])`:
+**Action** — `MultiDiscrete([3, 3, 3, 5, 2, 2, 2])`:
 
 | dim | meaning | values |
 |---|---|---|
@@ -176,10 +206,11 @@ Flags: `--no-shaping` (pure win/lose terminal rewards), `--islands`
 | 3 | range level | 0..4 (aimed impact distance) |
 | 4 | fire | 0 hold, 1 fire (if reload ready) |
 | 5 | launch torpedo | 0 hold, 1 launch along the turret bearing (ignored without tubes) |
+| 6 | launch missile | 0 hold, 1 launch at the nearest enemy in sight (needs a lock + ready VLS; ignored without a VLS) |
 
-Old 5-int actions still work (no launch).
+Old 5- / 6-int actions still work (no torpedo / no missile).
 
-**Observation** — `Box((107,), float32)`, all normalized; layout table in
+**Observation** — `Box((125,), float32)`, all normalized; layout table in
 `naval/env.py` (`OBS_DOC`): own pos/vel/heading/hp/reload (8), turret
 rel-angle + range level + max range (4), radar enemy block with
 *relative* velocity and aim helpers (enemy bearing vs turret, distance,
@@ -188,18 +219,24 @@ within radar (5 each: position, impact point, time to impact), own part timers (
 then the torpedo block (19): tubes loaded fraction, cos of the closest loaded
 tube vs the turret bearing, time to the next loaded tube; up to 3 enemy
 torpedoes within 100 px (relative position and velocity); up to 2 own torpedoes
-in the water (relative position). New inputs are appended at the end, and
+in the water (relative position); then the missile block (18): time to the
+next VLS launch, lock-available flag, up to 3 enemy missiles in sight (relative
+position, velocity), up to 2 own missiles in flight (relative position). The
+east-side ship sees the world mirrored (every x component negated). New inputs are appended at the end, and
 `train_ppo.py --init` / `eval_policy.py` adapt older checkpoints: zero weights
 for the new inputs, and a new launch head that starts on "hold" (bias +2 / −2).
 
-**State** — `Box((214,))`: concatenation of both agents' observations
+**State** — `Box((250,))`: concatenation of both agents' observations
 (PPO self-play can train a single policy on `state()` if desired).
 
 **Replays** — `replays/naval_<seed>.json` (version 2; old replays still
 play): config, both loadouts, each agent's `class` (+ per-tick `cargo` for
 support ships, `tubes` reload timers for torpedo ships), torpedoes per tick
 (`id`, `owner`, `x`, `y`, `heading`), `torpedo_launch` / `torpedo_hit` /
-`torpedo_end` events, and
+`torpedo_end` events, missiles and interceptors per tick (`id`, `owner`,
+`kind` = `missile` / `interceptor`, `x`, `y`, `heading`; ships with a VLS also
+carry `vls` / `intercept` cooldowns), `missile_launch` / `missile_hit` /
+`missile_end` / `intercept_launch` / `intercept_kill` / `intercept_miss` events, and
 one record per tick (ship states, shells, fire/hit/splash/sink events)
 + final result. Fixed seed ⇒ fixed file ⇒ fully reproducible matches.
 

@@ -42,7 +42,7 @@ def load_policy(ckpt_path: str) -> torch.nn.Module:
     fitted, notes = adapt_state_dict(ckpt["policy"], pol.state_dict())
     if notes:
         print(f"{Path(ckpt_path).name}: older checkpoint adapted ({len(notes)} changes: "
-              "new inputs zero-weighted, launch head starts on hold)")
+              "new inputs zero-weighted, new launch heads start on hold)")
     pol.load_state_dict(fitted)
     pol.eval()
     return pol
@@ -82,12 +82,30 @@ def play_match(policy, opponent_kind, opponent, cfg, seed, record, replays_dir,
     torp = {a: {"launched": sum(e["type"] == "torpedo_launch" and e["agent"] == a for e in log),
                 "hits": sum(e["type"] == "torpedo_hit" and e["agent"] == a for e in log)}
             for a in env.possible_agents}
+    msl = {a: {"launched": sum(e["type"] == "missile_launch" and e["agent"] == a for e in log),
+               "hits": sum(e["type"] == "missile_hit" and e["agent"] == a for e in log),
+               "int_launched": sum(e["type"] == "intercept_launch" and e["agent"] == a
+                                   for e in log),
+               "int_kills": sum(e["type"] == "intercept_kill" and e["agent"] == a
+                                for e in log)}
+           for a in env.possible_agents}
     winner = info["ship_0"].get("winner")
     by_torp = any(e["type"] == "sink" and e.get("by") == winner
                   and e.get("weapon") == "torpedo" for e in log) if winner else False
+    by_msl = any(e["type"] == "sink" and e.get("by") == winner
+                 and e.get("weapon") == "missile" for e in log) if winner else False
+    sink = next((e for e in log if e["type"] == "sink"), None)
+    how = None
+    if sink is not None:
+        how = sink.get("weapon") or sink.get("cause") or "shell"
+        if any(e["type"] == "detonation" and e.get("agent") == sink["agent"] for e in log):
+            how += "+magazine"
     return {
         "torpedoes": torp,
         "torpedo_decided": by_torp,
+        "missiles": msl,
+        "missile_decided": by_msl,
+        "sunk_by": how,
         "seed": seed,
         "winner": info["ship_0"].get("winner"),
         "reason": info["ship_0"].get("reason"),
@@ -192,6 +210,32 @@ def main():
         hit_seeds = [r["seed"] for r in rows if th["ship_0"] and r["torpedoes"]["ship_0"]["hits"]]
         if hit_seeds:
             print(f"seeds with a policy torpedo hit: {hit_seeds[:12]}")
+    ml = {a: sum(r["missiles"][a]["launched"] for r in rows) for a in ("ship_0", "ship_1")}
+    il = {a: sum(r["missiles"][a]["int_launched"] for r in rows) for a in ("ship_0", "ship_1")}
+    if ml["ship_0"] or ml["ship_1"] or il["ship_0"] or il["ship_1"]:
+        mh = {a: sum(r["missiles"][a]["hits"] for r in rows) for a in ("ship_0", "ship_1")}
+        ik = {a: sum(r["missiles"][a]["int_kills"] for r in rows) for a in ("ship_0", "ship_1")}
+        print(f"missiles per match: policy {ml['ship_0'] / n:.2f} launched, "
+              f"{mh['ship_0'] / n:.2f} hits | opponent {ml['ship_1'] / n:.2f} launched, "
+              f"{mh['ship_1'] / n:.2f} hits | sunk by a missile: "
+              f"{sum(r['missile_decided'] for r in rows)} matches")
+        for a, who in (("ship_0", "policy"), ("ship_1", "opponent")):
+            if il[a]:
+                print(f"interceptors ({who}): {il[a]} launched, {ik[a]} kills "
+                      f"({ik[a] / il[a]:.0%} per interceptor)")
+        mseeds = [r["seed"] for r in rows if r["missiles"]["ship_0"]["hits"]]
+        if mseeds:
+            print(f"seeds with a policy missile hit: {mseeds[:12]}")
+        iseeds = [r["seed"] for r in rows
+                  if r["missiles"]["ship_0"]["int_kills"] + r["missiles"]["ship_1"]["int_kills"]]
+        if iseeds:
+            print(f"seeds with an interception: {iseeds[:12]}")
+    sunk = {}
+    for r in rows:
+        if r["sunk_by"]:
+            sunk[r["sunk_by"]] = sunk.get(r["sunk_by"], 0) + 1
+    if sunk:
+        print(f"sinks by cause: {sunk}")
     if args.record:
         print(f"replays: {args.replays_dir}/ (view: .venv/bin/python "
               f"viewer/replay_viewer.py <file>)")

@@ -110,6 +110,39 @@ TORPEDO_ARC_DEG = 35.0         # a tube launches only within +- this of the turr
 MAX_ENEMY_TORPS = 3            # detected enemy torpedoes per observation
 MAX_OWN_TORPS = 2              # own torpedoes in the water per observation
 
+# ---- missiles (v1: VLS anti-ship missiles + automatic interceptors) ---------
+# A medium anti-ship missile (~250 m/s) homes on the enemy it was locked on
+# (the enemy must be in the launcher's sight); only missiles stop missiles:
+# a VLS ship automatically fires an interceptor at an enemy missile that
+# comes within INTERCEPT_RANGE. Missiles are seen by radar / satellite.
+MISSILE_SPEED = 190.0          # px/s (~250 m/s)
+MISSILE_TURN_RATE = 1.2        # rad/s homing turn limit (pure pursuit, no lead)
+MISSILE_DAMAGE = 150.0
+MISSILE_HIT_PAD = 4.0          # hits the target's hull capsule within hull_beam + this
+MISSILE_EFFECT = 1.5           # x fire / part / detonation chances (big warhead)
+MISSILE_DET_CAP = 0.06         # cap on the per-hit magazine-detonation chance
+MISSILE_MAX_FLIGHT = 12.0      # s (2280 px: the whole map, with room to turn)
+SALVO_OPTIONS = (1, 2, 4, 8, 16, 32, 90)   # salvo sizes the policy chooses from
+                               # (wpd: 包括连射的数量; 90 = empty the VLS)
+SALVO_RIPPLE = 0.8             # s between the missiles of one salvo (wpd: 0.8 + 0.8)
+VLS_PER_MISSILE = 2.5          # VLS cooldown per missile: a salvo of n blocks the VLS
+                               # for n x 2.5 s from its start (same average rate)
+SALVO_SPREAD = 0.0             # rad fan (rippled missiles already arrive apart)
+INTERCEPT_RANGE = 400.0        # px: an enemy missile this close gets an interceptor
+INTERCEPT_COOLDOWN = 0.8       # s between interceptor launches: fires the moment a missile
+                               # is in range (秒射) but then needs 0.8 s (wpd: 加冷却).
+                               # Tested with cruiser4, 4-missile salvos rippled 0.8 s:
+                               # ~69 s cruiser duels with many exchanges, 2/16 draws
+INTERCEPTOR_SPEED = 300.0      # px/s
+INTERCEPTOR_TURN_RATE = 4.0    # rad/s
+INTERCEPTOR_MAX_FLIGHT = 3.0   # s, then it self-destructs (a miss)
+INTERCEPT_RADIUS = 8.0         # px: the interceptor reaches its missile ...
+INTERCEPT_P = 0.7              # ... and kills it with this probability
+INTERCEPTOR_STOCK = 0          # interceptors per ship per match (0 = unlimited; wpd chose
+                               # a cooldown instead of a limited stock)
+MAX_ENEMY_MISSILES = 3         # enemy missiles in sight per observation
+MAX_OWN_MISSILES = 2           # own missiles in flight per observation
+
 
 @dataclass(frozen=True)
 class MatchConfig:
@@ -185,6 +218,29 @@ class MatchConfig:
     torpedo_detect: float = TORPEDO_DETECT
     torpedo_reload_s: float = TORPEDO_RELOAD_S
     torpedo_arc_deg: float = TORPEDO_ARC_DEG
+
+    torpedo_cost: float = 0.0         # shaping: - this per torpedo launched (train: 0.3)
+
+    missile_speed: float = MISSILE_SPEED
+    missile_turn_rate: float = MISSILE_TURN_RATE
+    missile_damage: float = MISSILE_DAMAGE
+    missile_hit_pad: float = MISSILE_HIT_PAD
+    missile_effect: float = MISSILE_EFFECT
+    missile_det_cap: float = MISSILE_DET_CAP
+    missile_max_flight: float = MISSILE_MAX_FLIGHT
+    vls_per_missile: float = VLS_PER_MISSILE
+    salvo_options: Tuple[int, ...] = SALVO_OPTIONS
+    salvo_ripple: float = SALVO_RIPPLE
+    interceptor_stock: int = INTERCEPTOR_STOCK
+    salvo_spread: float = SALVO_SPREAD
+    intercept_range: float = INTERCEPT_RANGE
+    intercept_cooldown: float = INTERCEPT_COOLDOWN
+    interceptor_speed: float = INTERCEPTOR_SPEED
+    interceptor_turn_rate: float = INTERCEPTOR_TURN_RATE
+    interceptor_max_flight: float = INTERCEPTOR_MAX_FLIGHT
+    intercept_radius: float = INTERCEPT_RADIUS
+    intercept_p: float = INTERCEPT_P
+    missile_cost: float = 0.0         # shaping: - this per missile launched (train: 0.5)
 
     islands: Tuple[Tuple[float, float, float], ...] = ()  # (x, y, radius)
     spawn_margin: float = 100.0
