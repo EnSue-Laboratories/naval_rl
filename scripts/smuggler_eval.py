@@ -61,6 +61,32 @@ def build(fleet, map_size, n_skiffs, record, replays_dir, timeout, n_ships=10):
                             agents=agents)
 
 
+def _spread(n, lo, hi):
+    return [lo + (hi - lo) * (j + 0.5) / n for j in range(n)]
+
+
+def big_fleet_spawns(fleet, order, zone, line_x, m):
+    """Layout for fleets bigger than the default 8: battleships in the middle
+    of the screen line, cruisers / destroyers spread along it (a second row
+    60 px further east), submarines 250 px ahead, supply ships behind the
+    screen next to the zone."""
+    cx, cy, r = zone
+    out = {}
+    by = {c: [i for i in order if fleet[i] == c] for c in set(fleet)}
+    bb, sup, sub = by.get("battleship", []), by.get("supply", []), by.get("submarine", [])
+    rest = [i for i in order if fleet[i] not in ("battleship", "supply", "submarine")]
+    for i, y in zip(bb, _spread(len(bb), cy - 120.0 * len(bb), cy + 120.0 * len(bb))):
+        out[f"f{i}"] = ((line_x, y), 0.0)
+    span = min(m / 2.0 - 120.0, 160.0 * max(1, len(rest)) / 2.0 + 200.0)
+    for j, (i, y) in enumerate(zip(rest, _spread(len(rest), cy - span, cy + span))):
+        out[f"f{i}"] = ((line_x + 60.0 + 60.0 * (j % 2), y), 0.0)
+    for i, y in zip(sub, _spread(len(sub), cy - 300.0, cy + 300.0)):
+        out[f"f{i}"] = ((line_x + 250.0, y), 0.0)
+    for i, y in zip(sup, _spread(len(sup), cy - 110.0 * len(sup), cy + 110.0 * len(sup))):
+        out[f"f{i}"] = ((cx + r + 40.0, y), 0.0)
+    return out
+
+
 def options(env, fleet, seed, zone, args):
     m = env.cfg.map_size
     rng = np.random.default_rng(seed + 991)
@@ -72,7 +98,14 @@ def options(env, fleet, seed, zone, args):
                                                      "destroyer": 2, "submarine": 3,
                                                      "supply": 4}.get(fleet[i], 5))
     ys = [cy + d for d in (0, -220, 220, -440, 440, -650, 650, 0)]
-    for k, i in enumerate(order):
+    cnt = {c: fleet.count(c) for c in set(fleet)}
+    big = (len(fleet) > 8 or cnt.get("submarine", 0) > 1 or cnt.get("supply", 0) > 2
+           or sum(cnt.get(c, 0) for c in ("battleship", "cruiser", "destroyer")) > 7)
+    if big:
+        spawns.update(big_fleet_spawns(fleet, order, zone, line_x, m))
+        for i in order:
+            classes[f"f{i}"], teams[f"f{i}"] = fleet[i], 0
+    for k, i in enumerate([] if big else order):
         a = f"f{i}"
         classes[a], teams[a] = fleet[i], 0
         if fleet[i] == "supply":
@@ -111,6 +144,10 @@ def run(args):
     if args.hp:
         sm = ships_mod.SHIP_CLASSES["smuggler"]
         ships_mod.SHIP_CLASSES["smuggler"] = dataclasses.replace(sm, max_hp=float(args.hp))
+    if args.counts:          # composition: class=count, checkpoints from --ckpt class=path
+        ck = dict(x.split("=", 1) for x in args.ckpt)
+        args.fleet = [f"{c}={ck.get(c, 'scripted')}"
+                      for c, n in (x.split("=", 1) for x in args.counts) for _ in range(int(n))]
     specs = [s.split("=", 1) for s in args.fleet]
     fleet = [c for c, _ in specs]
     pol, nets = {}, {}
@@ -184,7 +221,12 @@ def run(args):
 def main():
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--fleet", nargs="+", required=True, help="class=ckpt|scripted")
+    ap.add_argument("--fleet", nargs="+", default=[], help="class=ckpt|scripted (one per ship)")
+    ap.add_argument("--counts", nargs="+", default=[],
+                    help="fleet composition class=N (e.g. battleship=2 cruiser=4); "
+                         "replaces --fleet, checkpoints from --ckpt")
+    ap.add_argument("--ckpt", nargs="+", default=[],
+                    help="with --counts: class=ckpt|scripted (default scripted)")
     ap.add_argument("--matches", type=int, default=8)
     ap.add_argument("--seed-base", type=int, default=81000)
     ap.add_argument("--map-size", type=float, default=2000.0)
