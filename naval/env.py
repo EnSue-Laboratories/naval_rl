@@ -111,7 +111,11 @@ _DIM_THREAT = 3
 OBS_DIM_V8 = OBS_DIM_V7 + _DIM_THREAT  # = 232
 # v9 (狗子号 v2 万金油): big launchers loaded, smoke left, inside smoke
 _DIM_V2 = 3
-OBS_DIM = OBS_DIM_V8 + _DIM_V2         # = 235
+OBS_DIM_V9 = OBS_DIM_V8 + _DIM_V2      # = 235
+# v10 (缉私 mode, 2026-12-12): the protected zone + the most urgent smuggling
+# mothership (zeros outside smuggle mode; older checkpoints get zero weights)
+_DIM_SMUGGLE = 10
+OBS_DIM = OBS_DIM_V9 + _DIM_SMUGGLE    # = 245
 SEARCH_GRID = 8                       # map split into SEARCH_GRID^2 cells for search memory
 
 OBS_DOC = """\
@@ -198,6 +202,14 @@ index  dim  meaning (normalized, float32)
 232     v9 (狗子号 v2): share of big-missile launchers loaded          [0, 1]
 233     smoke screens left / 3                                       [0, 1]
 234     own ship inside a smoke screen                               [0, 1]
+235     v10 (缉私): smuggle mode on                                    [0, 1]
+236:237 protected zone centre (dx, dy) / 1000
+238     zone radius / 1000
+239     a mothership (arrived, not sunk / leaked) is in own sight    [0, 1]
+240:241 most urgent such mothership (nearest the zone): (dx, dy) / 1000
+242     its distance to the zone edge / 1000
+243     its hull HP fraction
+244     leaks so far / max leaks
 """
 
 OBS_LOW = np.full(OBS_DIM, -3.0, dtype=np.float32)
@@ -271,6 +283,14 @@ OBS_HIGH[_THREAT_BASE + 2] = 1.0
 _V2_BASE = OBS_DIM_V8                                      # 232: 狗子号 v2 kit
 OBS_LOW[_V2_BASE:_V2_BASE + 3] = 0.0
 OBS_HIGH[_V2_BASE:_V2_BASE + 3] = 1.0
+_SMG_BASE = OBS_DIM_V9                                     # 235: 缉私 zone + mothership
+OBS_LOW[_SMG_BASE:OBS_DIM] = 0.0                           # flags, radius, HP, leaks: [0, 1]
+OBS_HIGH[_SMG_BASE:OBS_DIM] = 1.0
+for _i in (1, 2, 5, 6):                                    # dx, dy / 1000
+    OBS_LOW[_SMG_BASE + _i] = -3.0
+    OBS_HIGH[_SMG_BASE + _i] = 3.0
+OBS_HIGH[_SMG_BASE + 7] = 3.0                              # distance to the zone edge
+OBS_HIGH[_SMG_BASE + 9] = 3.0                              # leaks / max (can pass 1)
 for _k in range(FLEET_SLOTS):
     _b = _FLEET_BASE + _DIM_FLEET * _k
     OBS_LOW[_b:_b + 2] = 0.0
@@ -312,6 +332,8 @@ def _mirror_obs(o: np.ndarray) -> np.ndarray:
         o[b + 4] = -o[b + 4]          # other ship relative vx
     o[_PROF_LAST + 1] = -o[_PROF_LAST + 1]     # last known enemy dx
     o[_PROF_SEARCH] = -o[_PROF_SEARCH]         # nearest unvisited cell dx
+    o[_SMG_BASE + 1] = -o[_SMG_BASE + 1]       # zone dx
+    o[_SMG_BASE + 5] = -o[_SMG_BASE + 5]       # urgent mothership dx
     return o
 
 
@@ -1001,6 +1023,31 @@ class NavalParallelEnv(ParallelEnv):
             if math.hypot(s.x - sm.x, s.y - sm.y) <= sm.radius:
                 o[_V2_BASE + 2] = 1.0
                 break
+        sm = self._smuggle
+        if sm is not None and s.team != sm["team"]:       # v10: 缉私 zone + mothership
+            cx, cy, zr = sm["zone"]
+            o[_SMG_BASE] = 1.0
+            o[_SMG_BASE + 1] = (cx - s.x) / 1000.0
+            o[_SMG_BASE + 2] = (cy - s.y) / 1000.0
+            o[_SMG_BASE + 3] = zr / 1000.0
+            best, key = None, math.inf
+            sight = s.sight(cfg)
+            for b in sm["ships"]:
+                t = w.ships[b]
+                if t.dead or b not in sm["arrived"] or b in sm["resolved"]:
+                    continue
+                if math.hypot(t.x - s.x, t.y - s.y) > sight:
+                    continue
+                k = math.hypot(t.x - cx, t.y - cy)
+                if k < key:
+                    best, key = t, k
+            if best is not None:
+                o[_SMG_BASE + 4] = 1.0
+                o[_SMG_BASE + 5] = (best.x - s.x) / 1000.0
+                o[_SMG_BASE + 6] = (best.y - s.y) / 1000.0
+                o[_SMG_BASE + 7] = max(0.0, key - zr) / 1000.0
+                o[_SMG_BASE + 8] = max(best.hp, 0.0) / best.max_hp
+            o[_SMG_BASE + 9] = len(sm["leaks"]) / max(1, sm["max_leaks"])
         if self._mirror.get(a):
             o = _mirror_obs(o)
         return np.clip(o, OBS_LOW, OBS_HIGH)

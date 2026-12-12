@@ -137,3 +137,26 @@ def test_target_hint_points_fleet_at_most_urgent_mothership():
     w.invalidate()
     assert w.nearest_enemy("f0") == "s1"
     assert w.lock_target("f0") == "s1"
+
+
+def test_obs_v10_zone_and_urgent_mothership_and_mirror():
+    from naval.env import _SMG_BASE, OBS_DIM
+    env = _smuggle_env({"s0": 0.0}, launch_every=1e9)
+    w = env._world
+    f = w.ships["f0"]
+    f.x, f.y = 600.0, 1000.0
+    f.radar_range = 1000.0
+    w.ships["s0"].x, w.ships["s0"].y = 1000.0, 1100.0
+    w.invalidate()
+    o = env._observe("f0")
+    assert o.shape == (OBS_DIM,)
+    assert o[_SMG_BASE] == 1.0
+    assert o[_SMG_BASE + 1] == pytest.approx(-0.3) and o[_SMG_BASE + 2] == pytest.approx(0.0)
+    assert o[_SMG_BASE + 4] == 1.0
+    assert o[_SMG_BASE + 5] == pytest.approx(0.4) and o[_SMG_BASE + 6] == pytest.approx(0.1)
+    assert o[_SMG_BASE + 8] == pytest.approx(1.0)
+    env._mirror["f0"] = True
+    m = env._observe("f0")
+    assert m[_SMG_BASE + 1] == pytest.approx(0.3) and m[_SMG_BASE + 5] == pytest.approx(-0.4)
+    # smugglers themselves see zeros in the block
+    assert not env._observe("s0")[_SMG_BASE:_SMG_BASE + 10].any()
