@@ -149,6 +149,24 @@ class Viewer:
             self.kills_at.append(k)
             self.wave_at.append(wave)
             self.lost_at.append(lost)
+        # 缉私 mode: leaks / motherships sunk / skiffs launched + sunk per tick
+        self.smuggle = replay.get("smuggle")
+        self.sm_at = []
+        if self.smuggle:
+            moth = set(self.smuggle.get("ships") or {})
+            lk = sk = sl = ss = 0
+            for tk in self.ticks:
+                for ev in tk.get("events", ()):
+                    t_ = ev["type"]
+                    if t_ == "leak":
+                        lk += 1
+                    elif t_ == "skiff_launch":
+                        sl += 1
+                    elif t_ == "sink" and ev["agent"] in moth:
+                        sk += 1
+                    elif t_ == "sink" and ship_class(agents, ev["agent"]) == "skiff":
+                        ss += 1
+                self.sm_at.append((lk, sk, sl, ss))
         self.small_gun = {a for a in agents if ship_class(agents, a) in SMALL_GUN_CLASSES}
         self.big_gun = {a for a in agents if ship_class(agents, a) == "battleship"}
         # torpedo id -> [(tick, x, y)] for the wakes (old replays: none)
@@ -245,6 +263,7 @@ class Viewer:
             pygame.draw.circle(world, ISLAND, c, ir * scale)
 
         self._draw_port(world, P)
+        self._draw_zone(world, P, scale, t_now)
         self._draw_wakes(fx, P, scale)
         self._draw_oil(fx, P, scale)
         self._draw_events_under(fx, P, scale)
@@ -804,6 +823,12 @@ class Viewer:
             local = [(L + 6, 0), (L + 2, B * 0.7), (L - 6, B), (-L + 2, B), (-L, B * 0.85),
                      (-L, -B * 0.85), (-L + 2, -B), (L - 6, -B), (L + 2, -B * 0.7)]
             color = GOLD
+        elif cls == "smuggler":   # 走私母船: big rust-black hull, blunt bow, wide stern
+            L = float(stats.get("draw_half_len") or stats.get("hull_half_len", 40.0))
+            B = float(stats.get("draw_beam") or stats.get("hull_beam", 13.0))
+            local = [(L + 8, 0), (L + 2, B * 0.75), (L - 8, B), (-L + 2, B), (-L, B * 0.9),
+                     (-L, -B * 0.9), (-L + 2, -B), (L - 8, -B), (L + 2, -B * 0.75)]
+            color = tuple(int(0.6 * w_ + 0.4 * c) for w_, c in zip((70, 52, 40), color))
         elif cls == "supply":   # boxy cargo hull: blunt bow, square stern
             L = float(stats.get("draw_half_len") or stats.get("hull_half_len", 27.0))
             B = float(stats.get("draw_beam") or stats.get("hull_beam", 11.0))
@@ -850,6 +875,18 @@ class Viewer:
             self._draw_pirate_deck(world, fx, s, color, W, L, B, tb, P, stats, t_now)
         elif cls == "freighter":
             self._draw_freighter_deck(world, s, color, W, L, B)
+        elif cls == "smuggler":   # deck of stacked containers + bridge aft
+            cols = [(200, 80, 60), (60, 120, 180), (210, 170, 60), (80, 150, 90)]
+            for k, x0 in enumerate(range(int(L - 14), int(-L + 12), -11)):
+                for side in (-1, 1):
+                    box = [W(x0 + dx, side * (B * 0.5) + dy) for dx, dy in
+                           ((4, 3.5), (-4, 3.5), (-4, -3.5), (4, -3.5))]
+                    pygame.draw.polygon(world, cols[(k + (side > 0)) % 4], box)
+                    pygame.draw.polygon(world, OUTLINE, box, 1)
+            bridge = [W(lx, ly) for lx, ly in ((-L + 10, B * 0.8), (-L + 2, B * 0.8),
+                                                (-L + 2, -B * 0.8), (-L + 10, -B * 0.8))]
+            pygame.draw.polygon(world, (225, 225, 215), bridge)
+            pygame.draw.polygon(world, OUTLINE, bridge, 1)
         elif cls == "skiff":
             pygame.draw.circle(world, (200, 200, 205), [int(v) for v in W(1, 0)], 2)  # console
             gx, gy = W(4, 0)                                        # 12.7 mm on a pintle
@@ -1529,6 +1566,42 @@ class Viewer:
         self._fonts()
         _text(world, self._font, "PORT", (rect.centerx, rect.top - 10), (150, 240, 170))
 
+    def _draw_zone(self, world, P, scale, t_now):
+        """缉私 mode: the protected zone (red dashed circle) + leak flashes."""
+        sm = self.smuggle
+        if not sm or not sm.get("zone"):
+            return
+        cx, cy, r = sm["zone"]
+        c = P(cx, cy)
+        rr = int(r * scale)
+        disc = pygame.Surface((2 * rr + 4, 2 * rr + 4), pygame.SRCALPHA)
+        pygame.draw.circle(disc, (220, 60, 60, 38), (rr + 2, rr + 2), rr)
+        world.blit(disc, (int(c[0]) - rr - 2, int(c[1]) - rr - 2))
+        n = 56
+        for k in range(n):
+            if k % 2:
+                continue
+            a0 = k * 2 * math.pi / n + t_now * 0.05
+            a1 = a0 + 2 * math.pi / n
+            p0 = (c[0] + rr * math.cos(a0), c[1] + rr * math.sin(a0))
+            p1 = (c[0] + rr * math.cos(a1), c[1] + rr * math.sin(a1))
+            pygame.draw.line(world, (240, 90, 90), p0, p1, 3)
+        self._fonts()
+        f = self._cjk if self._has_cjk else self._font
+        _text(world, f, "禁区" if self._has_cjk else "NO-GO ZONE", (c[0], c[1] - rr - 12),
+              (255, 140, 140))
+        # leak flashes: a red burst + label where a mothership got in
+        for j in range(max(0, self.i - 60), self.i + 1):
+            for ev in self.ticks[j]["events"]:
+                if ev["type"] != "leak":
+                    continue
+                age = self._vi - j
+                x, y = P(ev["x"], ev["y"])
+                pygame.draw.circle(world, (255, 70, 70), (int(x), int(y)),
+                                   int(10 + age * 0.8), 3)
+                _text(world, f, ("漏网!" if self._has_cjk else "LEAK!"), (x, y - 22),
+                      (255, 90, 90), alpha=max(0, 255 - age * 4))
+
     def _draw_wind(self, surf):
         wind = self.replay.get("wind")
         if wind is None or not any(
@@ -1660,6 +1733,19 @@ class Viewer:
 
     def _draw_fleet_overlay(self, surf, tick):
         lines = _fleet_overlay_text(self, tick)
+        if self.smuggle and self._has_cjk:      # bigger CJK counters for 缉私 mode
+            f = self._cjk_hud = getattr(self, "_cjk_hud", None) or pygame.font.Font(
+                pygame.font.match_font(CJK_FONTS), 20)
+            w_ = max(f.size(l)[0] for l in lines) + 20
+            h_ = 8 + 26 * len(lines)
+            box = pygame.Surface((w_, h_), flags=pygame.SRCALPHA)
+            box.fill((0, 0, 0, 160))
+            surf.blit(box, (WIN_W - w_ - 8, 28))
+            for n, l in enumerate(lines):
+                col = ((255, 110, 110) if n == 0 else (130, 230, 150) if n == 1
+                       else (220, 230, 240))
+                surf.blit(f.render(l, True, col), (WIN_W - w_ + 2, 32 + 26 * n))
+            return
         w_ = max(self._font.size(l)[0] for l in lines) + 16
         h_ = 6 + 18 * len(lines)
         box = pygame.Surface((w_, h_), flags=pygame.SRCALPHA)
@@ -1836,6 +1922,17 @@ def _fleet_overlay_text(v, tick):
         if not s["dead"]:
             t = v.team_of.get(s["agent"], 0)
             alive[t] = alive.get(t, 0) + 1
+    if v.smuggle:
+        lk, sk, sl, ss = v.sm_at[i]
+        mx = v.smuggle.get("max_leaks", 3)
+        tot = len(v.smuggle.get("ships") or {})
+        cj = getattr(v, "_has_cjk", False)
+        lines.append((f"漏网 {lk}/{mx}" if cj else f"LEAKED {lk}/{mx}")
+                     + ("  !!" if lk > mx else ""))
+        lines.append(f"拦截 {sk}/{tot}" if cj else f"STOPPED {sk}/{tot}")
+        lines.append(f"快艇 击沉 {ss}/{sl}" if cj else f"SKIFFS SUNK {ss}/{sl}")
+        lines.append(f"t = {tick['t']:.0f} s")
+        return lines
     if v.waves:
         tot = v.waves.get("total", 0)
         nw = -(-tot // max(1, v.waves.get("size", 1)))
