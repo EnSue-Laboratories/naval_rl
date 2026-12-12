@@ -182,10 +182,13 @@ class ShipClass:
     uw_missiles: int = 0          # submarine: missiles it may launch submerged per match
     atts: int = 0                 # anti-torpedo torpedoes per match (automatic)
     heavy_armor: float = 1.0      # x damage from missiles and torpedoes
+    shell_armor: float = 1.0      # x damage from every shell (any calibre)
+    torpedo_armor: Optional[float] = None   # x torpedo damage (None: heavy_armor)
     light_arms: bool = False      # skiff crew: automatic AK-47 + RPG (cfg.ak_* / rpg_*)
     # heavy machine guns ((along, across) px; automatic, cfg.mg_*): the
     # mounts on the beam facing the target fire one burst each
     mg_mounts: Tuple[Tuple[float, float], ...] = ()
+    mg_damage: Optional[float] = None   # per burst per mount (None: cfg.mg_damage)
     # submarine: dives / surfaces (action "fire" = 1 means "be submerged");
     # submerged top speed, and how many nuclear missiles it carries
     submarine: bool = False
@@ -296,8 +299,12 @@ class ShipClass:
             "uw_missiles": int(self.uw_missiles),
             "atts": int(self.atts),
             "heavy_armor": float(self.heavy_armor),
+            "shell_armor": float(self.shell_armor),
+            "torpedo_armor": (float(self.torpedo_armor) if self.torpedo_armor is not None
+                              else float(self.heavy_armor)),
             "light_arms": bool(self.light_arms),
             "mg_mounts": tuple(tuple(m) for m in self.mg_mounts),
+            "mg_damage": (float(self.mg_damage) if self.mg_damage is not None else None),
             "submarine": bool(self.submarine),
             "thrust_submerged": (knots_to_px(self.submerged_speed_kn) * drag
                                  if self.submerged_speed_kn is not None else st["thrust"]),
@@ -685,10 +692,40 @@ FREIGHTER = ShipClass(
     radar_range=0.0,              # eyes only
 )
 
+# 走私母船 (wpd 2026-12-12, 缉私 mode): a huge, slow, armoured smuggling
+# mothership. Very thick (7000 HP; shells and missiles do 70 %, torpedoes
+# full), almost harmless (two heavy MGs for self-defence), no radar, and it
+# launches Somali skiffs as escorts (``smuggle`` mode in the env). It wins by
+# slipping into the fleet's protected zone. No magazine: no detonation.
+# (The scripted prototype had 11500 HP; the real fleet deals less, see max_hp.)
+SMUGGLER = ShipClass(
+    name="smuggler",
+    display_name="走私母船",
+    en_name="Smuggler",
+    max_hp=7000.0,                # balance (2026-12-12): 11500 = 0-1 of 10 stopped by
+                                  # the trained fleet; 7000 = 4/8 wins, 8500 = 1/8
+    top_speed_kn=40.0,            # ~15.8 px/s: slow but steady
+    turn_rate=0.25,
+    hull_half_len=40.0,
+    hull_beam=13.0,
+    draw_half_len=40.0,
+    draw_beam=13.0,
+    gun=GunSpec(name="none", mounts=(), reload_s=1e9, max_range=1.0, turret_rate=0.5),
+    radar_range=0.0,
+    telescope=300.0,
+    detonation_mult=0.0,
+    heavy_armor=0.7,              # missiles x0.7 ...
+    shell_armor=0.7,              # ... shells x0.7 ...
+    torpedo_armor=1.0,            # ... torpedoes full (below the belt)
+    mg_mounts=((0.0, 12.0), (0.0, -12.0)),   # one 12.7 mm MG per beam ...
+    mg_damage=1.0,                # ... self-defence only (the warship MGs do 4)
+)
+
 #: registry: class name -> ShipClass
 SHIP_CLASSES: Dict[str, ShipClass] = {c.name: c for c in (PATROL, SUPPLY, CRUISER,
                                                           BATTLESHIP, TARGET, STEAM, SUBMARINE,
-                                                          DESTROYER, PIRATE, FREIGHTER, SKIFF)}
+                                                          DESTROYER, PIRATE, FREIGHTER, SKIFF,
+                                                          SMUGGLER)}
 DEFAULT_CLASS = "patrol"
 
 

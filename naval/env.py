@@ -315,6 +315,10 @@ def _mirror_obs(o: np.ndarray) -> np.ndarray:
     return o
 
 
+SMUGGLE_EVENTS = ("smuggler_arrive", "leak", "skiff_launch")
+SMUGGLE_SKIFF_GUARD = 200.0   # px (缉私 target hint: closer skiffs come first)
+
+
 def _class_index(name: str) -> int:
     try:
         return PROFILE_CLASSES.index(name)
@@ -380,6 +384,7 @@ class NavalParallelEnv(ParallelEnv):
         self._waves: Optional[dict] = None      # wave mode state (see reset)
         self._escort: Optional[dict] = None     # escort mode state (see reset)
         self._metrics: Optional[dict] = None    # fleet / wave efficiency metrics
+        self._smuggle: Optional[dict] = None    # 缉私 mode state (see reset)
 
     # ------------------------- PettingZoo parallel API ----------------------
     def observation_space(self, agent: str) -> Box:
@@ -418,7 +423,10 @@ class NavalParallelEnv(ParallelEnv):
           mode default: ``fleet_spawns`` columns on the west / east edges);
         * ``'waves': {...}`` wave mode (see ``_setup_waves``): the ships of
           one team are wave slots that respawn until ``count`` waves of
-          ``size`` ships (or ``total`` ships in ``'rolling'`` mode) are sunk."""
+          ``size`` ships (or ``total`` ships in ``'rolling'`` mode) are sunk;
+        * ``'smuggle': {...}`` 缉私 mode (see ``_setup_smuggle``): smuggling
+          motherships arrive on a schedule, launch skiffs and try to reach
+          the fleet's protected zone; each one that gets in is a leak."""
         if seed is None:
             seed = int(np.random.default_rng().integers(0, 2**31))
         self._match_seed = int(seed)
@@ -504,6 +512,7 @@ class NavalParallelEnv(ParallelEnv):
         self._update_memory()
         self._world.invalidate()   # tests / callers may edit ships right after reset
         self._setup_waves(options.get("waves"))
+        self._setup_smuggle(options.get("smuggle"))
         self._metrics = self._new_metrics() if self._fleet_mode() else None
         self.agents = list(self.possible_agents)
         self._obs_cache = {a: self._observe(a) for a in self.possible_agents}
@@ -604,6 +613,8 @@ class NavalParallelEnv(ParallelEnv):
             else:
                 rewards[a] = 0.0
         self._step_count += 1
+        if self._smuggle is not None:
+            self._step_smuggle(res)
         if self._metrics is not None:
             self._update_metrics(res)
         if self._waves is not None:
@@ -658,7 +669,8 @@ class NavalParallelEnv(ParallelEnv):
     def _fleet_mode(self) -> bool:
         """More than two ships, allies sharing a team, or wave mode."""
         return (len(self.possible_agents) > 2 or len(set(self._teams.values())) < 2
-                or self._waves is not None or bool(self._escort))
+                or self._waves is not None or bool(self._escort)
+                or self._smuggle is not None)
 
     def _teams_alive(self) -> set:
         return {s.team for s in self._world.ships.values() if not s.dead}
@@ -675,6 +687,11 @@ class NavalParallelEnv(ParallelEnv):
         """1v1: any sink. Fleet: at most one team left with live ships (wave
         mode: only once the attackers have no ships left to send). Escort
         mode also ends when the freighter reaches port or is lost."""
+        if self._smuggle is not None:
+            sm = self._smuggle
+            fleet_alive = any(not s.dead for s in self._world.ships.values()
+                              if s.team != sm["team"])
+            return (not fleet_alive) or all(a in sm["resolved"] for a in sm["ships"])
         if self._escort:
             # escort mode ends only on port arrival or the freighter's loss
             # (cleared waves: it sails on unopposed; else the timeout)
@@ -693,6 +710,15 @@ class NavalParallelEnv(ParallelEnv):
         ``timeout_hp_win``, the higher remaining-HP ratio wins). Fleet mode:
         the last team with live ships wins (winner = ``'team_<id>'``)."""
         ships = self._world.ships
+        if self._smuggle is not None:
+            sm = self._smuggle
+            fleet = self._fleet_team()
+            fleet_alive = any(not s.dead for s in ships.values() if s.team == fleet)
+            if len(sm["leaks"]) > sm["max_leaks"] or not fleet_alive:
+                return f"team_{sm['team']}", ("smuggled" if fleet_alive else "fleet_sunk")
+            if all(a in sm["resolved"] for a in sm["ships"]):
+                return f"team_{fleet}", "intercepted"
+            return None, "smuggle_timeout"
         if self._escort:
             f = self._escort["freighter"]
             ft = self._teams[f]
@@ -1057,9 +1083,141 @@ class NavalParallelEnv(ParallelEnv):
             ev.append({"type": "wave", "wave": wv["wave"], "ships": n,
                        "spawned": wv["spawned"], "total": wv["total"]})
 
+    # ------------------------- 缉私 (smuggle) mode ---------------------------
+    def _setup_smuggle(self, spec: Optional[dict]) -> None:
+        """``spec``: ``team`` (smugglers' team, default 1); ``ships``: {agent:
+        arrival time s} motherships (they wait off-map, dead, until their time,
+        then appear at their spawn point); ``skiffs``: list of skiff slots
+        (dead until launched); ``zone`` (cx, cy, r): a mothership whose centre
+        gets inside is a leak (it unloads and leaves the map: removed, not
+        sunk); ``max_leaks`` (default 3: a 4th leak loses); every
+        ``launch_every`` s a live mothership launches ``launch_n`` skiffs
+        (``launch_cap`` per mothership, only into free skiff slots)."""
+        if not spec:
+            self._smuggle = None
+            return
+        w = self._world
+        team = int(spec.get("team", 1))
+        ships = {a: float(t) for a, t in spec["ships"].items()}
+        skiffs = list(spec.get("skiffs") or [])
+        for a in list(ships) + skiffs:
+            if a in ships and ships[a] <= 0.0:
+                continue
+            s = w.ships[a]
+            s.dead, s.hp = True, 0.0
+        cx, cy, r = (float(v) for v in spec["zone"])
+        self._smuggle = {
+            "team": team, "ships": ships, "skiffs": skiffs, "zone": (cx, cy, r),
+            "max_leaks": int(spec.get("max_leaks", 3)),
+            "launch_every": float(spec.get("launch_every", 30.0)),
+            "launch_n": int(spec.get("launch_n", 3)),
+            "launch_cap": int(spec.get("launch_cap", 9)),
+            "arrived": {a for a, t in ships.items() if t <= 0.0},
+            "arrive_t": {a: 0.0 for a, t in ships.items() if t <= 0.0},
+            "launched": {a: 0 for a in ships}, "resolved": set(), "leaks": [],
+            "sunk": [], "skiffs_launched": 0, "skiffs_sunk": 0, "skiff_owner": {},
+            "no_slot": 0}
+        # optional target priority (wpd's fleet models were trained to fight
+        # the nearest ship, which here is a swarm of skiffs): fleet ships put
+        # their guns / missiles on the most urgent mothership they can see
+        # (closest to the zone); MGs, CIWS and secondaries still pick skiffs
+        w.target_hint = self._smuggle_hint if spec.get("priority") else None
+
+    def _smuggle_hint(self, a: str) -> Optional[str]:
+        sm, w = self._smuggle, self._world
+        s = w.ships[a]
+        if s.team == sm["team"]:
+            return None
+        # self-defence first: a skiff within SMUGGLE_SKIFF_GUARD px stays the target
+        for k in sm["skiffs"]:
+            t = w.ships[k]
+            if not t.dead and math.hypot(t.x - s.x, t.y - s.y) < SMUGGLE_SKIFF_GUARD:
+                return None
+        cx, cy, _ = sm["zone"]
+        best, key = None, math.inf
+        for b in sm["ships"]:
+            t = w.ships[b]
+            if t.dead or b not in sm["arrived"] or b in sm["resolved"]:
+                continue
+            if math.hypot(t.x - s.x, t.y - s.y) > s.sight(self.cfg):
+                continue
+            k = math.hypot(t.x - cx, t.y - cy)
+            if k < key:
+                best, key = b, k
+        return best
+
+    def in_zone(self, a: str) -> bool:
+        """缉私 mode: ship ``a``'s centre is inside the protected zone."""
+        if self._smuggle is None:
+            return False
+        s = self._world.ships[a]
+        cx, cy, r = self._smuggle["zone"]
+        return math.hypot(s.x - cx, s.y - cy) <= r
+
+    def _step_smuggle(self, res: dict) -> None:
+        sm, w, cfg = self._smuggle, self._world, self.cfg
+        ev = res["events"]
+        n0 = len(ev)
+        t = w.t
+        for a in res["newly_dead"]:
+            if a in sm["ships"] and a not in sm["resolved"]:
+                sm["resolved"].add(a)
+                sm["sunk"].append((a, round(t, 2)))
+            elif a in sm["skiff_owner"]:
+                sm["skiffs_sunk"] += 1
+        # arrivals
+        for a, at in sm["ships"].items():
+            if a not in sm["arrived"] and t >= at - 1e-9:
+                (x, y), h = self._spawns[a]
+                w.spawn_ship(a, self._classes[a], self._loadouts.get(a), x, y, h, sm["team"])
+                sm["arrived"].add(a)
+                sm["arrive_t"][a] = t
+                ev.append({"type": "smuggler_arrive", "agent": a, "x": round(x, 1),
+                           "y": round(y, 1)})
+        # leaks: a mothership inside the zone unloads and is gone
+        for a in sm["ships"]:
+            s = w.ships[a]
+            if a in sm["arrived"] and a not in sm["resolved"] and not s.dead \
+                    and self.in_zone(a):
+                sm["resolved"].add(a)
+                sm["leaks"].append((a, round(t, 2)))
+                ev.append({"type": "leak", "agent": a, "x": round(s.x, 1), "y": round(s.y, 1),
+                           "leaks": len(sm["leaks"]), "max": sm["max_leaks"]})
+                s.dead = True            # off the board, but not a kill
+        # skiff launches
+        for a in sm["ships"]:
+            s = w.ships[a]
+            if a not in sm["arrived"] or s.dead or sm["launched"][a] >= sm["launch_cap"]:
+                continue
+            k = int((t - sm["arrive_t"][a]) // sm["launch_every"]) + 1   # launches due
+            due = min(sm["launch_cap"], k * sm["launch_n"])
+            while sm["launched"][a] < due:
+                free = next((b for b in sm["skiffs"] if w.ships[b].dead), None)
+                sm["launched"][a] += 1
+                if free is None:
+                    sm["no_slot"] += 1
+                    continue
+                n = sm["launched"][a]
+                off = (n % 3 - 1) * 0.6 + math.pi / 2.0 * (1 if n % 2 else -1)
+                x = s.x + 30.0 * math.cos(s.heading + off)
+                y = s.y + 30.0 * math.sin(s.heading + off)
+                m = cfg.map_size
+                x, y = min(max(x, 5.0), m - 5.0), min(max(y, 5.0), m - 5.0)
+                w.spawn_ship(free, "skiff", None, x, y, s.heading, sm["team"])
+                self._classes[free] = "skiff"
+                sm["skiff_owner"][free] = a
+                sm["skiffs_launched"] += 1
+                ev.append({"type": "skiff_launch", "agent": free, "by": a,
+                           "x": round(x, 1), "y": round(y, 1)})
+        w.event_log.extend(e for e in ev[n0:] if e["type"] in SMUGGLE_EVENTS)
+        w.invalidate()
+
     # ------------------------- fleet metrics --------------------------------
     def _fleet_team(self) -> int:
         """The defending fleet's team (the non-wave team / the lowest id)."""
+        if self._smuggle is not None:
+            return next(t for t in sorted(set(self._teams.values()))
+                        if t != self._smuggle["team"])
         if self._waves is not None:
             return next(t for t in sorted(set(self._teams.values()))
                         if t != self._waves["team"])
@@ -1134,6 +1292,13 @@ class NavalParallelEnv(ParallelEnv):
                                                           or ("freighter_sunk" if fs.dead
                                                               else None)),
                             "escort_time": round(t, 2)}
+        if self._smuggle is not None:
+            sm = self._smuggle
+            mt["smuggle"] = {"leaks": len(sm["leaks"]), "max_leaks": sm["max_leaks"],
+                             "intercepted": len(sm["sunk"]), "total": len(sm["ships"]),
+                             "leak_list": list(sm["leaks"]), "sunk_list": list(sm["sunk"]),
+                             "skiffs_launched": sm["skiffs_launched"],
+                             "skiffs_sunk": sm["skiffs_sunk"], "no_slot": sm["no_slot"]}
         if self._waves is not None:
             wv = self._waves
             mt["waves"] = {"wave": wv["wave"], "spawned": wv["spawned"],
@@ -1169,6 +1334,10 @@ class NavalParallelEnv(ParallelEnv):
             "wind": round(self._world.wind, 4),
             "escort": ({"freighter": self._escort["freighter"],
                         "port": list(self._escort["port"])} if self._escort else None),
+            "smuggle": ({"zone": list(self._smuggle["zone"]),
+                         "max_leaks": self._smuggle["max_leaks"],
+                         "ships": dict(self._smuggle["ships"]),
+                         "team": self._smuggle["team"]} if self._smuggle else None),
             "config": asdict(cfg),
             "agents": agents,
             "ticks": [self._tick_payload([], i=0)],

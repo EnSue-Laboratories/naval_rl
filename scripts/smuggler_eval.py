@@ -1,0 +1,201 @@
+#!/usr/bin/env python
+"""缉私 (anti-smuggling) scenario: the fleet guards a zone on the west side;
+10 smuggling motherships (走私母船, 11500 HP, armoured, 2 MGs) come in from
+the east in groups (3/3/2/2 at 0/55/110/160 s) and launch Somali skiffs as
+escorts. Each mothership that gets into the zone is a leak; more than 3
+leaks loses. Only motherships count.
+
+    python scripts/smuggler_eval.py --matches 8 \\
+        --fleet battleship=CKPT cruiser=CKPT cruiser=CKPT destroyer=CKPT \\
+                destroyer=CKPT submarine=CKPT supply=scripted supply=scripted \\
+        [--record --replays-dir DIR] [--hp 11500] [--out rows.json]
+"""
+from __future__ import annotations
+
+import argparse
+import dataclasses
+import json
+import math
+import sys
+from collections import defaultdict
+from pathlib import Path
+
+import numpy as np
+import torch
+
+ROOT = Path(__file__).resolve().parent.parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from naval import ships as ships_mod
+from naval.config import MatchConfig
+from naval.env import NavalParallelEnv
+from naval.scripted import scripted_env
+from train.train_fleet import load_net
+
+GROUPS = [(0.0, 3), (55.0, 3), (110.0, 2), (160.0, 2)]   # (arrival s, motherships)
+
+
+def build(fleet, map_size, n_skiffs, record, replays_dir, timeout):
+    agents = ([f"f{i}" for i in range(len(fleet))]
+              + [f"s{i}" for i in range(sum(n for _, n in GROUPS))]
+              + [f"k{i}" for i in range(n_skiffs)])
+    cfg = MatchConfig(shaping=False, action_repeat=5, timeout_s=timeout,
+                      friendly_fire=True, map_size=map_size)
+    return NavalParallelEnv(cfg, record_replays=record, replays_dir=replays_dir,
+                            agents=agents)
+
+
+def options(env, fleet, seed, zone, args):
+    m = env.cfg.map_size
+    rng = np.random.default_rng(seed + 991)
+    classes, teams, spawns, names = {}, {}, {}, {}
+    cx, cy, r = zone
+    # the fleet: a screen between the zone and the east, BB in the middle
+    line_x = cx + r + args.screen
+    order = sorted(range(len(fleet)), key=lambda i: {"battleship": 0, "cruiser": 1,
+                                                     "destroyer": 2, "submarine": 3,
+                                                     "supply": 4}.get(fleet[i], 5))
+    ys = [cy + d for d in (0, -220, 220, -440, 440, -650, 650, 0)]
+    for k, i in enumerate(order):
+        a = f"f{i}"
+        classes[a], teams[a] = fleet[i], 0
+        if fleet[i] == "supply":
+            spawns[a] = ((cx + r + 40.0, cy + (90.0 if k % 2 else -90.0)), 0.0)
+        elif fleet[i] == "submarine":
+            spawns[a] = ((line_x + 250.0, cy + 120.0), 0.0)
+        else:
+            spawns[a] = ((line_x + (60.0 if fleet[i] != "battleship" else 0.0),
+                          min(max(ys[k], 80.0), m - 80.0)), 0.0)
+    arrivals = {}
+    n = 0
+    for t, cnt in GROUPS:
+        ylist = sorted(rng.uniform(0.12, 0.88, size=cnt) * m)
+        for y in ylist:
+            a = f"s{n}"
+            classes[a], teams[a] = "smuggler", 1
+            spawns[a] = ((m - 80.0, float(y)), math.pi)
+            names[a] = f"走私{n + 1}"
+            arrivals[a] = t
+            n += 1
+    skiffs = [a for a in env.possible_agents if a.startswith("k")]
+    for j, a in enumerate(skiffs):
+        classes[a], teams[a] = "skiff", 1
+        spawns[a] = ((m - 20.0, 20.0 + j), math.pi)     # parked off-play (dead)
+    return {"classes": classes, "teams": teams, "spawns": spawns, "names": names,
+            "smuggle": {"team": 1, "ships": arrivals, "skiffs": skiffs, "zone": zone,
+                        "max_leaks": 3, "launch_every": args.launch_every,
+                        "launch_n": args.launch_n, "launch_cap": args.launch_cap,
+                        "priority": not args.no_priority}}
+
+
+def run(args):
+    if args.hp:
+        sm = ships_mod.SHIP_CLASSES["smuggler"]
+        ships_mod.SHIP_CLASSES["smuggler"] = dataclasses.replace(sm, max_hp=float(args.hp))
+    specs = [s.split("=", 1) for s in args.fleet]
+    fleet = [c for c, _ in specs]
+    pol, nets = {}, {}
+    for i, (c, p) in enumerate(specs):
+        pol[f"f{i}"] = p
+        if p != "scripted" and p not in nets:
+            nets[p] = load_net(p).eval()
+    m = args.map_size
+    zone = (args.zone_x, m / 2.0, args.zone_r)
+    env = build(fleet, m, args.skiffs, args.record, args.replays_dir, args.timeout)
+    cls_of = {f"f{i}": c for i, c in enumerate(fleet)}
+    rows = []
+    for k in range(args.matches):
+        seed = args.seed_base + k
+        torch.manual_seed(seed)
+        obs, _ = env.reset(seed=seed, options=options(env, fleet, seed, zone, args))
+        memo = defaultdict(dict)
+        while env.agents:
+            w = env._world
+            acts, groups = {}, defaultdict(list)
+            for a in env.possible_agents:
+                if w.ships[a].dead:
+                    continue
+                if a in pol and pol[a] != "scripted":
+                    groups[pol[a]].append(a)
+                else:
+                    acts[a] = scripted_env(env, a, memo[a])
+            for p, ags in groups.items():
+                x = torch.as_tensor(np.stack([obs[a] for a in ags]), dtype=torch.float32)
+                with torch.no_grad():
+                    at, _ = nets[p].sample(x)
+                for a, row in zip(ags, at.numpy()):
+                    acts[a] = row
+            obs, _, _, _, _ = env.step(acts)
+        w = env._world
+        res = env._result
+        mt = res.get("metrics") or {}
+        sm = mt.get("smuggle") or {}
+        kill_w, kill_c = defaultdict(int), defaultdict(int)
+        dmg_c = defaultdict(float)
+        moth = set(env._smuggle["ships"])
+        for e in w.event_log:
+            if e["type"] == "sink" and e["agent"] in moth:
+                kw = e.get("weapon") or e.get("battery") or e.get("cause") or "main"
+                kill_w[f"{cls_of.get(e.get('by'), e.get('by'))}:{kw}"] += 1
+                kill_c[cls_of.get(e.get("by"), str(e.get("by")))] += 1
+            elif e["type"] == "hit" and e.get("on") in moth and e.get("by") in cls_of:
+                dmg_c[cls_of[e["by"]]] += e.get("damage", 0.0)
+        # closest a sunk mothership got to the zone edge
+        row = {"seed": seed, "winner": res.get("winner"), "reason": res.get("reason"),
+               "win": res.get("winner") == "team_0",
+               "leaks": sm.get("leaks"), "intercepted": sm.get("intercepted"),
+               "time_s": mt.get("time_s"), "leak_list": sm.get("leak_list"),
+               "sunk_list": sm.get("sunk_list"),
+               "skiffs_launched": sm.get("skiffs_launched"),
+               "skiffs_sunk": sm.get("skiffs_sunk"), "no_slot": sm.get("no_slot"),
+               "mothership_kills": dict(kill_w), "mothership_kills_by_class": dict(kill_c),
+               "mothership_damage_by_class": {c: round(v) for c, v in dmg_c.items()},
+               "fleet_lost": mt.get("fleet_lost"), "friendly_fire": mt.get("friendly_fire"),
+               "boardings": mt.get("boardings"),
+               "hp_end": {f"{a}:{cls_of[a]}": round(max(0.0, w.ships[a].hp))
+                          for a in cls_of}}
+        rows.append(row)
+        print(json.dumps(row, ensure_ascii=False), flush=True)
+        if args.record and env.last_replay_path:
+            print("replay:", env.last_replay_path, flush=True)
+    return rows
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--fleet", nargs="+", required=True, help="class=ckpt|scripted")
+    ap.add_argument("--matches", type=int, default=8)
+    ap.add_argument("--seed-base", type=int, default=81000)
+    ap.add_argument("--map-size", type=float, default=2000.0)
+    ap.add_argument("--zone-x", type=float, default=300.0)
+    ap.add_argument("--zone-r", type=float, default=170.0)
+    ap.add_argument("--screen", type=float, default=250.0,
+                    help="px east of the zone edge where the fleet's screen starts")
+    ap.add_argument("--skiffs", type=int, default=30, help="skiff slots (max afloat)")
+    ap.add_argument("--launch-every", type=float, default=30.0)
+    ap.add_argument("--launch-n", type=int, default=3)
+    ap.add_argument("--launch-cap", type=int, default=9)
+    ap.add_argument("--hp", type=float, default=None, help="override mothership HP")
+    ap.add_argument("--no-priority", action="store_true",
+                    help="fleet targets the nearest enemy (no mothership priority)")
+    ap.add_argument("--timeout", type=float, default=600.0)
+    ap.add_argument("--record", action="store_true")
+    ap.add_argument("--replays-dir", default="replays/smuggle")
+    ap.add_argument("--out", default=None)
+    args = ap.parse_args()
+    torch.set_num_threads(2)
+    rows = run(args)
+    n = len(rows)
+    summ = {"matches": n, "wins": sum(r["win"] for r in rows),
+            "leaks_mean": round(float(np.mean([r["leaks"] for r in rows])), 2),
+            "time_mean": round(float(np.mean([r["time_s"] for r in rows])), 1)}
+    print("SUMMARY", json.dumps(summ, ensure_ascii=False), flush=True)
+    if args.out:
+        Path(args.out).write_text(json.dumps({"summary": summ, "rows": rows},
+                                             ensure_ascii=False, indent=1))
+
+
+if __name__ == "__main__":
+    main()

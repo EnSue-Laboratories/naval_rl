@@ -682,10 +682,42 @@ def freighter_captain(w, me: str, memo: dict) -> np.ndarray:
     return np.array([thr, turn, 1] + [0] * (len(ACTION_SHAPE) - 3), dtype=np.int64)
 
 
+SMUGGLER_WEAVE = 0.45          # rad: amplitude of the zig-zag toward the zone
+SMUGGLER_WEAVE_PERIOD = 40.0   # s per zig-zag cycle
+
+
+def smuggler_captain_env(env, me: str, memo: dict) -> np.ndarray:
+    """走私母船 inside ``env`` (缉私 mode: the zone comes from the env),
+    mirroring pre-applied."""
+    sm = getattr(env, "_smuggle", None)
+    if sm:
+        memo["zone"] = sm["zone"]
+    return _mirror_inputs(env, me, smuggler_captain(env._world, me, memo))
+
+
+def smuggler_captain(w, me: str, memo: dict) -> np.ndarray:
+    """Full ahead for the protected zone, zig-zagging (a slow weave of
+    +-SMUGGLER_WEAVE rad, own phase per ship) so the fleet's long-range fire
+    has to lead it; the two MGs are automatic. Without a zone: head west."""
+    s = w.ships[me]
+    m = w.cfg.map_size
+    cx, cy, _ = memo.get("zone", (60.0 if s.x > m / 2.0 else m - 60.0, m / 2.0, 0.0))
+    if "phase" not in memo:
+        memo["phase"] = (sum(map(ord, me)) * 1.7) % (2 * math.pi)
+    want = math.atan2(cy - s.y, cx - s.x)
+    d = math.hypot(cx - s.x, cy - s.y)
+    if d > 250.0:                  # weave out in the open, go straight in at the end
+        want += SMUGGLER_WEAVE * math.sin(2 * math.pi * w.t / SMUGGLER_WEAVE_PERIOD
+                                          + memo["phase"])
+    dh = _wrap(want - s.heading)
+    turn = 0 if dh > 0.05 else (2 if dh < -0.05 else 1)
+    return np.array([2, turn, 1] + [0] * (len(ACTION_SHAPE) - 3), dtype=np.int64)
+
+
 SCRIPTED_BY_CLASS = {"steam": steam_captain_env, "submarine": adaptive_sub_env,
                      "destroyer": asw_hunter_env, "supply": supply_captain_env,
                      "pirate": pirate_captain_env, "freighter": freighter_captain_env,
-                     "skiff": skiff_captain_env}
+                     "skiff": skiff_captain_env, "smuggler": smuggler_captain_env}
 
 
 def scripted_env(env, me: str, memo: dict) -> np.ndarray:

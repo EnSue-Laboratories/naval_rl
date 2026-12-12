@@ -224,8 +224,8 @@ class Ship:
         "asw", "ping_cd", "ping_t", "dc_cd", "rocket_cd", "alert_t", "alert_by", "alert_xy",
         "sail", "bs", "bs_left", "boarding", "board_t", "point_defense", "intercept_stock",
         "big_launchers", "big_damage", "big_cooldown", "big_left", "smoke_left",
-        "auto_asw", "heavy_armor", "v2_head", "light_arms", "ak_t", "rpg_t", "rpg_left",
-        "mg_mounts", "mg_t", "uw_left", "decoys_left", "decoy_cd", "atts_left", "att_cd",
+        "auto_asw", "heavy_armor", "shell_armor", "torpedo_armor", "v2_head", "light_arms", "ak_t", "rpg_t", "rpg_left",
+        "mg_mounts", "mg_dmg", "mg_t", "uw_left", "decoys_left", "decoy_cd", "atts_left", "att_cd",
     )
 
     def __init__(self, agent: str, stats: Dict, x: float, y: float, heading: float,
@@ -350,6 +350,8 @@ class Ship:
         self.smoke_left: int = int(stats.get("smoke", 0))
         self.auto_asw: bool = bool(stats.get("auto_asw", False))
         self.heavy_armor: float = float(stats.get("heavy_armor", 1.0))
+        self.shell_armor: float = float(stats.get("shell_armor", 1.0))
+        self.torpedo_armor: float = float(stats.get("torpedo_armor", self.heavy_armor))
         self.decoys_left: int = int(stats.get("decoys", 0))
         self.uw_left: int = int(stats.get("uw_missiles", 0))
         self.decoy_cd: float = 0.0
@@ -362,6 +364,8 @@ class Ship:
         self.ak_t = 1e9                  # loaded at the start
         self.rpg_t = 1e9
         self.rpg_left = 0                # set by World from cfg.rpg_stock
+        mgd = stats.get("mg_damage")
+        self.mg_dmg: Optional[float] = float(mgd) if mgd is not None else None
         self.mg_mounts: Tuple[Tuple[float, float], ...] = tuple(
             tuple(m) for m in stats.get("mg_mounts", ()))
         self.mg_t = 1e9                  # loaded at the start
@@ -457,6 +461,10 @@ class World:
         self._tick_n = 0                     # bumps every step: invalidates caches
         self._near_cache: Dict[Tuple[str, bool], Optional[str]] = {}
         self._near_tick = -1
+        # scenario target hint (缉私 mode): ``hint(a) -> agent | None``; when it
+        # names a live enemy in ``a``'s sight, that enemy is ``a``'s primary
+        # target (observation block, aim) and its missile lock
+        self.target_hint = None
         # wind (sailing ships): direction it blows toward; env.reset may set it
         self.wind: float = float(cfg.wind_dir) if cfg.wind_dir is not None else math.pi
         classes = classes or {}
@@ -493,6 +501,10 @@ class World:
             self._near_cache.clear()
             self._near_tick = self._tick_n
         key = (a, visible_only)
+        if key not in self._near_cache and self.target_hint is not None:
+            h = self.target_hint(a)
+            if h is not None:
+                self._near_cache[key] = h
         if key in self._near_cache:
             return self._near_cache[key]
         s = self.ships[a]
@@ -1409,7 +1421,7 @@ class World:
             return
         aim = math.hypot(ax - s.x, ay - s.y)
         self._fire_salvo(a, s, mounts, 1, 0.0, ax, ay, aim, 0.02 + 0.0001 * aim, 0.05,
-                         cfg.mg_speed, cfg.mg_damage, 0.05, cfg.mg_calibre, "mg", -1, events)
+                         cfg.mg_speed, (cfg.mg_damage if s.mg_dmg is None else s.mg_dmg), 0.05, cfg.mg_calibre, "mg", -1, events)
         s.mg_t = 0.0
 
     def _step_ciws(self, dt: float, events: List[dict]) -> None:
@@ -1545,6 +1557,7 @@ class World:
                     dmg = sh.damage
                     if ts.armor and sh.calibre < cfg.armor_min_mm:
                         dmg *= cfg.armor_factor      # the belt stops small shells
+                    dmg *= ts.shell_armor
                     self._apply_hit(t_a, sh.owner, dmg, sh.effect, sh.x, sh.y,
                                     events, dealt, taken, newly_dead,
                                     extra=None if sh.battery == "main"
@@ -1657,7 +1670,7 @@ class World:
                 events.append({"type": "torpedo_hit", "agent": tp.owner, "on": target,
                                "id": tp.id, "x": round(tp.x, 2), "y": round(tp.y, 2)})
                 self._apply_hit(target, tp.owner,
-                                cfg.torpedo_damage * self.ships[target].heavy_armor,
+                                cfg.torpedo_damage * self.ships[target].torpedo_armor,
                                 cfg.torpedo_effect,
                                 tp.x, tp.y, events, dealt, taken, newly_dead,
                                 det_cap=cfg.torpedo_det_cap, extra={"weapon": "torpedo"})
@@ -1702,8 +1715,13 @@ class World:
         return math.hypot(ts.x - s.x, ts.y - s.y) < self.cfg.missile_min_range
 
     def lock_target(self, a: str) -> Optional[str]:
-        """The nearest live enemy ship in ``a``'s sight (a missile lock), or None."""
+        """The nearest live enemy ship in ``a``'s sight (a missile lock), or None
+        (a scenario ``target_hint`` in sight comes first)."""
         s = self.ships[a]
+        if self.target_hint is not None:
+            h = self.target_hint(a)
+            if h is not None:
+                return h
         best, best_d = None, math.inf
         for t_a, ts in self.ships.items():
             if t_a == a or ts.dead or ts.team == s.team or ts.submerged:

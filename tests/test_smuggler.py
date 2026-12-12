@@ -1,0 +1,139 @@
+"""走私母船 + 缉私 mode (wpd 2026-12-12): leaks, skiff launches, win rule."""
+import math
+
+import numpy as np
+import pytest
+
+from naval.config import MatchConfig
+from naval.env import NavalParallelEnv
+from naval.scripted import scripted_env
+from naval.ships import get_class
+
+HOLD = np.array([1, 1, 1, 0, 0, 0, 0])
+
+
+def _cfg(**kw):
+    for k, v in dict(fire_chance=0.0, detonation_chance=0.0, part_damage=False,
+                     ciws_surface_range=0.0, map_size=2000.0).items():
+        kw.setdefault(k, v)
+    return MatchConfig(**kw)
+
+
+def _smuggle_env(arrivals, skiffs=3, zone=(300.0, 1000.0, 170.0), spawn_x=1500.0,
+                 max_leaks=3, **spec):
+    ships = list(arrivals)
+    sk = [f"k{i}" for i in range(skiffs)]
+    agents = ["f0"] + ships + sk
+    classes = {"f0": "target", **{a: "smuggler" for a in ships}, **{a: "skiff" for a in sk}}
+    teams = {"f0": 0, **{a: 1 for a in ships + sk}}
+    spawns = {"f0": ((100.0, 100.0), 0.0)}
+    for i, a in enumerate(ships):
+        spawns[a] = ((spawn_x, 900.0 + 100.0 * i), math.pi)
+    for i, a in enumerate(sk):
+        spawns[a] = ((1980.0, 20.0 + i), math.pi)
+    env = NavalParallelEnv(_cfg(), record_replays=False, agents=agents)
+    env.reset(seed=5, options={"classes": classes, "teams": teams, "spawns": spawns,
+                               "smuggle": {"team": 1, "ships": arrivals, "skiffs": sk,
+                                           "zone": zone, "max_leaks": max_leaks, **spec}})
+    return env
+
+
+def test_smuggler_stats_and_armour():
+    st = get_class("smuggler").stats(MatchConfig())
+    assert st["max_hp"] == 7000.0 and st["radar_range"] == 0.0
+    assert st["shell_armor"] == 0.7 and st["heavy_armor"] == 0.7
+    assert st["torpedo_armor"] == 1.0 and st["mg_damage"] == 1.0
+    assert len(st["mg_mounts"]) == 2 and st["detonation_mult"] == 0.0
+    # other classes: torpedo armour follows heavy_armor, shells unchanged
+    bb = get_class("battleship").stats(MatchConfig())
+    assert bb["torpedo_armor"] == bb["heavy_armor"] and bb["shell_armor"] == 1.0
+
+
+def test_late_arrival_waits_off_board_then_appears():
+    env = _smuggle_env({"s0": 0.0, "s1": 5.0}, launch_every=1e9)
+    w = env._world
+    assert not w.ships["s0"].dead and w.ships["s1"].dead
+    for _ in range(40):
+        env._tick({"f0": HOLD})
+    assert w.ships["s1"].dead
+    for _ in range(20):
+        env._tick({"f0": HOLD})
+    assert not w.ships["s1"].dead and w.ships["s1"].hp == 7000.0
+    assert any(e["type"] == "smuggler_arrive" and e["agent"] == "s1" for e in w.event_log)
+
+
+def test_mothership_in_zone_is_a_leak_not_a_kill():
+    env = _smuggle_env({"s0": 0.0}, launch_every=1e9)
+    w = env._world
+    s = w.ships["s0"]
+    s.x, s.y = 350.0, 1000.0                      # inside the zone
+    env._tick({"f0": HOLD})
+    assert s.dead
+    leaks = [e for e in w.event_log if e["type"] == "leak"]
+    assert len(leaks) == 1 and leaks[0]["agent"] == "s0"
+    assert not any(e["type"] == "sink" for e in w.event_log)
+    mt = env.metrics()
+    assert mt["smuggle"]["leaks"] == 1 and mt["kills"] == 0
+
+
+def test_skiff_launches_every_interval_up_to_cap_and_slots():
+    env = _smuggle_env({"s0": 0.0}, skiffs=4, launch_every=10.0, launch_n=3,
+                       launch_cap=9)
+    w = env._world
+    env._tick({"f0": HOLD})                         # first launch at arrival
+    live = [k for k in ("k0", "k1", "k2", "k3") if not w.ships[k].dead]
+    assert len(live) == 3
+    for k in live:
+        assert math.hypot(w.ships[k].x - w.ships["s0"].x, w.ships[k].y - w.ships["s0"].y) < 40
+    for _ in range(100):                            # 10 s later: 3 more, only 1 slot free
+        env._tick({"f0": HOLD})
+    sm = env.metrics()["smuggle"]
+    assert sm["skiffs_launched"] == 4 and sm["no_slot"] == 2
+
+
+def test_win_rule_more_than_max_leaks_loses():
+    env = _smuggle_env({"s0": 0.0, "s1": 0.0}, launch_every=1e9, max_leaks=1)
+    w = env._world
+    for a in ("s0", "s1"):
+        w.ships[a].x, w.ships[a].y = 300.0, 1000.0
+    _, _, term, _, info = env.step({"f0": HOLD})
+    assert term["f0"] and info["f0"]["winner"] == "team_1"
+    assert info["f0"]["reason"] == "smuggled"
+
+
+def test_win_rule_all_resolved_within_limit_wins():
+    env = _smuggle_env({"s0": 0.0, "s1": 0.0}, launch_every=1e9, max_leaks=1)
+    w = env._world
+    w.ships["s0"].x, w.ships["s0"].y = 300.0, 1000.0      # one leak
+    w.ships["s1"].hp = 1.0
+    env._tick({"f0": HOLD})
+    w.ships["s1"].hp = 0.0
+    w.ships["s1"].dead = True                               # stand-in for a sink
+    env._smuggle["resolved"].add("s1")
+    assert env._match_over()
+    assert env._decide_winner() == ("team_0", "intercepted")
+
+
+def test_smuggler_captain_heads_for_the_zone():
+    env = _smuggle_env({"s0": 0.0}, launch_every=1e9)
+    w = env._world
+    s = w.ships["s0"]
+    d0 = math.hypot(s.x - 300.0, s.y - 1000.0)
+    memo = {}
+    for _ in range(300):                            # 30 s
+        env._tick({"f0": HOLD, "s0": scripted_env(env, "s0", memo)})
+    d1 = math.hypot(s.x - 300.0, s.y - 1000.0)
+    assert d0 - d1 > 300.0                          # ~15.8 px/s, weaving
+
+
+def test_target_hint_points_fleet_at_most_urgent_mothership():
+    env = _smuggle_env({"s0": 0.0, "s1": 0.0}, launch_every=1e9, priority=True)
+    w = env._world
+    f = w.ships["f0"]
+    f.x, f.y = 900.0, 1000.0
+    f.radar_range = 1000.0
+    w.ships["s0"].x, w.ships["s0"].y = 1200.0, 1000.0     # nearer to the fleet ship
+    w.ships["s1"].x, w.ships["s1"].y = 700.0, 1400.0      # nearer to the zone
+    w.invalidate()
+    assert w.nearest_enemy("f0") == "s1"
+    assert w.lock_target("f0") == "s1"
