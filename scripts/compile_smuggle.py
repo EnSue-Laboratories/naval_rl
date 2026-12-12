@@ -62,8 +62,10 @@ def main():
         mt = (res.get("metrics") or {}).get("smuggle") or {}
         screen.fill((8, 20, 32))
         center(big, os.environ.get("CARD", "缉私 · 第{n}局").format(n=NUM[k]), 220, W)
-        center(mid, "舰队守西边禁区  vs  10艘走私母船 + 索马里快艇", 320, GOLD)
-        center(small, "母船进禁区 = 漏网，漏网超过3艘算输（快艇不算）", 380, W)
+        sm0 = rep.get("smuggle") or {}
+        n_m, mx0 = len(sm0.get("ships") or {}) or 10, sm0.get("max_leaks", 3)
+        center(mid, f"舰队守西边禁区  vs  {n_m}艘走私母船 + 索马里快艇", 320, GOLD)
+        center(small, f"母船进禁区 = 漏网，漏网超过{mx0}艘算输（快艇不算）", 380, W)
         center(small, "狗子号 · 小狗子号×2 · 柯基号×2 · 猫猫号 · 狗粮袋子号×2", 420, (150, 165, 180))
         center(mid if sub else small,
                sub or os.environ.get("SUBTITLE", "舰队 = 训练过的模型；狗粮袋子号、走私母船、快艇 = 脚本"),

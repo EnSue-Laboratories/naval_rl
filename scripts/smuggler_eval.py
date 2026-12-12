@@ -36,9 +36,24 @@ from train.train_fleet import load_net
 GROUPS = [(0.0, 3), (55.0, 3), (110.0, 2), (160.0, 2)]   # (arrival s, motherships)
 
 
-def build(fleet, map_size, n_skiffs, record, replays_dir, timeout):
+def schedule(n_ships, seed, wave_every=50.0, wave_min=3, wave_max=5):
+    """[(arrival s, count)]: the classic 3/3/2/2 for 10 motherships, else
+    waves of wave_min..wave_max every wave_every s (seeded)."""
+    if n_ships == sum(n for _, n in GROUPS):
+        return list(GROUPS)
+    rng = np.random.default_rng(seed + 4242)
+    out, t, left = [], 0.0, n_ships
+    while left > 0:
+        n = min(left, int(rng.integers(wave_min, wave_max + 1)))
+        out.append((t, n))
+        left -= n
+        t += wave_every
+    return out
+
+
+def build(fleet, map_size, n_skiffs, record, replays_dir, timeout, n_ships=10):
     agents = ([f"f{i}" for i in range(len(fleet))]
-              + [f"s{i}" for i in range(sum(n for _, n in GROUPS))]
+              + [f"s{i}" for i in range(n_ships)]
               + [f"k{i}" for i in range(n_skiffs)])
     cfg = MatchConfig(shaping=False, action_repeat=5, timeout_s=timeout,
                       friendly_fire=True, map_size=map_size)
@@ -69,7 +84,9 @@ def options(env, fleet, seed, zone, args):
                           min(max(ys[k], 80.0), m - 80.0)), 0.0)
     arrivals = {}
     n = 0
-    for t, cnt in GROUPS:
+    n_ships = getattr(args, "motherships", 10)
+    for t, cnt in schedule(n_ships, seed, getattr(args, "wave_every", 50.0),
+                           getattr(args, "wave_min", 3), getattr(args, "wave_max", 5)):
         ylist = sorted(rng.uniform(0.12, 0.88, size=cnt) * m)
         for y in ylist:
             a = f"s{n}"
@@ -84,7 +101,8 @@ def options(env, fleet, seed, zone, args):
         spawns[a] = ((m - 20.0, 20.0 + j), math.pi)     # parked off-play (dead)
     return {"classes": classes, "teams": teams, "spawns": spawns, "names": names,
             "smuggle": {"team": 1, "ships": arrivals, "skiffs": skiffs, "zone": zone,
-                        "max_leaks": 3, "launch_every": args.launch_every,
+                        "max_leaks": getattr(args, "max_leaks", 3),
+                        "launch_every": args.launch_every,
                         "launch_n": args.launch_n, "launch_cap": args.launch_cap,
                         "priority": not args.no_priority}}
 
@@ -102,7 +120,8 @@ def run(args):
             nets[p] = load_net(p).eval()
     m = args.map_size
     zone = (args.zone_x, m / 2.0, args.zone_r)
-    env = build(fleet, m, args.skiffs, args.record, args.replays_dir, args.timeout)
+    env = build(fleet, m, args.skiffs, args.record, args.replays_dir, args.timeout,
+                n_ships=args.motherships)
     cls_of = {f"f{i}": c for i, c in enumerate(fleet)}
     rows = []
     for k in range(args.matches):
@@ -180,11 +199,25 @@ def main():
     ap.add_argument("--hp", type=float, default=None, help="override mothership HP")
     ap.add_argument("--no-priority", action="store_true",
                     help="fleet targets the nearest enemy (no mothership priority)")
-    ap.add_argument("--timeout", type=float, default=600.0)
+    ap.add_argument("--timeout", type=float, default=None,
+                    help="match clock (default 600 s, longer for more motherships)")
+    ap.add_argument("--motherships", type=int, default=10)
+    ap.add_argument("--max-leaks", type=int, default=None,
+                    help="leaks allowed (default 3 per 10 motherships)")
+    ap.add_argument("--wave-every", type=float, default=50.0,
+                    help="s between waves (non-default counts)")
+    ap.add_argument("--wave-min", type=int, default=3)
+    ap.add_argument("--wave-max", type=int, default=5)
     ap.add_argument("--record", action="store_true")
     ap.add_argument("--replays-dir", default="replays/smuggle")
     ap.add_argument("--out", default=None)
     args = ap.parse_args()
+    if args.max_leaks is None:
+        args.max_leaks = max(1, round(3 * args.motherships / 10))
+    if args.timeout is None:
+        n_waves = len(schedule(args.motherships, 0, args.wave_every, args.wave_min,
+                               args.wave_max))
+        args.timeout = max(600.0, args.wave_every * n_waves + 400.0)
     torch.set_num_threads(2)
     rows = run(args)
     n = len(rows)
