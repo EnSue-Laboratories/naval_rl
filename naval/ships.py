@@ -178,6 +178,9 @@ class ShipClass:
     big_cooldown: float = 30.0    # s per launcher after a big launch
     smoke: int = 0                # smoke screens per match
     auto_asw: bool = False        # automatic ASW rockets at a detected submerged sub
+    decoys: int = 0               # anti-torpedo decoys per match (automatic)
+    uw_missiles: int = 0          # submarine: missiles it may launch submerged per match
+    atts: int = 0                 # anti-torpedo torpedoes per match (automatic)
     heavy_armor: float = 1.0      # x damage from missiles and torpedoes
     light_arms: bool = False      # skiff crew: automatic AK-47 + RPG (cfg.ak_* / rpg_*)
     # heavy machine guns ((along, across) px; automatic, cfg.mg_*): the
@@ -289,6 +292,9 @@ class ShipClass:
             "big_cooldown": float(self.big_cooldown),
             "smoke": int(self.smoke),
             "auto_asw": bool(self.auto_asw),
+            "decoys": int(self.decoys),
+            "uw_missiles": int(self.uw_missiles),
+            "atts": int(self.atts),
             "heavy_armor": float(self.heavy_armor),
             "light_arms": bool(self.light_arms),
             "mg_mounts": tuple(tuple(m) for m in self.mg_mounts),
@@ -445,7 +451,9 @@ BATTLESHIP = ShipClass(
     smoke=3,                      # missile head 7: smoke screen (3 per match)
     ciws=12,                      # v2: 4 -> 12 (6 per side)
     sonar_range=500.0,            # v2: towed array 250 -> 500
-    auto_asw=True,                # v2: automatic ASW rockets (<= 300 px)
+    auto_asw=True,                # v2: automatic ASW rockets (<= 500 px, 4 per salvo)
+    decoys=8,                     # anti-torpedo decoys (wpd 2026-12-07)
+    atts=16,                      # anti-torpedo torpedoes
     heavy_armor=0.7,              # v2: missiles / torpedoes -30 %
     # v2 (wpd, vs skiffs): 8 heavy machine guns, 4 per beam along the deck edge
     mg_mounts=((50.0, 9.0), (34.0, 15.0), (-6.0, 16.0), (-30.0, 15.0),
@@ -550,6 +558,9 @@ SUBMARINE = ShipClass(
     sonar_range=400.0,
     submarine=True,
     nukes=1,
+    uw_missiles=8,                # wpd: submerged launches per match (2 per salvo)
+    decoys=6,                     # wpd 2026-12-07: 猫猫也可以反鱼雷
+    atts=8,
 )
 
 # 柯基号 (anti-submarine destroyer, wpd: 做个专门反潜的驱逐舰): fast, thin-
@@ -584,8 +595,10 @@ DESTROYER = ShipClass(
     # (with the +-35 deg launch arc they cover 25..155 deg off the bow per side)
     torpedo_tubes=(60.0, 75.0, 105.0, 120.0, -60.0, -75.0, -105.0, -120.0),
     ciws=1,                       # one close-in gun aft (shells; ships within 200 px)
-    sonar_range=450.0,            # passive: hears a submerged sub before it hears you
+    sonar_range=600.0,            # passive (buff 2026-12-07: was 450)
     asw=True,
+    decoys=8,                     # wpd 2026-12-07: anti-torpedo like 狗子号
+    atts=16,
     # wpd (option 1): self-defence interceptors — 8 rounds, auto-fired like
     # the cruiser's (0.8 s cooldown, same p), still no anti-ship missiles
     point_defense=True,

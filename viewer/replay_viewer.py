@@ -1233,6 +1233,30 @@ class Viewer:
                     ry = c["sy"] + (c["y"] - c["sy"]) * p + 18.0 * math.sin(p * math.pi)
                     px, py = P(rx, ry)
                     pygame.draw.circle(fx, (255, 220, 150, 230), (int(px), int(py)), 2)
+        # anti-torpedo decoys (pulsing yellow buoys) + anti-torpedo torpedoes
+        t_now = float(tick.get("t", 0.0))
+        for dc in tick.get("decoys", ()):
+            x, y = P(dc["x"], dc["y"])
+            pulse = 0.5 + 0.5 * math.sin(t_now * 8.0 + dc["id"])
+            pygame.draw.circle(fx, (255, 215, 80, 230), (int(x), int(y)), 3)
+            pygame.draw.circle(fx, (255, 215, 80, int(60 + 90 * pulse)), (int(x), int(y)),
+                               max(4, int(float(dc.get("r", 45.0)) * scale)), 1)
+        for at in tick.get("atts", ()):
+            x, y = P(at["x"], at["y"])
+            pygame.draw.circle(fx, (120, 255, 170, 240), (int(x), int(y)), 2)
+            pygame.draw.circle(fx, (120, 255, 170, 90), (int(x), int(y)), 5, 1)
+        for j, k, ev, age in self._recent(SPLASH_TICKS * 2):
+            if ev["type"] in ("att_kill", "att_miss") or (
+                    ev["type"] == "torpedo_end" and ev.get("reason") == "decoy"):
+                f = age / (SPLASH_TICKS * 2)
+                x, y = P(ev["x"], ev["y"])
+                col = (120, 255, 170) if ev["type"] != "torpedo_end" else (255, 215, 80)
+                ok = ev["type"] != "att_miss"
+                pygame.draw.circle(fx, col + (int(220 * (1 - f)),), (int(x), int(y)),
+                                   max(2, int((6 + 18 * f) * (1.0 if ok else 0.5))), 2)
+                if ok and age < SPLASH_TICKS:
+                    self._ring_label(fx, x, y, 14.0, "DECOY" if ev["type"] == "torpedo_end"
+                                     else "TORP KILL", col)
         for j, k, ev, age in self._recent(SPLASH_TICKS * 2):
             if ev["type"] not in ("depth_charge_burst", "asw_rocket_burst"):
                 continue

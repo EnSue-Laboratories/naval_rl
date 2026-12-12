@@ -146,9 +146,27 @@ def test_battleship_mgs_prefer_a_close_skiff_and_use_one_beam():
     assert len(mg) == 4                               # the 4 mounts on the left beam
     assert all(e["ty"] > 560.0 for e in mg)          # the skiff, not the nearer supply ship
     env._tick(_hold_all(env))
-    env._tick(_hold_all(env))
     assert len([e for e in w.event_log if e["type"] == "fire"
-                and e.get("battery") == "mg"]) == 4  # 0.3 s reload
+                and e.get("battery") == "mg"]) == 4  # 0.15 s reload
     env._tick(_hold_all(env))
     assert len([e for e in w.event_log if e["type"] == "fire"
                 and e.get("battery") == "mg"]) == 8
+
+
+def test_ciws_surface_spreads_over_targets_with_short_cooldown():
+    """Surrounded: spare CIWS mounts split over the nearest enemies on both
+    sides (skiffs first) and re-arm after ciws_surface_cooldown."""
+    env = _env({"b": "battleship", "k1": "skiff", "k2": "skiff"},
+               {"b": 0, "k1": 1, "k2": 1},
+               {"b": ((500.0, 500.0), 0.0), "k1": ((500.0, 620.0), 0.0),
+                "k2": ((500.0, 380.0), 0.0)}, ciws_surface_range=200.0)
+    w = env._world
+    for a in ("k1", "k2"):
+        w.ships[a].reload_t = -1e9
+        w.ships[a].ak_t = w.ships[a].rpg_t = -1e9
+    w.ships["b"].sec = None
+    w.ships["b"].mg_mounts = ()
+    env._tick(_hold_all(env))
+    cf = [e for e in w.event_log if e["type"] == "ciws_fire" and e.get("surface")]
+    assert {e["owner"] for e in cf} == {"k1", "k2"}
+    assert max(w.ships["b"].ciws_left) <= env.cfg.ciws_surface_cooldown + 1e-9

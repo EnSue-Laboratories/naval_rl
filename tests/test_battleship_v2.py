@@ -1,3 +1,4 @@
+import dataclasses
 """狗子号 v2 万金油 refit (wpd): medium VLS + big pair, smoke, CIWS 12, 6 x 152 mm,
 towed sonar 500 + automatic ASW rockets, 1500 HP, heavy armour."""
 import math
@@ -120,8 +121,67 @@ def test_auto_asw_rockets_at_a_detected_submerged_sub():
     for _ in range(3):
         env.step({"ship_0": HOLD, "ship_1": np.array([1, 1, 1, 0, 1, 0, 0])})
     rk = [e for e in w.event_log if e["type"] == "asw_rocket" and e["agent"] == "ship_0"]
-    assert len(rk) == 1
+    assert len(rk) == 4                                   # wpd: 4 per salvo
     assert w.ships["ship_0"].rocket_cd > 14.0
+
+
+def test_auto_asw_reaches_the_towed_sonar_range():
+    env, _ = _duel("submarine", gap=450.0, submerged={"ship_1": True})
+    w = env._world
+    assert w.can_see("ship_0", "ship_1")
+    env.step({"ship_0": HOLD, "ship_1": HOLD})
+    rk = [e for e in w.event_log if e["type"] == "asw_rocket" and e["agent"] == "ship_0"]
+    assert len(rk) == 4
+
+
+def _incoming(env, d, offset=0.0):
+    """Put one enemy torpedo d px east of ship_0, running west at it."""
+    from naval.world import Torpedo
+    w = env._world
+    s = w.ships["ship_0"]
+    w._torp_id += 1
+    tp = Torpedo(w._torp_id, "ship_1", s.x + d, s.y + offset, math.pi, w.cfg.torpedo_speed)
+    w.torpedoes.append(tp)
+    return tp
+
+
+def test_decoy_dropped_at_an_incoming_torpedo_and_can_take_it():
+    cfg = dataclasses.replace(_quiet(), decoy_p=1.0, att_range=0.0)
+    env, _ = _duel("target", gap=700.0, cfg=cfg)
+    w = env._world
+    tp = _incoming(env, 200.0)
+    env.step({"ship_0": HOLD, "ship_1": HOLD})
+    dec = [e for e in w.event_log if e["type"] == "decoy"]
+    assert len(dec) == 1 and w.ships["ship_0"].decoys_left == 7
+    for _ in range(120):
+        env.step({"ship_0": HOLD, "ship_1": HOLD})
+        if tp not in w.torpedoes:
+            break
+    ends = [e for e in w.event_log if e["type"] == "torpedo_end" and e["id"] == tp.id]
+    assert ends and ends[0]["reason"] == "decoy"
+    assert not [e for e in w.event_log if e["type"] == "torpedo_hit"]
+
+
+def test_anti_torpedo_torpedo_kills_a_close_torpedo():
+    cfg = dataclasses.replace(_quiet(), att_p=1.0, decoy_trigger=0.0)
+    env, _ = _duel("target", gap=700.0, cfg=cfg)
+    w = env._world
+    tp = _incoming(env, 140.0)
+    for _ in range(60):
+        env.step({"ship_0": HOLD, "ship_1": HOLD})
+        if tp not in w.torpedoes:
+            break
+    assert [e for e in w.event_log if e["type"] == "att_launch"]
+    ends = [e for e in w.event_log if e["type"] == "torpedo_end" and e["id"] == tp.id]
+    assert ends and ends[0]["reason"] == "att"
+
+
+def test_no_defence_against_a_torpedo_that_misses():
+    env, _ = _duel("target", gap=700.0)
+    w = env._world
+    _incoming(env, 140.0, offset=200.0)                  # passes well clear
+    env.step({"ship_0": HOLD, "ship_1": HOLD})
+    assert not [e for e in w.event_log if e["type"] in ("decoy", "att_launch")]
 
 
 def test_no_auto_asw_at_a_surfaced_sub():

@@ -1245,6 +1245,11 @@ class NavalParallelEnv(ParallelEnv):
                              "x": round(c.x, 2), "y": round(c.y, 2),
                              "sx": round(c.sx, 2), "sy": round(c.sy, 2),
                              "t_left": round(c.t_left, 2)} for c in w.charges],
+                "decoys": [{"id": dc.id, "owner": dc.owner, "x": round(dc.x, 2),
+                            "y": round(dc.y, 2), "r": dc.radius,
+                            "t_left": round(dc.t_left, 2)} for dc in w.decoys],
+                "atts": [{"id": at.id, "owner": at.owner, "x": round(at.x, 2),
+                          "y": round(at.y, 2)} for at in w.atts],
                 "smokes": [{"id": sm.id, "owner": sm.owner, "x": round(sm.x, 2),
                             "y": round(sm.y, 2), "r": sm.radius,
                             "t_left": round(sm.t_left, 2)} for sm in w.smokes]}

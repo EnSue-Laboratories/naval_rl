@@ -166,6 +166,7 @@ CIWS_SURFACE_RANGE = 200.0     # px (~260 m)
 CIWS_SURFACE_DAMAGE = 6.0      # per burst (one 20 mm "shell" standing for the burst)
 CIWS_SURFACE_SPEED = 850.0     # px/s (~1100 m/s)
 CIWS_SURFACE_SPREAD = 0.02     # rad
+CIWS_SURFACE_COOLDOWN = 0.3    # s per mount after a surface burst (wpd: 近战冷却太长); shells keep CIWS_COOLDOWN
 
 # ---- submarine 潜艇 (猫猫号) / nuclear missile 核导弹 ----------------------------
 # ---- sailing (pirates): speed vs angle off the downwind direction -------
@@ -192,6 +193,10 @@ DIVE_TIME = 5.0                # s per dive or surface
 # linearly to 0 %. Submerged ships take NUKE_SUB_FACTOR of that.
 # NUKE_MODE "abs" keeps the old v1 blast (NUKE_DAMAGE x (1 - d / NUKE_RADIUS)).
 NUKE_PREP = 15.0               # s
+# submerged missile launch (wpd 2026-12-07: 水下限制发射数量): a submarine
+# may also launch while steady under water, but at most SUB_UW_SALVO per
+# salvo and SUB_UW_STOCK in the whole match; on the surface: unchanged.
+SUB_UW_SALVO = 2
 NUKE_MODE = "pct"
 NUKE_KILL_RADIUS = 150.0       # px: 100 % max HP inside
 NUKE_RADIUS = 400.0            # px: 0 % at the edge
@@ -215,11 +220,33 @@ DC_COOLDOWN = 4.0              # s
 # ASW rockets: a pattern thrown along the turret bearing to ROCKET_RANGE x the
 # range-level factor (0.5..1.0 -> 150..300 px), lands after distance /
 # ROCKET_SPEED s: ROCKET_DAMAGE to submerged submarines within ROCKET_RADIUS.
-ROCKET_RANGE = 300.0           # px
+ROCKET_RANGE = 600.0           # px (柯基号 buff 2026-12-07: was 300)
 ROCKET_SPEED = 200.0           # px/s
 ROCKET_RADIUS = 50.0           # px
 ROCKET_DAMAGE = 120.0
-ROCKET_COOLDOWN = 15.0         # s
+ROCKET_COOLDOWN = 10.0         # s (柯基号 buff: was 15; 狗子号 auto keeps AUTO_ROCKET_COOLDOWN)
+AUTO_ROCKET_COOLDOWN = 15.0    # s
+ROCKET_COUNT = 4               # 柯基号 rockets per pattern (was 1)
+ROCKET_SPREAD = 40.0           # px: outer rockets around the aim point
+# 狗子号 v2 automatic ASW rockets (wpd 2026-12-07): reach = towed sonar, 4 per salvo
+AUTO_ROCKET_RANGE = 500.0      # px
+AUTO_ROCKET_COUNT = 4          # rockets per salvo: one on the predicted spot + 3 around it
+AUTO_ROCKET_SPREAD = 40.0      # px from the centre for the outer 3
+# anti-torpedo defence (wpd: 诱饵 + 反鱼雷, both). Torpedoes run straight but
+# their seekers can be decoyed; a ship hears an incoming torpedo within
+# max(TORPEDO_DETECT, its sonar range).
+DECOY_COOLDOWN = 10.0          # s between decoys
+DECOY_TRIGGER = 250.0          # px: a torpedo on a collision course this close -> decoy
+DECOY_OFFSET = 50.0            # px from the ship towards the torpedo
+DECOY_MIN = 40.0               # px: a torpedo closer than this is too late to decoy
+DECOY_RADIUS = 45.0            # px: torpedoes passing this close may take the decoy
+DECOY_P = 0.6                  # once per torpedo per decoy
+DECOY_LIFE = 20.0              # s
+ATT_COOLDOWN = 3.0             # s between launches
+ATT_RANGE = 150.0              # px: a torpedo on a collision course this close -> launch
+ATT_SPEED = 60.0               # px/s, homing
+ATT_P = 0.5                    # kill chance when it reaches the torpedo
+ATT_MAX_FLIGHT = 5.0           # s
 # skiff crews' light weapons (海盗快艇, automatic at the nearest enemy in sight)
 AK_RANGE = 80.0                # px: AK-47 bursts (mostly flavour)
 AK_DAMAGE = 1.0                # per burst (7.62 mm: armour halves it)
@@ -234,7 +261,7 @@ RPG_CALIBRE = 85.0             # mm: < armor_min_mm, so armour halves it
 # 狗子号 v2 heavy machine guns (automatic, vs skiffs / boarders)
 MG_RANGE = 200.0               # px
 MG_DAMAGE = 4.0                # per burst per mount (25 mm: armour halves it)
-MG_RELOAD = 0.3                # s
+MG_RELOAD = 0.15               # s (wpd 2026-12-07: was 0.3)
 MG_SPEED = 700.0               # px/s
 MG_PRIORITY_RANGE = 150.0      # px: skiffs / boarding ships this close come first
 MG_CALIBRE = 25.0
@@ -392,6 +419,25 @@ class MatchConfig:
     rocket_radius: float = ROCKET_RADIUS
     rocket_damage: float = ROCKET_DAMAGE
     rocket_cooldown: float = ROCKET_COOLDOWN
+    auto_rocket_cooldown: float = AUTO_ROCKET_COOLDOWN
+    rocket_count: int = ROCKET_COUNT
+    sub_uw_salvo: int = SUB_UW_SALVO
+    rocket_spread: float = ROCKET_SPREAD
+    auto_rocket_range: float = AUTO_ROCKET_RANGE
+    auto_rocket_count: int = AUTO_ROCKET_COUNT
+    auto_rocket_spread: float = AUTO_ROCKET_SPREAD
+    decoy_cooldown: float = DECOY_COOLDOWN
+    decoy_trigger: float = DECOY_TRIGGER
+    decoy_offset: float = DECOY_OFFSET
+    decoy_min: float = DECOY_MIN
+    decoy_radius: float = DECOY_RADIUS
+    decoy_p: float = DECOY_P
+    decoy_life: float = DECOY_LIFE
+    att_cooldown: float = ATT_COOLDOWN
+    att_range: float = ATT_RANGE
+    att_speed: float = ATT_SPEED
+    att_p: float = ATT_P
+    att_max_flight: float = ATT_MAX_FLIGHT
     ak_range: float = AK_RANGE
     ak_damage: float = AK_DAMAGE
     ak_reload: float = AK_RELOAD
@@ -421,6 +467,7 @@ class MatchConfig:
     ciws_surface_damage: float = CIWS_SURFACE_DAMAGE
     ciws_surface_speed: float = CIWS_SURFACE_SPEED
     ciws_surface_spread: float = CIWS_SURFACE_SPREAD
+    ciws_surface_cooldown: float = CIWS_SURFACE_COOLDOWN
 
     # ---- pirates (骷髅狗号) + gold freighter escort ---------------------
     # wind: direction the wind blows TOWARD (rad, world frame); None = drawn

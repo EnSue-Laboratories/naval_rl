@@ -41,6 +41,31 @@ class Charge:
 
 
 @dataclass
+class Decoy:
+    """An anti-torpedo decoy (诱饵) drifting where it was dropped: enemy
+    torpedoes passing within ``radius`` may take it (``decoy_p``, once per
+    torpedo) and blow up harmlessly."""
+    id: int
+    owner: str
+    team: int
+    x: float
+    y: float
+    t_left: float
+    radius: float
+
+
+@dataclass
+class Att:
+    """An anti-torpedo torpedo (反鱼雷) homing on enemy torpedo ``target``."""
+    id: int
+    owner: str
+    target: int               # Torpedo.id
+    x: float
+    y: float
+    t_left: float
+
+
+@dataclass
 class Shell:
     """An artillery shell in flight towards a fixed impact point (tx, ty).
 
@@ -78,6 +103,7 @@ class Torpedo:
     heading: float
     speed: float
     run: float = 0.0          # px travelled so far
+    tried: tuple = ()         # decoy ids this torpedo has already passed
 
     @property
     def vx(self) -> float:
@@ -199,7 +225,7 @@ class Ship:
         "sail", "bs", "bs_left", "boarding", "board_t", "point_defense", "intercept_stock",
         "big_launchers", "big_damage", "big_cooldown", "big_left", "smoke_left",
         "auto_asw", "heavy_armor", "v2_head", "light_arms", "ak_t", "rpg_t", "rpg_left",
-        "mg_mounts", "mg_t",
+        "mg_mounts", "mg_t", "uw_left", "decoys_left", "decoy_cd", "atts_left", "att_cd",
     )
 
     def __init__(self, agent: str, stats: Dict, x: float, y: float, heading: float,
@@ -324,6 +350,11 @@ class Ship:
         self.smoke_left: int = int(stats.get("smoke", 0))
         self.auto_asw: bool = bool(stats.get("auto_asw", False))
         self.heavy_armor: float = float(stats.get("heavy_armor", 1.0))
+        self.decoys_left: int = int(stats.get("decoys", 0))
+        self.uw_left: int = int(stats.get("uw_missiles", 0))
+        self.decoy_cd: float = 0.0
+        self.atts_left: int = int(stats.get("atts", 0))
+        self.att_cd: float = 0.0
         # missile head 1-5 medium salvo, 6 big pair, 7 smoke (狗子号 v2)
         self.v2_head: bool = self.big_launchers > 0 or self.smoke_left > 0
         # skiff crew light weapons: s since the last AK burst / RPG, RPGs left
@@ -417,6 +448,9 @@ class World:
         self.charges: List[Charge] = []      # depth charges + ASW rockets (反潜)
         self._charge_id = 0
         self.smokes: List[Smoke] = []        # smoke screens (狗子号 v2)
+        self.decoys: List[Decoy] = []        # anti-torpedo decoys
+        self.atts: List[Att] = []            # anti-torpedo torpedoes in flight
+        self._decoy_id = 0
         self._smoke_id = 0
         self.event_log: List[dict] = []
         self.ships: Dict[str, Ship] = {}
@@ -688,12 +722,20 @@ class World:
                 s.vls_left = left if left > 1e-6 else 0.0
                 left = s.intercept_left - dt
                 s.intercept_left = left if left > 1e-6 else 0.0
+                # wpd: under water (steady) or while surfacing a submarine may
+                # launch, but only small salvos from a limited stock; fully
+                # surfaced unlocks the full salvo sizes
+                rising = s.submarine and not s.submerged and s.dive_dir == -1
+                uw = (rising or (s.submerged and s.dive_t <= 0.0)) and s.uw_left > 0
+                up = s.surfaced_steady
                 if (fire_msl >= 1 and s.vls_left <= 0.0 and s.salvo_left == 0
-                        and s.surfaced_steady):
+                        and (up or uw)):
                     tgt = self.missile_target(a)   # 1v1: the lock target, if not
                                                    # inside the missile minimum range
                     if tgt is not None:     # start a rippled salvo of the chosen size
                         n_salvo = int(cfg.salvo_options[min(fire_msl, len(cfg.salvo_options)) - 1])
+                        if not up:                     # under water: small, limited
+                            n_salvo = min(n_salvo, cfg.sub_uw_salvo, s.uw_left)
                         s.salvo_left = max(1, min(n_salvo, s.vls_cells))
                         s.salvo_n = s.salvo_left
                         s.salvo_t = 0.0
@@ -704,9 +746,10 @@ class World:
                     tgt = s.salvo_target
                     if tgt not in self.ships or self.ships[tgt].dead \
                             or not self._lockable(a, tgt) or self._too_close(a, tgt) \
-                            or not s.surfaced_steady:
+                            or not (up or uw):
                         s.salvo_left = 0             # target gone / lock lost / too close
-                                                     # / the submarine dives
+                                                     # / diving or surfacing / no
+                                                     # submerged launches left
                     elif s.salvo_t <= 1e-9:
                         if s.salvo_n > 1 and cfg.salvo_retarget:   # multi-target salvo
                             nt, saturated = self.missile_retarget(a)
@@ -730,13 +773,17 @@ class World:
                         self.missiles.append(m)
                         events.append({"type": "missile_launch", "agent": a, "id": m.id,
                                        "target": tgt, "x": round(s.x, 2), "y": round(s.y, 2),
-                                       "heading": round(m.heading, 4)})
+                                       "heading": round(m.heading, 4),
+                                       **({"uw": True} if not up else {})})
+                        if not up:
+                            s.uw_left -= 1
                         s.salvo_left -= 1
                         s.salvo_t = cfg.salvo_ripple
         self._step_smokes(dt)
         self._step_ciws(dt, events)
         self._step_charges(dt, events, dealt, taken, newly_dead)
         self._step_shells(dt, events, dealt, taken, newly_dead)
+        self._step_anti_torpedo(dt, events)
         self._step_torpedoes(dt, events, dealt, taken, newly_dead)
         self._step_missiles(dt, events, dealt, taken, newly_dead)
         self._step_fires(dt, events, dealt, taken, newly_dead)
@@ -794,15 +841,17 @@ class World:
                            "r": cfg.smoke_radius})
 
     def _step_auto_asw(self, a: str, s: "Ship", dt: float, events: List[dict]) -> None:
-        """狗子号 v2: an automatic ASW rocket pattern at the nearest detected
-        submerged enemy submarine within ``rocket_range`` (cooldown
-        ``rocket_cooldown``); like 柯基号's, it hurts only submerged subs."""
+        """狗子号 v2: an automatic ASW rocket salvo at the nearest detected
+        submerged enemy submarine within ``auto_rocket_range`` (cooldown
+        ``rocket_cooldown``): ``auto_rocket_count`` rockets, one on its
+        predicted position and the rest in a ring ``auto_rocket_spread``
+        around it; like 柯基号's, they hurt only submerged subs."""
         cfg = self.cfg
         left = s.rocket_cd - dt
         s.rocket_cd = left if left > 1e-6 else 0.0
         if s.rocket_cd > 0.0:
             return
-        best, bd = None, cfg.rocket_range
+        best, bd = None, cfg.auto_rocket_range
         for t, ts in self.ships.items():
             if ts.dead or ts.team == s.team or not ts.submerged:
                 continue
@@ -811,14 +860,119 @@ class World:
                 best, bd = ts, d
         if best is None:
             return
-        s.rocket_cd = cfg.rocket_cooldown
-        self._charge_id += 1
-        self.charges.append(Charge(self._charge_id, a, "asw_rocket", best.x, best.y,
-                                   bd / max(cfg.rocket_speed, 1e-6), cfg.rocket_radius,
-                                   cfg.rocket_damage, s.x, s.y))
-        events.append({"type": "asw_rocket", "agent": a, "id": self._charge_id,
-                       "x": round(s.x, 2), "y": round(s.y, 2),
-                       "tx": round(best.x, 2), "ty": round(best.y, 2)})
+        s.rocket_cd = cfg.auto_rocket_cooldown
+        flight = bd / max(cfg.rocket_speed, 1e-6)
+        cx, cy = best.x + best.vx * flight, best.y + best.vy * flight
+        n = max(1, int(cfg.auto_rocket_count))
+        spots = [(cx, cy)]
+        for k in range(n - 1):
+            th = 2.0 * math.pi * k / max(1, n - 1) + best.heading
+            spots.append((cx + cfg.auto_rocket_spread * math.cos(th),
+                          cy + cfg.auto_rocket_spread * math.sin(th)))
+        for tx, ty in spots:
+            self._charge_id += 1
+            fl = math.hypot(tx - s.x, ty - s.y) / max(cfg.rocket_speed, 1e-6)
+            self.charges.append(Charge(self._charge_id, a, "asw_rocket", tx, ty, fl,
+                                       cfg.rocket_radius, cfg.rocket_damage, s.x, s.y))
+            events.append({"type": "asw_rocket", "agent": a, "id": self._charge_id,
+                           "x": round(s.x, 2), "y": round(s.y, 2),
+                           "tx": round(tx, 2), "ty": round(ty, 2)})
+
+    def _torp_threats(self, s: "Ship", reach: float) -> List[Tuple[float, "Torpedo"]]:
+        """Enemy torpedoes within ``reach`` (and heard: torpedo_detect or
+        sonar range) whose straight run passes over ``s``'s hull."""
+        cfg = self.cfg
+        hear = max(cfg.torpedo_detect, s.sonar_range)
+        out = []
+        for tp in self.torpedoes:
+            o = self.ships.get(tp.owner)
+            if o is None or o.team == s.team:
+                continue
+            dx, dy = s.x - tp.x, s.y - tp.y
+            d = math.hypot(dx, dy)
+            if d > reach or d > hear:
+                continue
+            c, sn = math.cos(tp.heading), math.sin(tp.heading)
+            along = dx * c + dy * sn
+            if along <= 0.0:
+                continue
+            if abs(dx * sn - dy * c) <= s.hull_half_len + s.hull_beam:
+                out.append((d, tp))
+        out.sort(key=lambda p: p[0])
+        return out
+
+    def _step_anti_torpedo(self, dt: float, events: List[dict]) -> None:
+        """Automatic anti-torpedo defence: drop a decoy towards the nearest
+        threatening torpedo, launch anti-torpedo torpedoes at close ones,
+        then move decoys / anti-torpedo torpedoes."""
+        cfg = self.cfg
+        for a, s in self.ships.items():
+            if s.dead or (s.decoys_left <= 0 and s.atts_left <= 0):
+                continue
+            s.decoy_cd = max(0.0, s.decoy_cd - dt)
+            s.att_cd = max(0.0, s.att_cd - dt)
+            if (s.decoys_left > 0 and s.decoy_cd <= 0.0) or (s.atts_left > 0 and s.att_cd <= 0.0):
+                thr = self._torp_threats(s, max(cfg.decoy_trigger, cfg.att_range))
+            else:
+                thr = []
+            if thr and s.decoys_left > 0 and s.decoy_cd <= 0.0 \
+                    and cfg.decoy_min <= thr[0][0] <= cfg.decoy_trigger:
+                d, tp = thr[0]
+                ux, uy = (tp.x - s.x) / max(d, 1e-6), (tp.y - s.y) / max(d, 1e-6)
+                off = min(cfg.decoy_offset, d * 0.5)
+                self._decoy_id += 1
+                self.decoys.append(Decoy(self._decoy_id, a, s.team, s.x + ux * off,
+                                         s.y + uy * off, cfg.decoy_life, cfg.decoy_radius))
+                s.decoys_left -= 1
+                s.decoy_cd = cfg.decoy_cooldown
+                events.append({"type": "decoy", "agent": a, "id": self._decoy_id,
+                               "x": round(s.x + ux * off, 2), "y": round(s.y + uy * off, 2)})
+            if thr and s.atts_left > 0 and s.att_cd <= 0.0:
+                chased = {at.target for at in self.atts}
+                for d, tp in thr:
+                    if d <= cfg.att_range and tp.id not in chased:
+                        self._decoy_id += 1
+                        self.atts.append(Att(self._decoy_id, a, tp.id, s.x, s.y,
+                                             cfg.att_max_flight))
+                        s.atts_left -= 1
+                        s.att_cd = cfg.att_cooldown
+                        events.append({"type": "att_launch", "agent": a, "id": self._decoy_id,
+                                       "target": tp.id, "x": round(s.x, 2), "y": round(s.y, 2)})
+                        break
+        if self.decoys:
+            for dc in self.decoys:
+                dc.t_left -= dt
+            self.decoys = [dc for dc in self.decoys if dc.t_left > 0.0]
+        if self.atts:
+            torps = {tp.id: tp for tp in self.torpedoes}
+            keep, dead = [], set()
+            for at in self.atts:
+                tp = torps.get(at.target)
+                at.t_left -= dt
+                if tp is None or tp.id in dead or at.t_left <= 0.0:
+                    continue
+                dx, dy = tp.x - at.x, tp.y - at.y
+                d = math.hypot(dx, dy)
+                step = cfg.att_speed * dt
+                if d <= step + 6.0:
+                    if self.rng.random() < cfg.att_p:
+                        dead.add(tp.id)
+                        events.append({"type": "att_kill", "agent": at.owner, "id": at.id,
+                                       "torpedo": tp.id, "x": round(tp.x, 2), "y": round(tp.y, 2)})
+                    else:
+                        events.append({"type": "att_miss", "agent": at.owner, "id": at.id,
+                                       "x": round(tp.x, 2), "y": round(tp.y, 2)})
+                    continue
+                at.x += dx / d * step
+                at.y += dy / d * step
+                keep.append(at)
+            self.atts = keep
+            if dead:
+                for tp in self.torpedoes:
+                    if tp.id in dead:
+                        events.append({"type": "torpedo_end", "agent": tp.owner, "id": tp.id,
+                                       "reason": "att", "x": round(tp.x, 2), "y": round(tp.y, 2)})
+                self.torpedoes = [tp for tp in self.torpedoes if tp.id not in dead]
 
     def _step_smokes(self, dt: float) -> None:
         if self.smokes:
@@ -918,15 +1072,21 @@ class World:
             s.rocket_cd = cfg.rocket_cooldown
             f = cfg.range_level_factors[min(s.range_level, len(cfg.range_level_factors) - 1)]
             dist = cfg.rocket_range * f
-            tx = s.x + math.cos(s.turret) * dist
-            ty = s.y + math.sin(s.turret) * dist
-            self._charge_id += 1
-            self.charges.append(Charge(self._charge_id, a, "asw_rocket", tx, ty,
-                                       dist / max(cfg.rocket_speed, 1e-6), cfg.rocket_radius,
-                                       cfg.rocket_damage, s.x, s.y))
-            events.append({"type": "asw_rocket", "agent": a, "id": self._charge_id,
-                           "x": round(s.x, 2), "y": round(s.y, 2),
-                           "tx": round(tx, 2), "ty": round(ty, 2)})
+            cx = s.x + math.cos(s.turret) * dist
+            cy = s.y + math.sin(s.turret) * dist
+            n = max(1, int(cfg.rocket_count))
+            spots = [(cx, cy)] + [
+                (cx + cfg.rocket_spread * math.cos(s.turret + 2.0 * math.pi * k / max(1, n - 1)),
+                 cy + cfg.rocket_spread * math.sin(s.turret + 2.0 * math.pi * k / max(1, n - 1)))
+                for k in range(n - 1)]
+            for tx, ty in spots:
+                self._charge_id += 1
+                fl = math.hypot(tx - s.x, ty - s.y) / max(cfg.rocket_speed, 1e-6)
+                self.charges.append(Charge(self._charge_id, a, "asw_rocket", tx, ty, fl,
+                                           cfg.rocket_radius, cfg.rocket_damage, s.x, s.y))
+                events.append({"type": "asw_rocket", "agent": a, "id": self._charge_id,
+                               "x": round(s.x, 2), "y": round(s.y, 2),
+                               "tx": round(tx, 2), "ty": round(ty, 2)})
 
     def _step_charges(self, dt: float, events: List[dict], dealt: Dict[str, float],
                       taken: Dict[str, float], newly_dead: Set[str]) -> None:
@@ -1315,21 +1475,30 @@ class World:
     def _ciws_surface(self, a: str, s: "Ship", mounts: List[int],
                       events: List[dict]) -> None:
         """近防炮打水面目标: each spare mount fires one 20 mm burst (a small
-        fast shell, battery "ciws") at the nearest enemy ship in sight within
-        ``ciws_surface_range``, aimed at its predicted position."""
+        fast shell, battery "ciws") at an enemy ship in sight within
+        ``ciws_surface_range``, aimed at its predicted position. Mounts
+        spread over the nearest targets (skiffs / boarders first), so a
+        surrounded ship covers every side; cooldown ``ciws_surface_cooldown``."""
         cfg = self.cfg
-        tgt = self.lock_target(a)
-        if tgt is None:
+        cands = []
+        for t, ts in self.ships.items():
+            if ts.dead or ts.team == s.team or ts.submerged:
+                continue
+            d = math.hypot(ts.x - s.x, ts.y - s.y)
+            if d > cfg.ciws_surface_range or not self.can_see(a, t):
+                continue
+            pri = 0 if (ts.ship_class == "skiff" or ts.boarding) else 1
+            cands.append((pri, d, t))
+        if not cands:
             return
-        ts = self.ships[tgt]
-        d = math.hypot(ts.x - s.x, ts.y - s.y)
-        if d > cfg.ciws_surface_range:
-            return
-        t_f = d / cfg.ciws_surface_speed
-        ax, ay = ts.x + ts.vx * t_f, ts.y + ts.vy * t_f
-        aim = math.hypot(ax - s.x, ay - s.y)
-        for k in mounts:
-            s.ciws_left[k] = cfg.ciws_cooldown
+        cands.sort()
+        for i, k in enumerate(mounts):
+            _, d, tgt = cands[i % len(cands)]
+            ts = self.ships[tgt]
+            t_f = d / cfg.ciws_surface_speed
+            ax, ay = ts.x + ts.vx * t_f, ts.y + ts.vy * t_f
+            aim = math.hypot(ax - s.x, ay - s.y)
+            s.ciws_left[k] = cfg.ciws_surface_cooldown
             events.append({"type": "ciws_fire", "agent": a, "owner": tgt, "surface": True,
                            "x": round(s.x, 2), "y": round(s.y, 2),
                            "sx": round(ax, 2), "sy": round(ay, 2)})
@@ -1463,6 +1632,19 @@ class World:
             tp.run += step
             target = None
             own_team = self.ships[tp.owner].team
+            took = None
+            for dc in self.decoys:
+                if dc.team == own_team or dc.id in tp.tried:
+                    continue
+                if math.hypot(tp.x - dc.x, tp.y - dc.y) <= dc.radius:
+                    tp.tried = tp.tried + (dc.id,)
+                    if self.rng.random() < cfg.decoy_p:
+                        took = dc
+                        break
+            if took is not None:
+                events.append({"type": "torpedo_end", "agent": tp.owner, "id": tp.id,
+                               "reason": "decoy", "x": round(tp.x, 2), "y": round(tp.y, 2)})
+                continue
             for t_a, ts in self.ships.items():
                 if t_a == tp.owner or ts.dead:
                     continue

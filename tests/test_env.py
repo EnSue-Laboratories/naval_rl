@@ -2002,6 +2002,7 @@ def test_shells_and_missiles_cannot_hit_a_submerged_sub_torpedoes_can():
     assert s.hp == s.max_hp
     assert any(e["type"] == "missile_end" and e["reason"] == "target_lost"
                for e in w.event_log)
+    s.decoys_left = s.atts_left = 0              # anti-torpedo defence tested elsewhere
     w._torp_id += 1
     w.torpedoes.append(Torpedo(w._torp_id, "ship_1", s.x + 12, s.y, math.pi, 20.0))
     env.step({"ship_0": SUB_DIVE, "ship_1": SUB_HOLD})
@@ -2250,7 +2251,7 @@ def test_destroyer_class_stats():
     from naval.ships import get_class, knots_to_px
     cfg = MatchConfig()
     st = get_class("destroyer").stats(cfg)
-    assert st["max_hp"] == 350.0 and st["asw"] and st["sonar_range"] == 450.0
+    assert st["max_hp"] == 350.0 and st["asw"] and st["sonar_range"] == 600.0
     assert st["thrust"] == pytest.approx(knots_to_px(35.0) * cfg.drag)
     assert st["vls_cells"] == 0 and st["ciws"] == 1
     assert st["torpedo_tubes"] == (60.0, 75.0, 105.0, 120.0, -60.0, -75.0, -105.0, -120.0)
@@ -2261,7 +2262,7 @@ def test_destroyer_class_stats():
 
 def test_destroyer_passive_sonar_450_and_ping_reveals_800_but_is_heard():
     from naval.env import _ASW_BASE
-    env = _dd_env(600.0)                                     # sub at 600: beyond passive 450
+    env = _dd_env(700.0)                                     # sub at 700: beyond passive 600
     w = env._world
     assert w.ships["ship_1"].submerged
     obs, *_ = env.step({"ship_0": DD_HOLD, "ship_1": SUB_DIVE})
@@ -2316,18 +2317,21 @@ def test_asw_rocket_lands_300px_ahead_and_hurts_submerged_only():
     w = env._world
     d, sub = w.ships["ship_0"], w.ships["ship_1"]
     d.turret = d.heading
-    sub.x = d.x + math.cos(d.heading) * 300.0
-    sub.y = d.y + math.sin(d.heading) * 300.0
+    R = env.cfg.rocket_range                                   # 600 (柯基号 buff)
+    sub.x = d.x + math.cos(d.heading) * R
+    sub.y = d.y + math.sin(d.heading) * R
     sub.vx = sub.vy = 0.0
     hp0 = sub.hp
     env.step({"ship_0": DD_ROCKET, "ship_1": SUB_DIVE})
-    ev = next(e for e in w.event_log if e["type"] == "asw_rocket")
-    assert math.hypot(ev["tx"] - ev["x"], ev["ty"] - ev["y"]) == pytest.approx(300.0, abs=1.0)
-    for _ in range(int(300.0 / env.cfg.rocket_speed / env.cfg.dt) + 2):
+    evs = [e for e in w.event_log if e["type"] == "asw_rocket"]
+    assert len(evs) == env.cfg.rocket_count == 4               # a 4-rocket pattern
+    ev = evs[0]
+    assert math.hypot(ev["tx"] - ev["x"], ev["ty"] - ev["y"]) == pytest.approx(R, abs=1.0)
+    for _ in range(int((R + 50.0) / env.cfg.rocket_speed / env.cfg.dt) + 2):
         env.step({"ship_0": DD_HOLD, "ship_1": SUB_DIVE})
-    assert sub.hp == pytest.approx(hp0 - env.cfg.rocket_damage)
-    env.step({"ship_0": DD_ROCKET, "ship_1": SUB_DIVE})           # 15 s cooldown
-    assert sum(e["type"] == "asw_rocket" for e in w.event_log) == 1
+    assert sub.hp < hp0 - env.cfg.rocket_damage                 # more than one landed on it
+    env.step({"ship_0": DD_ROCKET, "ship_1": SUB_DIVE})           # 10 s cooldown
+    assert sum(e["type"] == "asw_rocket" for e in w.event_log) == 4
 
 
 def test_asw_obs_mirror_symmetry():
@@ -2365,3 +2369,22 @@ def test_surface_ship_passes_over_a_submerged_sub():
     sub.x, sub.y = d.x + 5.0, d.y            # right under the destroyer
     env.step({"ship_0": DD_HOLD, "ship_1": SUB_DIVE})
     assert math.hypot(sub.x - d.x, sub.y - d.y) < 10.0   # not pushed apart
+
+
+def test_submarine_submerged_launch_is_small_and_limited():
+    env = _sub_env(500.0, opp="patrol")
+    w = env._world
+    s = w.ships["ship_0"]
+    big = np.array([1, 1, 1, 0, 1, 0, 7])         # stay down + biggest salvo
+    _run(env, 51, SUB_DIVE)                       # down (5 s) and steady
+    assert s.submerged and s.dive_t <= 0.0
+    s.sonar_range = 1000.0                        # keep the target in sonar contact
+    env.step({"ship_0": big, "ship_1": SUB_HOLD})
+    assert s.salvo_n == env.cfg.sub_uw_salvo == 2
+    _run(env, 10, SUB_DIVE)
+    uw = [e for e in w.event_log if e["type"] == "missile_launch" and e.get("uw")]
+    assert len(uw) == 2 and s.uw_left == 6
+    s.uw_left, s.vls_left = 0, 0.0                # stock spent: nothing more under water
+    n0 = sum(e["type"] == "missile_launch" for e in w.event_log)
+    _run(env, 3, big)
+    assert sum(e["type"] == "missile_launch" for e in w.event_log) == n0
