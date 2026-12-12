@@ -56,16 +56,19 @@ def main():
     W, GOLD, RED, GREEN = (230, 235, 240), (250, 220, 120), (255, 110, 110), (130, 230, 150)
     for k, p in enumerate(paths):
         import json
+        p, _, sub = p.partition("::")          # "replay.json::副标题" per match
         rep = json.load(open(p))
         res = rep.get("result") or {}
         mt = (res.get("metrics") or {}).get("smuggle") or {}
         screen.fill((8, 20, 32))
-        center(big, f"缉私 · 第{NUM[k]}局", 220, W)
+        center(big, os.environ.get("CARD", "缉私 · 第{n}局").format(n=NUM[k]), 220, W)
         center(mid, "舰队守西边禁区  vs  10艘走私母船 + 索马里快艇", 320, GOLD)
         center(small, "母船进禁区 = 漏网，漏网超过3艘算输（快艇不算）", 380, W)
-        center(small, "BB v2b / 巡洋×2 / 柯基×2 / 猫猫号 = 训练过的模型；补给×2、走私船、快艇 = 脚本",
-               420, (150, 165, 180))
-        center(small, f"seed {rep['seed']}  ·  {speed:g}倍速", 470, (140, 150, 160))
+        center(small, "狗子号 · 小狗子号×2 · 柯基号×2 · 猫猫号 · 狗粮袋子号×2", 420, (150, 165, 180))
+        center(mid if sub else small,
+               sub or os.environ.get("SUBTITLE", "舰队 = 训练过的模型；狗粮袋子号、走私母船、快艇 = 脚本"),
+               450, GOLD if sub else (150, 165, 180))
+        center(small, f"seed {rep['seed']}  ·  {speed:g}倍速", 490, (140, 150, 160))
         emit(int(fps * 2.5))
         v = Viewer(rep)
         v.show_radar = os.environ.get("RADAR", "0") == "1"   # rings clutter a 2000 px map
