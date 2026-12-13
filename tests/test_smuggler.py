@@ -248,3 +248,24 @@ def test_far_sub_spawn_opt_in():
     assert math.hypot(x - 300.0, y - 1000.0) == pytest.approx(math.hypot(670.0, 120.0))
     assert {k: v for k, v in out["far"].items() if k != sub} == \
         {k: v for k, v in out["default"].items() if k != sub}
+
+
+def test_launch_on_detect_waits_for_contact():
+    """Duel option (wpd 2026-12-13): skiffs launch only after the mothership
+    detects an enemy, one every launch_every s up to launch_cap."""
+    env = _smuggle_env({"s0": 0.0}, skiffs=4, launch_every=15.0, launch_n=1, launch_cap=12,
+                       launch_on_detect=True)
+    w = env._world
+    sm = env._smuggle
+    for _ in range(30):
+        env._tick({})
+    assert sm["skiffs_launched"] == 0                   # target far away: no contact
+    f = w.ships["f0"]
+    s0 = w.ships["s0"]
+    f.x, f.y = s0.x - 150.0, s0.y
+    w.invalidate()
+    env._tick({})
+    assert sm["skiffs_launched"] == 1
+    for _ in range(int(15.0 / env.cfg.dt) + 2):
+        env._tick({})
+    assert sm["skiffs_launched"] == 2

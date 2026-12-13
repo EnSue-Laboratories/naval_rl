@@ -167,6 +167,7 @@ def options(env, fleet, seed, zone, args):
                         "max_leaks": getattr(args, "max_leaks", 3),
                         "launch_every": args.launch_every,
                         "launch_n": args.launch_n, "launch_cap": args.launch_cap,
+                        "launch_on_detect": getattr(args, "launch_on_detect", False),
                         "priority": not args.no_priority}}
 
 
@@ -228,6 +229,13 @@ def run(args):
                 if a in pol and pol[a] != "scripted":
                     groups[pol[a]].append(a)
                 else:
+                    if args.intel and a in pol:   # shore radar: where the mothership is
+                        sm_ = env._smuggle
+                        live = [w.ships[b] for b in sm_["ships"] if b in sm_["arrived"]
+                                and b not in sm_["resolved"] and not w.ships[b].dead]
+                        if live:
+                            o = min(live, key=lambda o: math.hypot(o.x - zone[0], o.y - zone[1]))
+                            memo[a]["seen"] = (o.x, o.y)
                     acts[a] = scripted_env(env, a, memo[a])
             for p, ags in groups.items():
                 x = torch.as_tensor(np.stack([obs[a] for a in ags]), dtype=torch.float32)
@@ -333,6 +341,11 @@ def main():
     ap.add_argument("--launch-every", type=float, default=30.0)
     ap.add_argument("--launch-n", type=int, default=3)
     ap.add_argument("--launch-cap", type=int, default=9)
+    ap.add_argument("--intel", action="store_true",
+                    help="scripted fleet ships get the most urgent mothership's position "
+                         "as their search target (shore radar / data link)")
+    ap.add_argument("--launch-on-detect", action="store_true",
+                    help="a mothership starts launching only once it detects an enemy")
     ap.add_argument("--hp", type=float, default=None, help="override mothership HP")
     ap.add_argument("--no-priority", action="store_true",
                     help="fleet targets the nearest enemy (no mothership priority)")

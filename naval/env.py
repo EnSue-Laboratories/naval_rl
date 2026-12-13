@@ -1139,7 +1139,10 @@ class NavalParallelEnv(ParallelEnv):
         gets inside is a leak (it unloads and leaves the map: removed, not
         sunk); ``max_leaks`` (default 3: a 4th leak loses); every
         ``launch_every`` s a live mothership launches ``launch_n`` skiffs
-        (``launch_cap`` per mothership, only into free skiff slots)."""
+        (``launch_cap`` per mothership, only into free skiff slots).
+        ``launch_on_detect`` (opt-in, wpd 2026-12-13 duels): a mothership's
+        launch clock starts only once it detects an enemy ship (its own
+        sight / radar), first launch at once."""
         if not spec:
             self._smuggle = None
             return
@@ -1159,6 +1162,8 @@ class NavalParallelEnv(ParallelEnv):
             "launch_every": float(spec.get("launch_every", 30.0)),
             "launch_n": int(spec.get("launch_n", 3)),
             "launch_cap": int(spec.get("launch_cap", 9)),
+            "launch_on_detect": bool(spec.get("launch_on_detect", False)),
+            "detect_t": {},
             "arrived": {a for a, t in ships.items() if t <= 0.0},
             "arrive_t": {a: 0.0 for a, t in ships.items() if t <= 0.0},
             "launched": {a: 0 for a in ships}, "resolved": set(), "leaks": [],
@@ -1236,7 +1241,15 @@ class NavalParallelEnv(ParallelEnv):
             s = w.ships[a]
             if a not in sm["arrived"] or s.dead or sm["launched"][a] >= sm["launch_cap"]:
                 continue
-            k = int((t - sm["arrive_t"][a]) // sm["launch_every"]) + 1   # launches due
+            t0 = sm["arrive_t"][a]
+            if sm["launch_on_detect"]:
+                if a not in sm["detect_t"]:
+                    if not any(o.team != sm["team"] and w.can_see(a, b)
+                               for b, o in w.ships.items()):
+                        continue
+                    sm["detect_t"][a] = t
+                t0 = sm["detect_t"][a]
+            k = int((t - t0) // sm["launch_every"]) + 1   # launches due
             due = min(sm["launch_cap"], k * sm["launch_n"])
             while sm["launched"][a] < due:
                 free = next((b for b in sm["skiffs"] if w.ships[b].dead), None)
