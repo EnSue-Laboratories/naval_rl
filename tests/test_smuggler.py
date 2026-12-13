@@ -289,3 +289,21 @@ def test_duel_mode_no_leaks_and_hunting_mothership():
     s0.hp, s0.dead = 0.0, True                          # sunk
     env._step_smuggle({"events": [], "newly_dead": {"s0"}})
     assert env._match_over() and env._decide_winner() == ("team_0", "intercepted")
+
+
+def test_burst_launch_and_duel_mutual_kill_is_a_draw():
+    """wpd 2026-12-13: 20 skiffs at once, then 10 every 20 s up to 40; in a
+    duel, both sides sunk = draw."""
+    env = _smuggle_env({"s0": 0.0}, skiffs=40, launch_first=20, launch_n=10,
+                       launch_every=20.0, launch_cap=40, duel=True)
+    sm = env._smuggle
+    env._tick({})
+    assert sm["skiffs_launched"] == 20
+    for _ in range(int(20.0 / env.cfg.dt) + 1):
+        env._tick({})
+    assert sm["skiffs_launched"] == 30
+    w = env._world
+    for a in ("s0", "f0"):
+        w.ships[a].hp, w.ships[a].dead = 0.0, True
+    env._step_smuggle({"events": [], "newly_dead": {"s0"}})
+    assert env._decide_winner() == (None, "mutual_kill")

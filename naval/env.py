@@ -736,6 +736,8 @@ class NavalParallelEnv(ParallelEnv):
             sm = self._smuggle
             fleet = self._fleet_team()
             fleet_alive = any(not s.dead for s in ships.values() if s.team == fleet)
+            if sm["duel"] and not fleet_alive and all(a in sm["resolved"] for a in sm["ships"]):
+                return None, "mutual_kill"          # duel: both sides sunk = draw
             if len(sm["leaks"]) > sm["max_leaks"] or not fleet_alive:
                 return f"team_{sm['team']}", ("smuggled" if fleet_alive else "fleet_sunk")
             if all(a in sm["resolved"] for a in sm["ships"]):
@@ -1161,6 +1163,8 @@ class NavalParallelEnv(ParallelEnv):
             "max_leaks": int(spec.get("max_leaks", 3)),
             "launch_every": float(spec.get("launch_every", 30.0)),
             "launch_n": int(spec.get("launch_n", 3)),
+            # skiffs in the first launch (default launch_n; wpd 2026-12-13: 20 at once)
+            "launch_first": int(spec.get("launch_first") or spec.get("launch_n", 3)),
             "launch_cap": int(spec.get("launch_cap", 9)),
             "launch_on_detect": bool(spec.get("launch_on_detect", False)),
             # duel (opt-in): no zone rule; win = motherships sunk, loss = our
@@ -1253,7 +1257,7 @@ class NavalParallelEnv(ParallelEnv):
                     sm["detect_t"][a] = t
                 t0 = sm["detect_t"][a]
             k = int((t - t0) // sm["launch_every"]) + 1   # launches due
-            due = min(sm["launch_cap"], k * sm["launch_n"])
+            due = min(sm["launch_cap"], sm["launch_first"] + (k - 1) * sm["launch_n"])
             while sm["launched"][a] < due:
                 free = next((b for b in sm["skiffs"] if w.ships[b].dead), None)
                 sm["launched"][a] += 1
@@ -1262,8 +1266,12 @@ class NavalParallelEnv(ParallelEnv):
                     continue
                 n = sm["launched"][a]
                 off = (n % 3 - 1) * 0.6 + math.pi / 2.0 * (1 if n % 2 else -1)
-                x = s.x + 30.0 * math.cos(s.heading + off)
-                y = s.y + 30.0 * math.sin(s.heading + off)
+                # burst launches (launch_first > launch_n): rings further out so a
+                # dozen skiffs do not start stacked on the same 6 spots
+                rr = 30.0 + (10.0 * ((n - 1) // 6)
+                             if sm["launch_first"] > sm["launch_n"] else 0.0)
+                x = s.x + rr * math.cos(s.heading + off)
+                y = s.y + rr * math.sin(s.heading + off)
                 m = cfg.map_size
                 x, y = min(max(x, 5.0), m - 5.0), min(max(y, 5.0), m - 5.0)
                 w.spawn_ship(free, "skiff", None, x, y, s.heading, sm["team"])

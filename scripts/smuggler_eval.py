@@ -167,6 +167,7 @@ def options(env, fleet, seed, zone, args):
                         "max_leaks": getattr(args, "max_leaks", 3),
                         "launch_every": args.launch_every,
                         "launch_n": args.launch_n, "launch_cap": args.launch_cap,
+                        "launch_first": getattr(args, "launch_first", None),
                         "launch_on_detect": getattr(args, "launch_on_detect", False),
                         "duel": getattr(args, "duel", False),
                         "priority": not args.no_priority}}
@@ -343,6 +344,8 @@ def main():
     ap.add_argument("--launch-every", type=float, default=30.0)
     ap.add_argument("--launch-n", type=int, default=3)
     ap.add_argument("--launch-cap", type=int, default=9)
+    ap.add_argument("--launch-first", type=int, default=None,
+                    help="skiffs in a mothership's first launch (default --launch-n)")
     ap.add_argument("--duel", action="store_true",
                     help="pure duel: no zone rule, win = motherships sunk, loss = our "
                          "ships sunk, timeout = draw; motherships hunt our ships")
