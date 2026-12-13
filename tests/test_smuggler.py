@@ -40,7 +40,7 @@ def _smuggle_env(arrivals, skiffs=3, zone=(300.0, 1000.0, 170.0), spawn_x=1500.0
 
 def test_smuggler_stats_and_armour():
     st = get_class("smuggler").stats(MatchConfig())
-    assert st["max_hp"] == 7000.0 and st["radar_range"] == 0.0
+    assert st["max_hp"] == 2500.0 and st["radar_range"] == 0.0
     assert st["shell_armor"] == 0.7 and st["heavy_armor"] == 0.7
     assert st["torpedo_armor"] == 1.0 and st["mg_damage"] == 1.0
     assert len(st["mg_mounts"]) == 2 and st["detonation_mult"] == 0.0
@@ -58,7 +58,7 @@ def test_late_arrival_waits_off_board_then_appears():
     assert w.ships["s1"].dead
     for _ in range(20):
         env._tick({"f0": HOLD})
-    assert not w.ships["s1"].dead and w.ships["s1"].hp == 7000.0
+    assert not w.ships["s1"].dead and w.ships["s1"].hp == 2500.0
     assert any(e["type"] == "smuggler_arrive" and e["agent"] == "s1" for e in w.event_log)
 
 

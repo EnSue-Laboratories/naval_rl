@@ -693,8 +693,8 @@ FREIGHTER = ShipClass(
 )
 
 # 走私母船 (wpd 2026-12-12, 缉私 mode): a huge, slow, armoured smuggling
-# mothership. Very thick (7000 HP; shells and missiles do 70 %, torpedoes
-# full), almost harmless (two heavy MGs for self-defence), no radar, and it
+# mothership. A real cargo hull (2500 HP; shells and missiles do 70 %,
+# torpedoes full), almost harmless (two heavy MGs for self-defence), no radar, and it
 # launches Somali skiffs as escorts (``smuggle`` mode in the env). It wins by
 # slipping into the fleet's protected zone. No magazine: no detonation.
 # (The scripted prototype had 11500 HP; the real fleet deals less, see max_hp.)
@@ -702,8 +702,9 @@ SMUGGLER = ShipClass(
     name="smuggler",
     display_name="走私母船",
     en_name="Smuggler",
-    max_hp=7000.0,                # balance (2026-12-12): 11500 = 0-1 of 10 stopped by
-                                  # the trained fleet; 7000 = 4/8 wins, 8500 = 1/8
+    max_hp=2500.0,                # wpd 2026-12-13: a cargo ship must not outlast 狗子号
+                                  # (1500); the threat comes from numbers and skiffs
+                                  # (was 7000; scripted prototype 11500)
     top_speed_kn=40.0,            # ~15.8 px/s: slow but steady
     turn_rate=0.25,
     hull_half_len=40.0,
