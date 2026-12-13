@@ -18,6 +18,7 @@ import json
 import math
 import os
 import sys
+import time
 from collections import defaultdict
 from pathlib import Path
 
@@ -199,6 +200,7 @@ def run(args):
         seed = args.seed_base + k
         torch.manual_seed(seed)
         obs, _ = env.reset(seed=seed, options=options(env, fleet, seed, zone, args))
+        wall0 = time.time()
         memo = defaultdict(dict)
         # where each fleet ship spends the match: px from the zone centre
         dist_sum, dist_n, death_t = defaultdict(float), defaultdict(int), {}
@@ -312,6 +314,7 @@ def run(args):
                "auto_gun_sinks": dict(auto_sinks),
                "auto_gun_damage": {k: round(v) for k, v in auto_dmg.items()},
                "ciws_missile_kills": dict(ciws_msl), "torpedo_iff_holds": dict(torp_hold),
+               "wall_s": round(time.time() - wall0, 1),
                "fleet_lost": mt.get("fleet_lost"), "friendly_fire": mt.get("friendly_fire"),
                "boardings": mt.get("boardings"),
                "hp_end": {f"{a}:{cls_of[a]}": round(max(0.0, w.ships[a].hp))
