@@ -64,7 +64,8 @@ def main():
         center(big, os.environ.get("CARD", "缉私 · 第{n}局").format(n=NUM[k]), 220, W)
         sm0 = rep.get("smuggle") or {}
         n_m, mx0 = len(sm0.get("ships") or {}) or 10, sm0.get("max_leaks", 3)
-        center(mid, f"舰队守西边禁区  vs  {n_m}艘走私母船 + 索马里快艇", 320, GOLD)
+        center(mid, os.environ.get("MATCHUP", f"舰队守西边禁区  vs  {n_m}艘走私母船 + 索马里快艇"),
+               320, GOLD)
         center(small, os.environ.get("RULE", f"母船进禁区 = 漏网，漏网超过{mx0}艘算输（快艇不算）"),
                380, W)
         center(small, os.environ.get("FLEET_LINE",
@@ -107,9 +108,18 @@ def main():
         shade = pygame.Surface((WIN_W, WIN_H), pygame.SRCALPHA)
         shade.fill((0, 0, 0, 170))
         screen.blit(shade, (0, 0))
-        center(big, "拦截成功！" if win else "走私得逞…", 250, GREEN if win else RED)
-        center(mid, f"漏网 {leaks}/{mx}    拦截 {mt.get('intercepted', 0)}/{mt.get('total', 10)}",
-               350, GOLD)
+        if sm0.get("duel"):      # pure duel: sunk / sunk / draw, no zone counters
+            draw = res.get("winner") is None
+            center(big, "平局" if draw else ("击沉母船！" if win else "我舰沉没…"), 250,
+                   GOLD if draw else (GREEN if win else RED))
+            hp = {s_["agent"]: s_["hp"] for s_ in rep["ticks"][-1]["ships"]} \
+                if rep.get("ticks") else {}
+            center(mid, f"我舰 {max(0, round(hp.get('f0', 0)))} 血   ·   母船 "
+                        f"{max(0, round(hp.get('s0', 0)))} 血", 350, GOLD)
+        else:
+            center(big, "拦截成功！" if win else "走私得逞…", 250, GREEN if win else RED)
+            center(mid, f"漏网 {leaks}/{mx}    拦截 {mt.get('intercepted', 0)}/{mt.get('total', 10)}",
+                   350, GOLD)
         center(small, f"快艇击沉 {mt.get('skiffs_sunk', 0)}/{mt.get('skiffs_launched', 0)}   "
                f"用时 {res.get('metrics', {}).get('time_s', 0):.0f} 秒", 410, W)
         emit(int(fps * 3))

@@ -168,6 +168,7 @@ def options(env, fleet, seed, zone, args):
                         "launch_every": args.launch_every,
                         "launch_n": args.launch_n, "launch_cap": args.launch_cap,
                         "launch_on_detect": getattr(args, "launch_on_detect", False),
+                        "duel": getattr(args, "duel", False),
                         "priority": not args.no_priority}}
 
 
@@ -313,7 +314,8 @@ def run(args):
                "fleet_lost": mt.get("fleet_lost"), "friendly_fire": mt.get("friendly_fire"),
                "boardings": mt.get("boardings"),
                "hp_end": {f"{a}:{cls_of[a]}": round(max(0.0, w.ships[a].hp))
-                          for a in cls_of}}
+                          for a in cls_of},
+               "mothership_hp_end": {a: round(max(0.0, w.ships[a].hp)) for a in moth}}
         rows.append(row)
         print(json.dumps(row, ensure_ascii=False), flush=True)
         if args.record and env.last_replay_path:
@@ -341,6 +343,9 @@ def main():
     ap.add_argument("--launch-every", type=float, default=30.0)
     ap.add_argument("--launch-n", type=int, default=3)
     ap.add_argument("--launch-cap", type=int, default=9)
+    ap.add_argument("--duel", action="store_true",
+                    help="pure duel: no zone rule, win = motherships sunk, loss = our "
+                         "ships sunk, timeout = draw; motherships hunt our ships")
     ap.add_argument("--intel", action="store_true",
                     help="scripted fleet ships get the most urgent mothership's position "
                          "as their search target (shore radar / data link)")

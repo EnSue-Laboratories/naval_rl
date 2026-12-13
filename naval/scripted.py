@@ -370,7 +370,11 @@ def adaptive_sub(w, me: str, memo: dict) -> np.ndarray:
 
 
 def supply_captain_env(env, me: str, memo: dict) -> np.ndarray:
-    """``supply_captain`` inside ``env``, east-side mirroring pre-applied."""
+    """``supply_captain`` inside ``env``, east-side mirroring pre-applied.
+    缉私 duel mode: it engages (see ``supply_captain``)."""
+    sm = getattr(env, "_smuggle", None)
+    if sm and sm.get("duel"):
+        memo["engage"] = True
     a = supply_captain(env._world, me, memo)
     if env._mirror.get(me):
         a = a.copy()
@@ -393,6 +397,9 @@ def _steer(s, tx: float, ty: float, stop_r: float = 35.0):
     else:
         thr = 2 if (d > 80.0 or spd < 6.0) else 1
     return thr, turn
+
+
+SUPPLY_ENGAGE = 200.0          # px: duel mode stand-off (inside the 300 px Phalanx)
 
 
 def supply_captain(w, me: str, memo: dict) -> np.ndarray:
@@ -435,7 +442,15 @@ def supply_captain(w, me: str, memo: dict) -> np.ndarray:
         tx, ty = o.x - 70.0 * ux, o.y - 70.0 * uy       # its far side, inside heal range
     near = min(foes, key=lambda o: math.hypot(o.x - s.x, o.y - s.y), default=None)
     dnear = math.hypot(near.x - s.x, near.y - s.y) if near is not None else math.inf
-    if dnear < 250.0:                                   # too close: back off
+    if memo.get("engage"):
+        # duel (wpd: 补给船甚至打都没打): close to SUPPLY_ENGAGE px of the
+        # nearest enemy (or the last reported position) so the Phalanx bears
+        tgt = (near.x, near.y) if near is not None else memo.get("seen")
+        if tgt is not None:
+            ax, ay = s.x - tgt[0], s.y - tgt[1]
+            an = math.hypot(ax, ay) or 1.0
+            tx, ty = tgt[0] + SUPPLY_ENGAGE * ax / an, tgt[1] + SUPPLY_ENGAGE * ay / an
+    elif dnear < 250.0:                                 # too close: back off
         ax, ay = s.x - near.x, s.y - near.y
         an = math.hypot(ax, ay) or 1.0
         tx, ty = s.x + 150.0 * ax / an, s.y + 150.0 * ay / an
@@ -692,6 +707,13 @@ def smuggler_captain_env(env, me: str, memo: dict) -> np.ndarray:
     sm = getattr(env, "_smuggle", None)
     if sm:
         memo["zone"] = sm["zone"]
+        if sm.get("duel"):         # duel: hunt the nearest enemy ship (position hint)
+            w = env._world
+            s = w.ships[me]
+            foes = [o for o in w.ships.values() if o.team != s.team and not o.dead]
+            memo["hunt"] = (min(((o.x, o.y) for o in foes),
+                                key=lambda p: math.hypot(p[0] - s.x, p[1] - s.y))
+                            if foes else None)
     return _mirror_inputs(env, me, smuggler_captain(env._world, me, memo))
 
 
@@ -702,6 +724,8 @@ def smuggler_captain(w, me: str, memo: dict) -> np.ndarray:
     s = w.ships[me]
     m = w.cfg.map_size
     cx, cy, _ = memo.get("zone", (60.0 if s.x > m / 2.0 else m - 60.0, m / 2.0, 0.0))
+    if memo.get("hunt") is not None:   # duel: run at the enemy instead (MGs automatic)
+        cx, cy = memo["hunt"]
     if "phase" not in memo:
         memo["phase"] = (sum(map(ord, me)) * 1.7) % (2 * math.pi)
     want = math.atan2(cy - s.y, cx - s.x)

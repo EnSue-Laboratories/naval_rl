@@ -1569,7 +1569,7 @@ class Viewer:
     def _draw_zone(self, world, P, scale, t_now):
         """缉私 mode: the protected zone (red dashed circle) + leak flashes."""
         sm = self.smuggle
-        if not sm or not sm.get("zone"):
+        if not sm or not sm.get("zone") or sm.get("duel"):   # duel: no zone rule
             return
         cx, cy, r = sm["zone"]
         c = P(cx, cy)
@@ -1927,8 +1927,9 @@ def _fleet_overlay_text(v, tick):
         mx = v.smuggle.get("max_leaks", 3)
         tot = len(v.smuggle.get("ships") or {})
         cj = getattr(v, "_has_cjk", False)
-        lines.append((f"漏网 {lk}/{mx}" if cj else f"LEAKED {lk}/{mx}")
-                     + ("  !!" if lk > mx else ""))
+        if not v.smuggle.get("duel"):
+            lines.append((f"漏网 {lk}/{mx}" if cj else f"LEAKED {lk}/{mx}")
+                         + ("  !!" if lk > mx else ""))
         lines.append(f"拦截 {sk}/{tot}" if cj else f"STOPPED {sk}/{tot}")
         lines.append(f"快艇 击沉 {ss}/{sl}" if cj else f"SKIFFS SUNK {ss}/{sl}")
         lines.append(f"t = {tick['t']:.0f} s")

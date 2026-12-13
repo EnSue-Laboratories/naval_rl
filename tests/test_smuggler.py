@@ -269,3 +269,23 @@ def test_launch_on_detect_waits_for_contact():
     for _ in range(int(15.0 / env.cfg.dt) + 2):
         env._tick({})
     assert sm["skiffs_launched"] == 2
+
+
+def test_duel_mode_no_leaks_and_hunting_mothership():
+    """Duel (wpd 2026-12-13): the zone does not count, the mothership steers
+    at our ship, a sunk mothership wins, timeout is a draw."""
+    from naval.scripted import scripted_env
+    env = _smuggle_env({"s0": 0.0}, skiffs=2, spawn_x=420.0, launch_every=1e9, duel=True)
+    w = env._world
+    s0 = w.ships["s0"]
+    s0.x, s0.y = 300.0, 1000.0                          # inside the zone
+    env._tick({})
+    assert not env._smuggle["leaks"] and env.agents
+    f = w.ships["f0"]
+    f.x, f.y = 300.0, 300.0                             # due north of it
+    memo = {}
+    a = scripted_env(env, "s0", memo)
+    assert memo["hunt"] == (300.0, 300.0)
+    s0.hp, s0.dead = 0.0, True                          # sunk
+    env._step_smuggle({"events": [], "newly_dead": {"s0"}})
+    assert env._match_over() and env._decide_winner() == ("team_0", "intercepted")

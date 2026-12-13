@@ -1163,6 +1163,9 @@ class NavalParallelEnv(ParallelEnv):
             "launch_n": int(spec.get("launch_n", 3)),
             "launch_cap": int(spec.get("launch_cap", 9)),
             "launch_on_detect": bool(spec.get("launch_on_detect", False)),
+            # duel (opt-in): no zone rule; win = motherships sunk, loss = our
+            # ships sunk, timeout = draw; the mothership hunts (scripted)
+            "duel": bool(spec.get("duel", False)),
             "detect_t": {},
             "arrived": {a for a, t in ships.items() if t <= 0.0},
             "arrive_t": {a: 0.0 for a, t in ships.items() if t <= 0.0},
@@ -1230,7 +1233,7 @@ class NavalParallelEnv(ParallelEnv):
         for a in sm["ships"]:
             s = w.ships[a]
             if a in sm["arrived"] and a not in sm["resolved"] and not s.dead \
-                    and self.in_zone(a):
+                    and not sm["duel"] and self.in_zone(a):
                 sm["resolved"].add(a)
                 sm["leaks"].append((a, round(t, 2)))
                 ev.append({"type": "leak", "agent": a, "x": round(s.x, 1), "y": round(s.y, 1),
@@ -1397,7 +1400,8 @@ class NavalParallelEnv(ParallelEnv):
             "smuggle": ({"zone": list(self._smuggle["zone"]),
                          "max_leaks": self._smuggle["max_leaks"],
                          "ships": dict(self._smuggle["ships"]),
-                         "team": self._smuggle["team"]} if self._smuggle else None),
+                         "team": self._smuggle["team"],
+                         "duel": self._smuggle["duel"]} if self._smuggle else None),
             "config": asdict(cfg),
             "agents": agents,
             "ticks": [self._tick_payload([], i=0)],
