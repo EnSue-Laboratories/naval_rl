@@ -190,6 +190,19 @@ class ShipClass:
     # mounts on the beam facing the target fire one burst each
     mg_mounts: Tuple[Tuple[float, float], ...] = ()
     mg_damage: Optional[float] = None   # per burst per mount (None: cfg.mg_damage)
+    # 狗子号 refit (wpd 2026-12-13): per-class scales of the cfg auto-gun rules
+    # (x cfg value, so cfg overrides such as ciws_surface_range=0 still work)
+    mg_reload_mult: float = 1.0         # x cfg.mg_reload
+    mg_range_mult: float = 1.0          # x cfg.mg_range
+    ciws_p_mult: float = 1.0            # x cfg.ciws_p (shells; capped at 1)
+    ciws_surface_mult: float = 1.0      # x cfg.ciws_surface_range
+    ciws_surface_dmg_mult: float = 1.0  # x cfg.ciws_surface_damage
+    # CIWS vs enemy missiles / nukes within ciws_missile_range: kill chance per
+    # missile (each missile engaged once per ship); 0 = shells only
+    ciws_missile_p: float = 0.0
+    ciws_missile_range: float = 300.0   # px (Phalanx: the same 300 px as on ships)
+    auto_iff: bool = False        # auto guns / ASW rockets hold fire if a friend is in the way
+    torpedo_iff: bool = False     # torpedo launches held if a friend is in the run cone
     # submarine: dives / surfaces (action "fire" = 1 means "be submerged");
     # submerged top speed, and how many nuclear missiles it carries
     submarine: bool = False
@@ -306,6 +319,15 @@ class ShipClass:
             "light_arms": bool(self.light_arms),
             "mg_mounts": tuple(tuple(m) for m in self.mg_mounts),
             "mg_damage": (float(self.mg_damage) if self.mg_damage is not None else None),
+            "mg_reload_mult": float(self.mg_reload_mult),
+            "mg_range_mult": float(self.mg_range_mult),
+            "ciws_p_mult": float(self.ciws_p_mult),
+            "ciws_surface_mult": float(self.ciws_surface_mult),
+            "ciws_surface_dmg_mult": float(self.ciws_surface_dmg_mult),
+            "ciws_missile_p": float(self.ciws_missile_p),
+            "ciws_missile_range": float(self.ciws_missile_range),
+            "auto_iff": bool(self.auto_iff),
+            "torpedo_iff": bool(self.torpedo_iff),
             "submarine": bool(self.submarine),
             "thrust_submerged": (knots_to_px(self.submerged_speed_kn) * drag
                                  if self.submerged_speed_kn is not None else st["thrust"]),
@@ -350,9 +372,11 @@ SUPPLY = ShipClass(
     hull_beam=11.0,
     draw_half_len=27.0,
     draw_beam=11.0,
+    # refit (wpd 2026-12-13): the 30 mm is gone (no mounts; the spec stays for
+    # its range / aiming numbers), 2 Phalanx mounts instead, with IFF
     gun=GunSpec(
         name="30mm",
-        mounts=(16.0,),           # one twin mount on the foredeck
+        mounts=(),                # was (16.0,): one twin mount on the foredeck
         barrels=2,
         barrel_gap=3.0,
         shell_damage=8.0,
@@ -372,6 +396,12 @@ SUPPLY = ShipClass(
     heal_radius=150.0,
     heal_rate=5.0,
     cargo=2000.0,
+    ciws=2,
+    ciws_p_mult=1.6,
+    ciws_surface_mult=1.5,
+    ciws_surface_dmg_mult=10.0 / 6.0,
+    ciws_missile_p=0.3,
+    auto_iff=True,
 )
 
 CRUISER = ShipClass(
@@ -398,9 +428,26 @@ CRUISER = ShipClass(
     torpedo_tubes=(0.0, 60.0, -60.0, 120.0, -120.0, 180.0),
     satellite=True,               # full-map sight for surface ships
     vls_cells=90,                 # medium anti-ship missiles + interceptors
-    ciws=1,                       # one close-in gun against incoming shells
+    # refit (wpd 2026-12-13): 2 Phalanx (was 1 CIWS) + 4 Gatlings, IFF
+    ciws=2,
+    ciws_p_mult=1.6,
+    ciws_surface_mult=1.5,
+    ciws_surface_dmg_mult=10.0 / 6.0,
+    ciws_missile_p=0.3,
+    auto_iff=True,
+    mg_mounts=((20.0, 8.0), (-12.0, 8.0), (20.0, -8.0), (-12.0, -8.0)),
+    mg_damage=6.0,
+    mg_reload_mult=0.08 / 0.15,
+    mg_range_mult=1.25,
     sonar_range=300.0,            # hull sonar: enemy torpedoes within 300 px
 )
+
+V2_MG_MOUNTS = ((50.0, 9.0), (34.0, 15.0), (-6.0, 16.0), (-30.0, 15.0),
+                (50.0, -9.0), (34.0, -15.0), (-6.0, -16.0), (-30.0, -15.0))
+GATLING_MOUNTS = tuple((al, sd * ac) for sd in (1.0, -1.0)
+                       for al, ac in ((52.0, 9.0), (42.0, 13.0), (30.0, 15.0), (16.0, 16.0),
+                                      (-6.0, 16.0), (-20.0, 16.0), (-34.0, 15.0),
+                                      (-48.0, 12.0)))
 
 BATTLESHIP = ShipClass(
     name="battleship",
@@ -463,10 +510,26 @@ BATTLESHIP = ShipClass(
     decoys=8,                     # anti-torpedo decoys (wpd 2026-12-07)
     atts=16,                      # anti-torpedo torpedoes
     heavy_armor=0.7,              # v2: missiles / torpedoes -30 %
-    # v2 (wpd, vs skiffs): 8 heavy machine guns, 4 per beam along the deck edge
-    mg_mounts=((50.0, 9.0), (34.0, 15.0), (-6.0, 16.0), (-30.0, 15.0),
-               (50.0, -9.0), (34.0, -15.0), (-6.0, -16.0), (-30.0, -15.0)),
+    # refit (wpd 2026-12-13, 加): 16 Gatlings, 8 per beam along the deck edge
+    # (was 8 heavy MGs: 4 dmg, 0.15 s, 200 px)
+    mg_mounts=GATLING_MOUNTS,
+    mg_damage=6.0,
+    mg_reload_mult=0.08 / 0.15,   # 0.15 -> 0.08 s
+    mg_range_mult=1.25,           # 200 -> 250 px
+    # Phalanx: 12 mounts, shells 25 -> 40 %, surface 200 -> 300 px and 6 -> 10
+    # per burst, and missiles (also a nuke: it still goes off where it is
+    # shot down) at 30 % within the same 300 px
+    ciws_p_mult=1.6,
+    ciws_surface_mult=1.5,
+    ciws_surface_dmg_mult=10.0 / 6.0,
+    ciws_missile_p=0.3,
+    auto_iff=True,
+    torpedo_iff=True,
 )
+
+_STOCK_GUNS = dict(mg_damage=None, mg_reload_mult=1.0, mg_range_mult=1.0, ciws_p_mult=1.0,
+                   ciws_surface_mult=1.0, ciws_surface_dmg_mult=1.0, ciws_missile_p=0.0,
+                   auto_iff=False, torpedo_iff=False)
 
 # 大靶船 (wpd: 专门挨打的厚血量靶船, 10000 血, 没有武器): a huge unarmed hulk
 # for weapon tests. Its "gun" never reloads and it has no radar; play it with
@@ -602,7 +665,17 @@ DESTROYER = ShipClass(
     # two quad launchers, one per beam: tubes at +-60, +-75, +-105, +-120 deg
     # (with the +-35 deg launch arc they cover 25..155 deg off the bow per side)
     torpedo_tubes=(60.0, 75.0, 105.0, 120.0, -60.0, -75.0, -105.0, -120.0),
-    ciws=1,                       # one close-in gun aft (shells; ships within 200 px)
+    # refit (wpd 2026-12-13): 2 Phalanx (was 1 CIWS aft) + 4 Gatlings, IFF
+    ciws=2,
+    ciws_p_mult=1.6,
+    ciws_surface_mult=1.5,
+    ciws_surface_dmg_mult=10.0 / 6.0,
+    ciws_missile_p=0.3,
+    auto_iff=True,
+    mg_mounts=((16.0, 5.0), (-10.0, 5.0), (16.0, -5.0), (-10.0, -5.0)),
+    mg_damage=6.0,
+    mg_reload_mult=0.08 / 0.15,
+    mg_range_mult=1.25,
     sonar_range=600.0,            # passive (buff 2026-12-07: was 450)
     asw=True,
     decoys=8,                     # wpd 2026-12-07: anti-torpedo like 狗子号
@@ -729,6 +802,13 @@ SHIP_CLASSES: Dict[str, ShipClass] = {c.name: c for c in (PATROL, SUPPLY, CRUISE
                                                           DESTROYER, PIRATE, FREIGHTER, SKIFF,
                                                           SMUGGLER)}
 DEFAULT_CLASS = "patrol"
+PRE_REFIT: Dict[str, ShipClass] = {
+    "battleship": dataclasses.replace(BATTLESHIP, mg_mounts=V2_MG_MOUNTS, **_STOCK_GUNS),
+    "cruiser": dataclasses.replace(CRUISER, ciws=1, mg_mounts=(), **_STOCK_GUNS),
+    "destroyer": dataclasses.replace(DESTROYER, ciws=1, mg_mounts=(), **_STOCK_GUNS),
+    "supply": dataclasses.replace(SUPPLY, ciws=0, gun=dataclasses.replace(
+        SUPPLY.gun, mounts=(16.0,)), **_STOCK_GUNS),
+}
 
 
 # 灵活猫猫号 (wpd 2026-12-13: 猫猫号要更灵活), opt-in so old checkpoints and
@@ -745,6 +825,14 @@ def set_agile_submarine(on: bool = True) -> None:
     SHIP_CLASSES["submarine"] = (dataclasses.replace(
         SUBMARINE, turn_rate=SUBMARINE.turn_rate * AGILE_SUB_TURN_MULT,
         submerged_speed_kn=AGILE_SUB_SUBMERGED_KN) if on else SUBMARINE)
+
+
+def set_refit(on: bool = True) -> None:
+    """The 2026-12-13 refit (default: on) or the pre-refit classes in the
+    registry (狗子号 8 MGs, 1 CIWS on 小狗子号 / 柯基号, 30 mm on 狗粮袋子号,
+    no Gatlings / Phalanx / IFF)."""
+    for c in (BATTLESHIP, CRUISER, DESTROYER, SUPPLY):
+        SHIP_CLASSES[c.name] = c if on else PRE_REFIT[c.name]
 
 
 def get_class(name: Optional[str]) -> ShipClass:

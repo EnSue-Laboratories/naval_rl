@@ -567,7 +567,7 @@ def test_supply_stats_and_visual_only_sight():
     assert obs["ship_0"][12] == 1.0          # 150 px: by eye
 
 
-def test_supply_30mm_salvo_and_reload():
+def test_supply_30mm_salvo_and_reload(prerefit):
     env = _class_env(600.0, {"ship_0": "supply", "ship_1": "supply"},
                      part_damage=False)
     s0 = env._world.ships["ship_0"]
@@ -712,7 +712,7 @@ def test_east_side_sees_a_mirrored_world():
     assert abs(s0.y - s1.y) < 1e-6 and abs((s0.x - 500) + (s1.x - 500)) < 1e-6
 
 
-def test_mirror_symmetry_holds_with_torpedoes_and_missiles():
+def test_mirror_symmetry_holds_with_torpedoes_and_missiles(prerefit):
     """Two cruisers, mirrored-equal actions incl. torpedo and missile
     launches: both see the same observation (own torpedoes / missiles,
     each other's missiles at once, torpedoes up close). Interceptors always
@@ -882,7 +882,7 @@ def test_launch_only_within_the_arc():
     assert len(env._world.torpedoes) == 1
 
 
-def test_torpedo_hits_the_hull_damages_and_credits_the_launcher():
+def test_torpedo_hits_the_hull_damages_and_credits_the_launcher(prerefit):
     env = _cruiser_env(200.0, shaping=True, aim_reward=0.0, near_miss_reward=0.0,
                        approach_reward=0.0, hit_reward_per_damage=0.05)
     w = env._world
@@ -909,7 +909,7 @@ def test_torpedo_hits_the_hull_damages_and_credits_the_launcher():
     assert th["x"] < s1.x - s1.hull_half_len + 0.1 and th["x"] > s1.x - 24 - 14
 
 
-def test_torpedo_effects_scale_and_detonation_cap():
+def test_torpedo_effects_scale_and_detonation_cap(prerefit):
     env = _cruiser_env(200.0, detonation_chance=1.0)
     w = env._world
     w.ships["ship_1"].max_hp = w.ships["ship_1"].hp = 300.0
@@ -994,7 +994,7 @@ def test_enemy_torpedo_detection_radius():
     assert s0.sight(env.cfg) > 320.0
 
 
-def test_sonar_range_per_class():
+def test_sonar_range_per_class(prerefit):
     from naval.ships import get_class
     assert get_class("patrol").sonar_range == 0.0
     assert get_class("supply").sonar_range == 0.0
@@ -1063,7 +1063,7 @@ def test_init_adapter_pads_inputs_and_adds_a_hold_biased_launch_head():
         adapt_state_dict(bad, dst)
 
 
-def test_torpedo_sounds_and_crew_lines(tmp_path):
+def test_torpedo_sounds_and_crew_lines(tmp_path, prerefit):
     import sys
     from pathlib import Path
     sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "viewer"))
@@ -1194,7 +1194,7 @@ def test_missile_minimum_range_blocks_close_launch():
     assert len(w.missiles) == 1
 
 
-def test_ciws_engages_a_close_surface_ship():
+def test_ciws_engages_a_close_surface_ship(prerefit):
     env = _cruiser_env(150.0, ciws_surface_range=200.0)   # patrol 150 px away
     w = env._world
     env.step({"ship_0": HOLD7, "ship_1": HOLD7})
@@ -1445,7 +1445,7 @@ def test_missiles_reach_the_replay_sounds_and_crew_lines(tmp_path):
 
 
 
-def test_missile_salvo_ripples_and_interceptors_fire_at_once():
+def test_missile_salvo_ripples_and_interceptors_fire_at_once(prerefit):
     env = _cruiser_env(700.0, opp="cruiser", 
                        intercept_cooldown=0.0, intercept_p=1.0, salvo_ripple=0.5)
     fire = np.array([1, 1, 1, 0, 0, 0, 3])   # option 3 = 4-missile salvo
@@ -1523,7 +1523,7 @@ def _ev(w, typ):
     return [e for e in w.event_log if e["type"] == typ]
 
 
-def test_ciws_kills_incoming_shell_with_p1():
+def test_ciws_kills_incoming_shell_with_p1(prerefit):
     from naval.config import CIWS_COOLDOWN, CIWS_P, CIWS_RANGE
     assert (CIWS_RANGE, CIWS_P, CIWS_COOLDOWN) == (60.0, 0.25, 1.0)
     env = _ciws_env(ciws_p=1.0)
@@ -1541,7 +1541,7 @@ def test_ciws_kills_incoming_shell_with_p1():
     assert s0.hp == s0.max_hp
 
 
-def test_ciws_ignores_missiles_and_torpedoes():
+def test_ciws_ignores_missiles_and_torpedoes(prerefit):
     from naval.world import Torpedo
     env = _ciws_env(opp="cruiser", ciws_p=1.0, intercept_range=0.0)   # no interceptors
     w = env._world
@@ -1565,7 +1565,7 @@ def test_ciws_ignores_own_and_wide_shells():
     assert not _ev(w, "ciws_fire")
 
 
-def test_ciws_cooldown_between_engagements():
+def test_ciws_cooldown_between_engagements(prerefit):
     env = _ciws_env(ciws_p=1.0)
     w = env._world
     _shell_at(w, "ship_0", "ship_1")
@@ -1594,7 +1594,7 @@ def test_ships_without_ciws_do_not_engage():
     assert not _ev(w, "ciws_fire") and len(_ev(w, "hit")) == 1
 
 
-def test_ciws_heavy_shells_half_chance():
+def test_ciws_heavy_shells_half_chance(prerefit):
     kills = {76.0: 0, 406.0: 0}
     for cal in kills:
         for seed in range(200):
@@ -2247,7 +2247,7 @@ def _dd_env(gap, **cfg_kw):
     return _class_env(gap, {"ship_0": "destroyer", "ship_1": "submarine"}, **cfg_kw)
 
 
-def test_destroyer_class_stats():
+def test_destroyer_class_stats(prerefit):
     from naval.ships import get_class, knots_to_px
     cfg = MatchConfig()
     st = get_class("destroyer").stats(cfg)
@@ -2284,7 +2284,7 @@ def test_destroyer_passive_sonar_450_and_ping_reveals_800_but_is_heard():
     assert not w.can_see("ship_0", "ship_1")
 
 
-def test_depth_charge_hits_only_a_submerged_sub_after_the_fuse():
+def test_depth_charge_hits_only_a_submerged_sub_after_the_fuse(prerefit):
     for submerged in (True, False):
         env = _dd_env(600.0, sub_start_submerged=submerged,
                       ciws_surface_range=0.0)   # (its CIWS would shoot a surfaced sub)

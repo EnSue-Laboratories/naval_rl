@@ -53,13 +53,14 @@ def schedule(n_ships, seed, wave_every=50.0, wave_min=3, wave_max=5):
 
 
 def build(fleet, map_size, n_skiffs, record, replays_dir, timeout, n_ships=10,
-          agile_sub=False):
+          agile_sub=False, prerefit=False):
     agents = ([f"f{i}" for i in range(len(fleet))]
               + [f"s{i}" for i in range(n_ships)]
               + [f"k{i}" for i in range(n_skiffs)])
     cfg = MatchConfig(shaping=False, action_repeat=5, timeout_s=timeout,
                       friendly_fire=True, map_size=map_size)
     ships_mod.set_agile_submarine(agile_sub)
+    ships_mod.set_refit(not prerefit)
     if agile_sub:
         cfg = dataclasses.replace(cfg, dive_time=ships_mod.AGILE_SUB_DIVE_TIME)
     return NavalParallelEnv(cfg, record_replays=record, replays_dir=replays_dir,
@@ -187,7 +188,8 @@ def run(args):
     m = args.map_size
     zone = (args.zone_x, m / 2.0, args.zone_r)
     env = build(fleet, m, args.skiffs, args.record, args.replays_dir, args.timeout,
-                n_ships=args.motherships, agile_sub=args.agile_sub)
+                n_ships=args.motherships, agile_sub=args.agile_sub,
+                prerefit=args.prerefit)
     cls_of = {f"f{i}": c for i, c in enumerate(fleet)}
     rows = []
     for k in range(args.matches):
@@ -243,6 +245,22 @@ def run(args):
         kill_d = defaultdict(list)      # px from the zone centre of each kill
         moth = set(env._smuggle["ships"])
         death_by = {}                   # fleet losses: who / what sank them
+        # automatic guns (Gatling "mg" / Phalanx "ciws"): sinks by class:battery,
+        # Phalanx missile kills, torpedo launches held by IFF
+        auto_sinks, auto_dmg = defaultdict(int), defaultdict(float)
+        ciws_msl, torp_hold = defaultdict(int), defaultdict(int)
+        for e in w.event_log:
+            bat = e.get("battery")
+            if e["type"] == "hit" and bat in ("mg", "ciws") and e.get("by") in cls_of:
+                auto_dmg[f"{cls_of[e['by']]}:{bat}"] += float(e.get("damage", 0.0))
+            elif e["type"] == "sink" and e.get("by") in cls_of and e["agent"] not in cls_of:
+                kw = e.get("weapon") or bat or e.get("cause")
+                if kw in ("mg", "ciws"):
+                    auto_sinks[f"{cls_of[e['by']]}:{kw}"] += 1
+            elif e["type"] == "ciws_kill" and "missile" in e and e.get("agent") in cls_of:
+                ciws_msl[cls_of[e["agent"]]] += 1
+            elif e["type"] == "torpedo_hold" and e.get("agent") in cls_of:
+                torp_hold[cls_of[e["agent"]]] += 1
         for e in w.event_log:
             if e["type"] == "sink" and e["agent"] in cls_of:
                 by = e.get("by")
@@ -281,6 +299,9 @@ def run(args):
                    pos_q[a][j] / dist_n[a] - (pos_s[a][j] / dist_n[a]) ** 2 for j in (0, 1)))))
                    for a in cls_of if dist_n[a]},
                "death_by": death_by,
+               "auto_gun_sinks": dict(auto_sinks),
+               "auto_gun_damage": {k: round(v) for k, v in auto_dmg.items()},
+               "ciws_missile_kills": dict(ciws_msl), "torpedo_iff_holds": dict(torp_hold),
                "fleet_lost": mt.get("fleet_lost"), "friendly_fire": mt.get("friendly_fire"),
                "boardings": mt.get("boardings"),
                "hp_end": {f"{a}:{cls_of[a]}": round(max(0.0, w.ships[a].hp))
@@ -331,6 +352,9 @@ def main():
     ap.add_argument("--sub-spawn", choices=("default", "far"), default="default",
                     help="far: submarines start on the zone's south flank, >= 650 px "
                          "from the battleship, same distance to the zone")
+    ap.add_argument("--prerefit", action="store_true",
+                    help="the classes before the 2026-12-13 refit (8 MGs on 狗子号, "
+                         "1 CIWS on 小狗子号 / 柯基号, 30 mm on 狗粮袋子号, no Phalanx / IFF)")
     ap.add_argument("--record", action="store_true")
     ap.add_argument("--replays-dir", default="replays/smuggle")
     ap.add_argument("--out", default=None)

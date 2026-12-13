@@ -128,7 +128,7 @@ def test_mixed_pirate_waves_respawn_skiffs():
     assert [w.ships[f"w{i}"].ship_class for i in range(16)] == cls
 
 
-def test_battleship_mgs_prefer_a_close_skiff_and_use_one_beam():
+def test_battleship_mgs_prefer_a_close_skiff_and_use_one_beam(prerefit):
     st = get_class("battleship").stats(MatchConfig())
     assert len(st["mg_mounts"]) == 8
     assert sum(1 for m in st["mg_mounts"] if m[1] > 0) == 4
@@ -170,3 +170,114 @@ def test_ciws_surface_spreads_over_targets_with_short_cooldown():
     cf = [e for e in w.event_log if e["type"] == "ciws_fire" and e.get("surface")]
     assert {e["owner"] for e in cf} == {"k1", "k2"}
     assert max(w.ships["b"].ciws_left) <= env.cfg.ciws_surface_cooldown + 1e-9
+
+
+# ---------------------------------------------------------------------------
+# refit 2026-12-13 (wpd): Gatlings, Phalanx, IFF on 狗子号 / 小狗子号 / 柯基号 / 狗粮袋子号
+# ---------------------------------------------------------------------------
+def _quiet(w, *agents):
+    for a in agents:
+        s = w.ships[a]
+        s.reload_t = -1e9
+        s.ak_t = s.rpg_t = -1e9
+
+
+def _mg_fire(w):
+    return [e for e in w.event_log if e["type"] == "fire" and e.get("battery") == "mg"]
+
+
+def test_refit_stats_and_prerefit_switch():
+    from naval import ships
+    cfg = MatchConfig()
+    bb = get_class("battleship").stats(cfg)
+    assert len(bb["mg_mounts"]) == 16 and sum(1 for m in bb["mg_mounts"] if m[1] > 0) == 8
+    assert bb["mg_damage"] == 6.0 and bb["ciws"] == 12 and bb["ciws_missile_p"] == 0.3
+    assert cfg.mg_reload * bb["mg_reload_mult"] == pytest.approx(0.08)
+    assert cfg.mg_range * bb["mg_range_mult"] == pytest.approx(250.0)
+    assert cfg.ciws_p * bb["ciws_p_mult"] == pytest.approx(0.4)
+    assert cfg.ciws_surface_range * bb["ciws_surface_mult"] == pytest.approx(300.0)
+    assert cfg.ciws_surface_damage * bb["ciws_surface_dmg_mult"] == pytest.approx(10.0)
+    assert bb["auto_iff"] and bb["torpedo_iff"]
+    for c in ("cruiser", "destroyer"):
+        st = get_class(c).stats(cfg)
+        assert st["ciws"] == 2 and len(st["mg_mounts"]) == 4 and st["mg_damage"] == 6.0
+        assert st["shell_damage"] == 15.0 or st["max_range"] > 0   # 76 mm kept
+        assert st["auto_iff"] and st["ciws_missile_p"] == 0.3
+    sp = get_class("supply").stats(cfg)
+    assert sp["ciws"] == 2 and sp["gun_mounts"] == () and sp["auto_iff"]
+    ships.set_refit(False)
+    try:
+        assert len(get_class("battleship").mg_mounts) == 8
+        assert get_class("cruiser").ciws == 1 and get_class("supply").ciws == 0
+        assert get_class("supply").gun.mounts == (16.0,)
+    finally:
+        ships.set_refit(True)
+    assert get_class("battleship") is ships.BATTLESHIP
+
+
+def test_gatlings_reach_250_and_reload_fast():
+    env = _env({"b": "battleship", "k": "skiff"}, {"b": 0, "k": 1},
+               {"b": ((500.0, 500.0), 0.0), "k": ((500.0, 735.0), 0.0)})
+    w = env._world
+    _quiet(w, "k")
+    w.ships["b"].sec = None
+    env._tick(_hold_all(env))
+    assert len(_mg_fire(w)) == 8                          # one beam, 235 px away
+    env._tick(_hold_all(env))                             # 0.1 s >= 0.08 s reload
+    assert len(_mg_fire(w)) == 16
+
+
+def test_iff_holds_auto_guns_with_a_friend_in_the_line():
+    env = _env({"b": "battleship", "k": "skiff", "f": "supply"}, {"b": 0, "k": 1, "f": 0},
+               {"b": ((500.0, 500.0), 0.0), "k": ((500.0, 700.0), 0.0),
+                "f": ((500.0, 600.0), 0.0)}, ciws_surface_range=200.0)
+    w = env._world
+    _quiet(w, "k", "f")
+    w.ships["b"].sec = None
+    for _ in range(3):
+        env._tick(_hold_all(env))
+    assert not _mg_fire(w)
+    assert not [e for e in w.event_log if e["type"] == "ciws_fire" and e["agent"] == "b"]
+    w.ships["f"].x = 300.0                                # out of the way
+    w.invalidate()
+    env._tick(_hold_all(env))
+    assert _mg_fire(w)
+
+
+def test_phalanx_shoots_down_missiles_and_a_nuke_still_goes_off():
+    from naval.world import Missile
+    env = _env({"b": "battleship", "e": "cruiser"}, {"b": 0, "e": 1},
+               {"b": ((500.0, 500.0), 0.0), "e": ((1500.0, 500.0), math.pi)},
+               intercept_range=0.0)
+    w = env._world
+    b = w.ships["b"]
+    b.ciws_missile_p = 1.0
+    w.missiles.append(Missile(901, "e", "missile", 750.0, 500.0, math.pi, 190.0, 2.0, 10.0,
+                              target="b"))
+    env._tick(_hold_all(env))
+    kills = [e for e in w.event_log if e["type"] == "ciws_kill" and e.get("missile") == 901]
+    assert kills and not [m for m in w.missiles if m.id == 901]
+    w.missiles.append(Missile(902, "e", "nuke", 760.0, 500.0, math.pi, 190.0, 2.0, 10.0,
+                              target="b"))
+    env._tick(_hold_all(env))
+    det = [e for e in w.event_log if e["type"] == "nuke_detonation"]
+    assert det and det[0]["how"] == "intercepted"
+
+
+def test_torpedo_iff_holds_a_launch_at_a_friend():
+    env = _env({"b": "battleship", "f": "supply", "e": "patrol"}, {"b": 0, "f": 0, "e": 1},
+               {"b": ((500.0, 500.0), 0.0), "f": ((500.0, 800.0), 0.0),
+                "e": ((1500.0, 1500.0), 0.0)})
+    w = env._world
+    _quiet(w, "f", "e")
+    b = w.ships["b"]
+    b.turret = math.pi / 2                                # tubes towards the friend (+y)
+    act = {a: HOLD for a in w.ships}
+    act["b"] = np.array([1, 1, 1, 0, 0, 1, 0])
+    env._tick(act)
+    assert not w.torpedoes
+    assert [e for e in w.event_log if e["type"] == "torpedo_hold"]
+    w.ships["f"].x = 100.0
+    w.invalidate()
+    env._tick(act)
+    assert w.torpedoes

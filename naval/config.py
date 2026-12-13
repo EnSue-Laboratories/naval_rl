@@ -265,6 +265,15 @@ MG_RELOAD = 0.15               # s (wpd 2026-12-07: was 0.3)
 MG_SPEED = 700.0               # px/s
 MG_PRIORITY_RANGE = 150.0      # px: skiffs / boarding ships this close come first
 MG_CALIBRE = 25.0
+# IFF for automatic weapons (refit 2026-12-13, classes with auto_iff /
+# torpedo_iff): hold fire if a friendly hull is within IFF_CORRIDOR px of the
+# line of fire or within splash_radius + IFF_MARGIN of the aim point; a
+# torpedo launch is held if a friend is in the run cone (+-TORPEDO_IFF_DEG,
+# widened by TORPEDO_IFF_PAD px + its hull) out to the max run
+IFF_CORRIDOR = 10.0
+IFF_MARGIN = 15.0
+TORPEDO_IFF_DEG = 6.0
+TORPEDO_IFF_PAD = 10.0
 # smoke screen (狗子号 v2, missile head 7): blocks radar / eye sight lines
 SMOKE_RADIUS = 80.0            # px
 SMOKE_TIME = 30.0              # s
