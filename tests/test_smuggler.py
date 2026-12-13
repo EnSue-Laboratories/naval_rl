@@ -202,3 +202,20 @@ def test_smuggle_forward_shaping_opt_in():
     assert on.forward(zone, 970.0, 1000.0) == pytest.approx(1.25)
     w.ships[sub].x = 1100.0                                          # out of loiter radius
     assert rew(Shaping(loiter_penalty=0.01), "f0")[sub] == pytest.approx(0.0)
+
+
+def test_agile_submarine_opt_in():
+    """灵活猫猫号 (wpd 2026-12-13): opt-in buff; the stock class is the default."""
+    from naval import ships
+    from naval.config import DIVE_TIME
+    stock = ships.get_class("submarine")
+    assert stock.submerged_speed_kn == 8.0 and MatchConfig().dive_time == DIVE_TIME == 5.0
+    try:
+        ships.set_agile_submarine(True)
+        ag = ships.get_class("submarine")
+        assert ag.turn_rate == pytest.approx(stock.turn_rate * 1.5)
+        assert ag.submerged_speed_kn == 12.0 and ag.top_speed_kn == stock.top_speed_kn
+        assert ships.AGILE_SUB_DIVE_TIME == 3.0
+    finally:
+        ships.set_agile_submarine(False)
+    assert ships.get_class("submarine") is stock

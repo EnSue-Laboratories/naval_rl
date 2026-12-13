@@ -20,6 +20,7 @@ says ``_kn`` (1 kn ~ 0.3957 px/s), otherwise px/s; times in seconds.
 """
 from __future__ import annotations
 
+import dataclasses
 from dataclasses import dataclass
 from typing import Dict, Optional, Tuple
 
@@ -728,6 +729,22 @@ SHIP_CLASSES: Dict[str, ShipClass] = {c.name: c for c in (PATROL, SUPPLY, CRUISE
                                                           DESTROYER, PIRATE, FREIGHTER, SKIFF,
                                                           SMUGGLER)}
 DEFAULT_CLASS = "patrol"
+
+
+# 灵活猫猫号 (wpd 2026-12-13: 猫猫号要更灵活), opt-in so old checkpoints and
+# evals stay comparable: turn rate x1.5, submerged 8 -> 12 kn, dive / surface
+# switch 5 -> 3 s (the switch time is MatchConfig.dive_time, for every sub).
+AGILE_SUB_TURN_MULT = 1.5
+AGILE_SUB_SUBMERGED_KN = 12.0
+AGILE_SUB_DIVE_TIME = 3.0
+
+
+def set_agile_submarine(on: bool = True) -> None:
+    """Put the agile submarine (or the stock one) into the class registry.
+    Pair it with ``MatchConfig(dive_time=AGILE_SUB_DIVE_TIME)``."""
+    SHIP_CLASSES["submarine"] = (dataclasses.replace(
+        SUBMARINE, turn_rate=SUBMARINE.turn_rate * AGILE_SUB_TURN_MULT,
+        submerged_speed_kn=AGILE_SUB_SUBMERGED_KN) if on else SUBMARINE)
 
 
 def get_class(name: Optional[str]) -> ShipClass:

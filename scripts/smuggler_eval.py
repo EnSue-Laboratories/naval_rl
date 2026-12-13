@@ -16,6 +16,7 @@ import argparse
 import dataclasses
 import json
 import math
+import os
 import sys
 from collections import defaultdict
 from pathlib import Path
@@ -51,12 +52,16 @@ def schedule(n_ships, seed, wave_every=50.0, wave_min=3, wave_max=5):
     return out
 
 
-def build(fleet, map_size, n_skiffs, record, replays_dir, timeout, n_ships=10):
+def build(fleet, map_size, n_skiffs, record, replays_dir, timeout, n_ships=10,
+          agile_sub=False):
     agents = ([f"f{i}" for i in range(len(fleet))]
               + [f"s{i}" for i in range(n_ships)]
               + [f"k{i}" for i in range(n_skiffs)])
     cfg = MatchConfig(shaping=False, action_repeat=5, timeout_s=timeout,
                       friendly_fire=True, map_size=map_size)
+    ships_mod.set_agile_submarine(agile_sub)
+    if agile_sub:
+        cfg = dataclasses.replace(cfg, dive_time=ships_mod.AGILE_SUB_DIVE_TIME)
     return NavalParallelEnv(cfg, record_replays=record, replays_dir=replays_dir,
                             agents=agents)
 
@@ -158,7 +163,7 @@ def run(args):
     m = args.map_size
     zone = (args.zone_x, m / 2.0, args.zone_r)
     env = build(fleet, m, args.skiffs, args.record, args.replays_dir, args.timeout,
-                n_ships=args.motherships)
+                n_ships=args.motherships, agile_sub=args.agile_sub)
     cls_of = {f"f{i}": c for i, c in enumerate(fleet)}
     rows = []
     for k in range(args.matches):
@@ -168,6 +173,8 @@ def run(args):
         memo = defaultdict(dict)
         # where each fleet ship spends the match: px from the zone centre
         dist_sum, dist_n, death_t = defaultdict(float), defaultdict(int), {}
+        path, last, pos_s, pos_q = defaultdict(float), {}, defaultdict(lambda: [0.0, 0.0]), \
+            defaultdict(lambda: [0.0, 0.0])
         while env.agents:
             w = env._world
             for a in cls_of:
@@ -177,6 +184,12 @@ def run(args):
                 else:
                     dist_sum[a] += math.hypot(s.x - zone[0], s.y - zone[1])
                     dist_n[a] += 1
+                    if a in last:
+                        path[a] += math.hypot(s.x - last[a][0], s.y - last[a][1])
+                    last[a] = (s.x, s.y)
+                    for j, v in enumerate((s.x, s.y)):
+                        pos_s[a][j] += v
+                        pos_q[a][j] += v * v
             acts, groups = {}, defaultdict(list)
             for a in env.possible_agents:
                 if w.ships[a].dead:
@@ -230,6 +243,12 @@ def run(args):
                "mean_dist_from_zone": {f"{a}:{cls_of[a]}": round(dist_sum[a] / dist_n[a])
                                        for a in cls_of if dist_n[a]},
                "death_t": {f"{a}:{cls_of[a]}": t for a, t in death_t.items()},
+               # movement while afloat: path length (px) and the spread of
+               # positions (px, sqrt of the summed x / y variances)
+               "path_px": {f"{a}:{cls_of[a]}": round(path[a]) for a in cls_of if dist_n[a]},
+               "pos_spread_px": {f"{a}:{cls_of[a]}": round(math.sqrt(max(0.0, sum(
+                   pos_q[a][j] / dist_n[a] - (pos_s[a][j] / dist_n[a]) ** 2 for j in (0, 1)))))
+                   for a in cls_of if dist_n[a]},
                "death_by": death_by,
                "fleet_lost": mt.get("fleet_lost"), "friendly_fire": mt.get("friendly_fire"),
                "boardings": mt.get("boardings"),
@@ -274,6 +293,10 @@ def main():
                     help="s between waves (non-default counts)")
     ap.add_argument("--wave-min", type=int, default=3)
     ap.add_argument("--wave-max", type=int, default=5)
+    ap.add_argument("--agile-sub", action="store_true",
+                    default=os.environ.get("NAVAL_AGILE_SUB", "") == "1",
+                    help="灵活猫猫号 buff: turn x1.5, submerged 12 kn, dive / surface 3 s "
+                         "(also env NAVAL_AGILE_SUB=1)")
     ap.add_argument("--record", action="store_true")
     ap.add_argument("--replays-dir", default="replays/smuggle")
     ap.add_argument("--out", default=None)
