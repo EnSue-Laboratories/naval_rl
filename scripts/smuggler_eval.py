@@ -92,6 +92,28 @@ def big_fleet_spawns(fleet, order, zone, line_x, m):
     return out
 
 
+def far_sub_spawns(spawns, fleet, zone, m, gap=650.0):
+    """--sub-spawn far (wpd 2026-12-13: 让她离狗子号远一点): move each
+    submarine round the zone on its south flank, keeping its distance to the
+    zone centre, to the first bearing at least ``gap`` px from every
+    battleship (as far as the map allows)."""
+    cx, cy, _ = zone
+    bbs = [spawns[f"f{i}"][0] for i, c in enumerate(fleet) if c == "battleship"]
+    for i, c in enumerate(fleet):
+        if c != "submarine":
+            continue
+        (x, y), hd = spawns[f"f{i}"]
+        rad = math.hypot(x - cx, y - cy)
+        best = (x, y)
+        for deg in range(0, 91):
+            th = math.radians(deg)
+            px, py = cx + rad * math.cos(th), min(m - 80.0, cy + rad * math.sin(th))
+            best = (px, py)
+            if all(math.hypot(px - bx, py - by) >= gap for bx, by in bbs):
+                break
+        spawns[f"f{i}"] = (best, hd)
+
+
 def options(env, fleet, seed, zone, args):
     m = env.cfg.map_size
     rng = np.random.default_rng(seed + 991)
@@ -120,6 +142,8 @@ def options(env, fleet, seed, zone, args):
         else:
             spawns[a] = ((line_x + (60.0 if fleet[i] != "battleship" else 0.0),
                           min(max(ys[k], 80.0), m - 80.0)), 0.0)
+    if getattr(args, "sub_spawn", "default") == "far":
+        far_sub_spawns(spawns, fleet, zone, m)
     arrivals = {}
     n = 0
     n_ships = getattr(args, "motherships", 10)
@@ -175,6 +199,8 @@ def run(args):
         dist_sum, dist_n, death_t = defaultdict(float), defaultdict(int), {}
         path, last, pos_s, pos_q = defaultdict(float), {}, defaultdict(lambda: [0.0, 0.0]), \
             defaultdict(lambda: [0.0, 0.0])
+        bb = next((a for a, c in cls_of.items() if c == "battleship"), None)
+        bbd_sum, bbd_n = defaultdict(float), defaultdict(int)   # sub <-> 狗子号
         while env.agents:
             w = env._world
             for a in cls_of:
@@ -187,6 +213,9 @@ def run(args):
                     if a in last:
                         path[a] += math.hypot(s.x - last[a][0], s.y - last[a][1])
                     last[a] = (s.x, s.y)
+                    if cls_of[a] == "submarine" and bb is not None and not w.ships[bb].dead:
+                        bbd_sum[a] += math.hypot(s.x - w.ships[bb].x, s.y - w.ships[bb].y)
+                        bbd_n[a] += 1
                     for j, v in enumerate((s.x, s.y)):
                         pos_s[a][j] += v
                         pos_q[a][j] += v * v
@@ -245,6 +274,8 @@ def run(args):
                "death_t": {f"{a}:{cls_of[a]}": t for a, t in death_t.items()},
                # movement while afloat: path length (px) and the spread of
                # positions (px, sqrt of the summed x / y variances)
+               "sub_dist_to_bb": {f"{a}:{cls_of[a]}": round(bbd_sum[a] / bbd_n[a])
+                                  for a in cls_of if bbd_n[a]},
                "path_px": {f"{a}:{cls_of[a]}": round(path[a]) for a in cls_of if dist_n[a]},
                "pos_spread_px": {f"{a}:{cls_of[a]}": round(math.sqrt(max(0.0, sum(
                    pos_q[a][j] / dist_n[a] - (pos_s[a][j] / dist_n[a]) ** 2 for j in (0, 1)))))
@@ -297,6 +328,9 @@ def main():
                     default=os.environ.get("NAVAL_AGILE_SUB", "") == "1",
                     help="灵活猫猫号 buff: turn x1.5, submerged 12 kn, dive / surface 3 s "
                          "(also env NAVAL_AGILE_SUB=1)")
+    ap.add_argument("--sub-spawn", choices=("default", "far"), default="default",
+                    help="far: submarines start on the zone's south flank, >= 650 px "
+                         "from the battleship, same distance to the zone")
     ap.add_argument("--record", action="store_true")
     ap.add_argument("--replays-dir", default="replays/smuggle")
     ap.add_argument("--out", default=None)

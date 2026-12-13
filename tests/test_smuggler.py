@@ -219,3 +219,32 @@ def test_agile_submarine_opt_in():
     finally:
         ships.set_agile_submarine(False)
     assert ships.get_class("submarine") is stock
+
+
+def test_far_sub_spawn_opt_in():
+    """--sub-spawn far (wpd 2026-12-13): the sub starts >= 650 px from 狗子号
+    at the same distance to the zone; the default layout is unchanged."""
+    import argparse
+    import sys
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[1]
+    for p in (root, root / "scripts"):
+        if str(p) not in sys.path:
+            sys.path.insert(0, str(p))
+    from train.train_smuggle import FLEET
+    from smuggler_eval import build, options
+    env = build(FLEET, 2000.0, 3, False, "replays/x", 600.0, n_ships=2)
+    zone = (300.0, 1000.0, 170.0)
+    sub = f"f{FLEET.index('submarine')}"
+    out = {}
+    for mode in ("default", "far"):
+        a = argparse.Namespace(screen=250.0, launch_every=30.0, launch_n=3, launch_cap=9,
+                               no_priority=False, motherships=2, sub_spawn=mode)
+        out[mode] = options(env, FLEET, 1, zone, a)["spawns"]
+    assert out["default"][sub][0] == (970.0, 1120.0)
+    (bx, by), _ = out["far"]["f0"]
+    (x, y), _ = out["far"][sub]
+    assert math.hypot(x - bx, y - by) >= 650.0
+    assert math.hypot(x - 300.0, y - 1000.0) == pytest.approx(math.hypot(670.0, 120.0))
+    assert {k: v for k, v in out["far"].items() if k != sub} == \
+        {k: v for k, v in out["default"].items() if k != sub}
