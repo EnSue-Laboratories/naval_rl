@@ -160,3 +160,45 @@ def test_obs_v10_zone_and_urgent_mothership_and_mirror():
     assert m[_SMG_BASE + 1] == pytest.approx(0.3) and m[_SMG_BASE + 5] == pytest.approx(-0.4)
     # smugglers themselves see zeros in the block
     assert not env._observe("s0")[_SMG_BASE:_SMG_BASE + 10].any()
+
+
+def test_smuggle_forward_shaping_opt_in():
+    """train_smuggle: forward-interception shaping (wpd 2026-12-13, 猫猫号) is
+    off by default; when on, sub hits far from the zone pay more and
+    loitering near the zone costs a little; other classes are unchanged."""
+    import argparse
+    import sys
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[1]
+    for p in (root, root / "scripts"):
+        if str(p) not in sys.path:
+            sys.path.insert(0, str(p))
+    from train.train_smuggle import FLEET, Episode, Shaping, step_rewards
+    from smuggler_eval import build, options
+    env = build(FLEET, 2000.0, 3, False, "replays/x", 600.0, n_ships=2)
+    zone = (300.0, 1000.0, 170.0)
+    eargs = argparse.Namespace(screen=250.0, launch_every=1e9, launch_n=3, launch_cap=9,
+                               no_priority=True, motherships=2)
+    env.reset(seed=3, options=options(env, FLEET, 3, zone, eargs))
+    cls_of = {f"f{i}": c for i, c in enumerate(FLEET)}
+    sub = next(a for a, c in cls_of.items() if c == "submarine")
+    w = env._world
+    far = w.ships["s0"]
+    far.x, far.y = 1670.0, 1000.0              # 1200 px from the zone edge
+    w.ships[sub].x, w.ships[sub].y = 500.0, 1000.0   # loitering at home
+
+    def rew(shaping, by):
+        ep = Episode()
+        ep.ev_i = len(w.event_log)
+        w.event_log.append({"type": "hit", "by": by, "on": "s0", "damage": 250.0})
+        return step_rewards(env, ep, list(cls_of), cls_of, False, shaping)
+
+    base = rew(None, sub)[sub]
+    assert rew(Shaping(), sub)[sub] == pytest.approx(base)          # default = off
+    on = Shaping(forward_bonus=0.5, loiter_penalty=0.01)
+    assert rew(on, sub)[sub] == pytest.approx(base * 1.5 - 0.01)
+    assert rew(on, "f0")["f0"] == pytest.approx(rew(None, "f0")["f0"])
+    assert on.forward(zone, 400.0, 1000.0) == 1.0                  # inside the zone
+    assert on.forward(zone, 970.0, 1000.0) == pytest.approx(1.25)
+    w.ships[sub].x = 1100.0                                          # out of loiter radius
+    assert rew(Shaping(loiter_penalty=0.01), "f0")[sub] == pytest.approx(0.0)

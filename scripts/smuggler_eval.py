@@ -166,8 +166,17 @@ def run(args):
         torch.manual_seed(seed)
         obs, _ = env.reset(seed=seed, options=options(env, fleet, seed, zone, args))
         memo = defaultdict(dict)
+        # where each fleet ship spends the match: px from the zone centre
+        dist_sum, dist_n, death_t = defaultdict(float), defaultdict(int), {}
         while env.agents:
             w = env._world
+            for a in cls_of:
+                s = w.ships[a]
+                if s.dead:
+                    death_t.setdefault(a, round(w.t, 1))
+                else:
+                    dist_sum[a] += math.hypot(s.x - zone[0], s.y - zone[1])
+                    dist_n[a] += 1
             acts, groups = {}, defaultdict(list)
             for a in env.possible_agents:
                 if w.ships[a].dead:
@@ -189,9 +198,19 @@ def run(args):
         sm = mt.get("smuggle") or {}
         kill_w, kill_c = defaultdict(int), defaultdict(int)
         dmg_c = defaultdict(float)
+        kill_d = defaultdict(list)      # px from the zone centre of each kill
         moth = set(env._smuggle["ships"])
+        death_by = {}                   # fleet losses: who / what sank them
         for e in w.event_log:
+            if e["type"] == "sink" and e["agent"] in cls_of:
+                by = e.get("by")
+                kw = e.get("weapon") or e.get("battery") or e.get("cause") or "?"
+                death_by[f"{e['agent']}:{cls_of[e['agent']]}"] = (
+                    f"{cls_of.get(by, w.ships[by].ship_class if by in w.ships else by)}:{kw}")
             if e["type"] == "sink" and e["agent"] in moth:
+                v = w.ships[e["agent"]]
+                kill_d[cls_of.get(e.get("by"), str(e.get("by")))].append(
+                    round(math.hypot(e.get("x", v.x) - zone[0], e.get("y", v.y) - zone[1])))
                 kw = e.get("weapon") or e.get("battery") or e.get("cause") or "main"
                 kill_w[f"{cls_of.get(e.get('by'), e.get('by'))}:{kw}"] += 1
                 kill_c[cls_of.get(e.get("by"), str(e.get("by")))] += 1
@@ -207,6 +226,11 @@ def run(args):
                "skiffs_sunk": sm.get("skiffs_sunk"), "no_slot": sm.get("no_slot"),
                "mothership_kills": dict(kill_w), "mothership_kills_by_class": dict(kill_c),
                "mothership_damage_by_class": {c: round(v) for c, v in dmg_c.items()},
+               "mothership_kill_dist_by_class": dict(kill_d),
+               "mean_dist_from_zone": {f"{a}:{cls_of[a]}": round(dist_sum[a] / dist_n[a])
+                                       for a in cls_of if dist_n[a]},
+               "death_t": {f"{a}:{cls_of[a]}": t for a, t in death_t.items()},
+               "death_by": death_by,
                "fleet_lost": mt.get("fleet_lost"), "friendly_fire": mt.get("friendly_fire"),
                "boardings": mt.get("boardings"),
                "hp_end": {f"{a}:{cls_of[a]}": round(max(0.0, w.ships[a].hp))

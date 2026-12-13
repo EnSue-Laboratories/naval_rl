@@ -12,6 +12,14 @@ sinks (small), a leak (-2 to everyone), friendly fire (-FF_PENALTY per 100
 HP), own damage / loss, bad shells (main battery aimed far from any visible
 enemy), and the result (+5 win / -3 loss).
 
+Forward shaping (opt-in, --forward-bonus / --loiter-penalty, off by default;
+wpd 2026-12-13: 猫猫号 waits at home instead of using its long sonar):
+for the --shape-classes ships only, damage / kill rewards on enemies get an
+extra x(bonus x f), f = 0 at the zone edge rising linearly to 1 at
+--forward-span px beyond it (where the target was hit), and every decision
+spent within --loiter-radius px of the zone centre costs --loiter-penalty.
+Shaping only: no orders, the policy decides where to go.
+
 Curriculum: mothership HP starts at --hp-start and goes up by --hp-step
 whenever the win rate of the last --window episodes at that HP is at least
 --advance (up to --hp-max).
@@ -42,7 +50,7 @@ for p in (ROOT, ROOT / "scripts"):
 
 from naval import ships as ships_mod  # noqa: E402
 from naval.scripted import scripted_env  # noqa: E402
-from smuggler_eval import build, options  # noqa: E402
+from smuggler_eval import build, options, schedule  # noqa: E402
 from train.train_fleet import BAD_SHELL, gae, load_net  # noqa: E402
 
 FLEET = ["battleship", "cruiser", "cruiser", "destroyer", "destroyer", "submarine",
@@ -50,6 +58,25 @@ FLEET = ["battleship", "cruiser", "cruiser", "destroyer", "destroyer", "submarin
 FF_PENALTY = 6.0          # per 100 HP to an ally (fleet training: 3.0)
 LEAK_PENALTY = 2.0
 WIN_REWARD, LOSE_REWARD = 5.0, -3.0
+
+
+@dataclasses.dataclass
+class Shaping:
+    """Forward-interception shaping (all zero = off, the original rewards)."""
+    classes: tuple = ("submarine",)
+    forward_bonus: float = 0.0     # extra share of the hit/kill reward at full range
+    forward_span: float = 1000.0   # px beyond the zone edge where the bonus is full
+    loiter_penalty: float = 0.0    # per decision near home
+    loiter_radius: float = 700.0   # px from the zone centre
+
+    def active(self) -> bool:
+        return self.forward_bonus > 0.0 or self.loiter_penalty > 0.0
+
+    def forward(self, zone, x, y) -> float:
+        """1 + bonus x (0..1 by distance of (x, y) beyond the zone edge)."""
+        cx, cy, r = zone
+        f = (math.hypot(x - cx, y - cy) - r) / max(1.0, self.forward_span)
+        return 1.0 + self.forward_bonus * min(1.0, max(0.0, f))
 
 
 def set_hp(hp: float) -> None:
@@ -64,7 +91,7 @@ class Episode:
         self.moth_kills = defaultdict(int)
 
 
-def step_rewards(env, ep, fleet_agents, cls_of, ended):
+def step_rewards(env, ep, fleet_agents, cls_of, ended, shaping=None):
     w = env._world
     log = w.event_log
     evs = log[ep.ev_i:]
@@ -75,6 +102,13 @@ def step_rewards(env, ep, fleet_agents, cls_of, ended):
     moth = set(sm["ships"])
     live = [a for a in fleet_agents if not ships[a].dead]
     vis = None
+    shape = shaping if shaping is not None and shaping.active() else None
+    zone = sm["zone"]
+
+    def fwd(by, x, y):
+        if shape is None or cls_of.get(by) not in shape.classes:
+            return 1.0
+        return shape.forward(zone, x, y)
 
     def visible():
         nonlocal vis
@@ -101,10 +135,10 @@ def step_rewards(env, ep, fleet_agents, cls_of, ended):
                 if ships[on].team == 0:
                     r[by] -= FF_PENALTY * dmg / 100.0
                 elif on in moth:
-                    r[by] += 3.0 * dmg / ships[on].max_hp
+                    r[by] += 3.0 * dmg / ships[on].max_hp * fwd(by, ships[on].x, ships[on].y)
                     ep.moth_dmg[cls_of[by]] += dmg
                 else:
-                    r[by] += 0.3 * dmg / ships[on].max_hp
+                    r[by] += 0.3 * dmg / ships[on].max_hp * fwd(by, ships[on].x, ships[on].y)
         elif t == "sink":
             v, by = ev.get("agent"), ev.get("by")
             if v in r:
@@ -115,10 +149,10 @@ def step_rewards(env, ep, fleet_agents, cls_of, ended):
                 for a in live:
                     r[a] += 1.0
                 if by in r:
-                    r[by] += 2.0
+                    r[by] += 2.0 * fwd(by, ev.get("x", ships[v].x), ev.get("y", ships[v].y))
                     ep.moth_kills[cls_of[by]] += 1
             elif by in r:
-                r[by] += 0.2
+                r[by] += 0.2 * fwd(by, ev.get("x", ships[v].x), ev.get("y", ships[v].y))
         elif t == "leak":
             for a in fleet_agents:
                 r[a] -= LEAK_PENALTY
@@ -131,6 +165,13 @@ def step_rewards(env, ep, fleet_agents, cls_of, ended):
                 r[a] -= BAD_SHELL.get(cls_of[a], 0.05)
         elif t in ("missile_launch", "torpedo_launch") and ev.get("agent") in r:
             r[ev["agent"]] -= 0.02
+    if shape is not None and shape.loiter_penalty > 0.0:
+        cx, cy, _ = zone
+        for a in live:
+            s = ships[a]
+            if (cls_of[a] in shape.classes
+                    and math.hypot(s.x - cx, s.y - cy) < shape.loiter_radius):
+                r[a] -= shape.loiter_penalty
     if ended:
         win = (env._result or {}).get("winner") == "team_0"
         for a in fleet_agents:
@@ -164,6 +205,21 @@ def main():
     ap.add_argument("--critic-warmup", type=int, default=3)
     ap.add_argument("--save-every", type=int, default=10)
     ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--motherships", type=int, default=10)
+    ap.add_argument("--wave-every", type=float, default=50.0)
+    ap.add_argument("--skiffs", type=int, default=30, help="skiff slots")
+    ap.add_argument("--max-leaks", type=int, default=None,
+                    help="leaks allowed (default 3 per 10 motherships)")
+    ap.add_argument("--forward-bonus", type=float, default=0.0,
+                    help="opt-in shaping: extra share of hit/kill reward far from the zone")
+    ap.add_argument("--forward-span", type=float, default=1000.0)
+    ap.add_argument("--loiter-penalty", type=float, default=0.0,
+                    help="opt-in shaping: per-decision cost within --loiter-radius of the zone")
+    ap.add_argument("--loiter-radius", type=float, default=700.0)
+    ap.add_argument("--shape-classes", nargs="+", default=["submarine"])
+    ap.add_argument("--end-when-learners-dead", action="store_true",
+                    help="restart an env once every trained ship is sunk (their "
+                         "episodes are over; saves samples when training one ship)")
     ap.add_argument("--out-dir", default=None, help="checkpoints/logs root (default train/)")
     args = ap.parse_args()
 
@@ -190,9 +246,20 @@ def main():
     log({"iter": 0, "event": "start", "args": vars(args), "learn": learn})
     fleet_agents = [f"f{i}" for i in range(len(FLEET))]
     cls_of = {f"f{i}": c for i, c in enumerate(FLEET)}
+    shaping = Shaping(tuple(args.shape_classes), args.forward_bonus, args.forward_span,
+                      args.loiter_penalty, args.loiter_radius)
+    if args.max_leaks is None:
+        args.max_leaks = max(1, round(3 * args.motherships / 10))
     eargs = argparse.Namespace(screen=250.0, launch_every=30.0, launch_n=3, launch_cap=9,
-                               no_priority=False)
-    envs = [build(FLEET, 2000.0, 30, False, "replays/x", 600.0) for _ in range(args.n_envs)]
+                               no_priority=False, motherships=args.motherships,
+                               wave_every=args.wave_every, wave_min=3, wave_max=5,
+                               max_leaks=args.max_leaks)
+    timeout = 600.0
+    if args.motherships != 10:      # as scripts/smuggler_eval.py
+        timeout = max(600.0, args.wave_every * len(schedule(args.motherships, 0,
+                                                             args.wave_every)) + 400.0)
+    envs = [build(FLEET, 2000.0, args.skiffs, False, "replays/x", timeout,
+                  n_ships=args.motherships) for _ in range(args.n_envs)]
     zone = (300.0, 1000.0, 170.0)
     hp = [args.hp_start]
     set_hp(hp[0])
@@ -217,6 +284,7 @@ def main():
         t0 = time.time()
         buf = defaultdict(list)
         done_eps = []
+        n_cut, cut_t = 0, []
         for c in learn:
             nets[c].eval()
         for _ in range(args.steps):
@@ -253,7 +321,10 @@ def main():
             for i, env in enumerate(envs):
                 obs, _, _, _, _ = env.step(acts[i])
                 ended = not env.agents
-                r = step_rewards(env, eps[i], fleet_agents, cls_of, ended)
+                cut = (not ended and args.end_when_learners_dead
+                       and all(env._world.ships[a].dead for a in fleet_agents
+                               if cls_of[a] in nets))
+                r = step_rewards(env, eps[i], fleet_agents, cls_of, ended, shaping)
                 for a in fleet_agents:
                     seq = buf.get((i, a))
                     if not seq or seq[-1].get("_closed"):
@@ -262,7 +333,11 @@ def main():
                     if ended or env._world.ships[a].dead:
                         seq[-1]["done"] = True
                         seq[-1]["_closed"] = True
-                if ended:
+                if cut:
+                    n_cut += 1
+                    cut_t.append(env._world.t)
+                    obs = new_episode(i)
+                elif ended:
                     res = env._result or {}
                     m = res.get("metrics") or {}
                     sm = m.get("smuggle") or {}
@@ -349,6 +424,8 @@ def main():
                 "stopped": round(float(np.mean([e["stopped"] for e in done_eps])), 2),
                 "ff": round(float(np.mean([e["ff"] for e in done_eps])), 1),
                 "lost": round(float(np.mean([e["lost"] for e in done_eps])), 2)})
+        if n_cut:
+            entry.update({"cut": n_cut, "cut_t": round(float(np.mean(cut_t)), 1)})
         entry["recent_win"] = round(float(np.mean(recent)), 3) if recent else None
         log(entry)
         # curriculum
