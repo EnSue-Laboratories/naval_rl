@@ -46,6 +46,7 @@ if str(ROOT) not in sys.path:
 from naval.config import MatchConfig
 from naval.env import ACTION_SHAPE, OBS_DIM, NavalParallelEnv
 from naval.world import HOLD_ACTION
+from naval.scripted import scripted_env
 
 N_ACT = len(ACTION_SHAPE)
 AGENT_IDS = ("ship_0", "ship_1")
@@ -178,11 +179,17 @@ def load_compatible(model: nn.Module, src: dict, verbose: bool = True):
     return notes
 
 
+GAPS = None   # --gaps: per-match spawn gaps cycled by seed (e.g. 400 / 800)
+
+
 def side_opts(reset_opts, seed):
     """Alternate spawn sides by seed parity: with ship_0 always in the west the
-    policy only learned that side (as ship_1 in the east it circled in place)."""
+    policy only learned that side (as ship_1 in the east it circled in place).
+    With ``--gaps`` the spawn gap also cycles through the given values."""
     opts = dict(reset_opts or {})
     opts["swap_sides"] = bool(seed % 2)
+    if GAPS:
+        opts["gap"] = GAPS[(seed // 2) % len(GAPS)]
     return opts
 
 
@@ -198,19 +205,29 @@ def torpedo_decided(event_log, winner) -> bool:
 # rollout
 # ---------------------------------------------------------------------------
 def collect(envs, seed_base, policy, opponent, steps, gamma, lam, static_opp=False,
-            reset_opts=None, random_envs=0):
+            reset_opts=None, random_envs=0, scripted_envs=0, exclude_opp=False,
+            mix=None):
     """Roll out ``steps`` env-steps on each env.
 
     ship_0 is driven by ``policy``, ship_1 by the frozen ``opponent`` — or,
     with ``static_opp``, ship_1 is a target ship that never moves or fires
     (its transitions are then left out of the PPO batch).
+    The first ``random_envs`` envs face a uniform-random ship_1, the next
+    ``scripted_envs`` the scripted steam captain (both left out of the
+    batch); ``exclude_opp`` also leaves out ship_1 of the remaining envs
+    (a fixed ``--fixed-opp`` checkpoint, not the policy itself).
+    ``mix`` (``--opp-mix``): one ``(reset_opts, opponent)`` per env, where
+    the opponent is a fixed network or ``"random"``; overrides the above and
+    ship_1 is never trained on.
     Returns (pooled PPO arrays, rollout stats).
     """
     n_envs = len(envs)
+    env_opts = [m[0] for m in mix] if mix else [reset_opts] * n_envs
     obs_prev = {}
     ep_seed = np.zeros(n_envs, dtype=int)
+    memos = [dict() for _ in range(n_envs)]     # scripted captains' memory
     for e, env in enumerate(envs):
-        o, _ = env.reset(seed=seed_base + e, options=side_opts(reset_opts, seed_base + e))
+        o, _ = env.reset(seed=seed_base + e, options=side_opts(env_opts[e], seed_base + e))
         obs_prev[e] = np.stack([o[a] for a in AGENT_IDS]).astype(np.float32)
 
     obs_buf = np.zeros((n_envs, 2, steps, OBS_DIM), dtype=np.float32)
@@ -224,6 +241,9 @@ def collect(envs, seed_base, policy, opponent, steps, gamma, lam, static_opp=Fal
     ep_len = np.zeros((n_envs, 2))
     ep_win = np.zeros((n_envs, 2), dtype=int)
     ep_count = np.zeros((n_envs, 2), dtype=int)
+    by_opp = {}                          # opponent class -> [episodes, policy wins, draws]
+    side_n = np.zeros(2, dtype=int)      # policy (ship_0) episodes started west / east
+    side_win = np.zeros(2, dtype=int)
     shots = np.zeros(2, dtype=int)
     hits = np.zeros(2, dtype=int)
     torps = np.zeros(2, dtype=int)
@@ -247,6 +267,23 @@ def collect(envs, seed_base, policy, opponent, steps, gamma, lam, static_opp=Fal
             a1[:] = HOLD_ACTION
         for e in range(random_envs):     # these envs face a uniform-random opponent
             a1[e] = np.random.randint(0, ACTION_SHAPE)
+        for e in range(random_envs, min(n_envs, random_envs + scripted_envs)):
+            a1[e] = scripted_env(envs[e], AGENT_IDS[1], memos[e])
+        if mix:
+            groups = {}
+            for e, (_, opp) in enumerate(mix):
+                groups.setdefault(id(opp), (opp, []))[1].append(e)
+            for opp, idx in groups.values():
+                if opp == "scripted":                 # the steam captain
+                    for e in idx:
+                        a1[e] = scripted_env(envs[e], AGENT_IDS[1], memos[e])
+                elif isinstance(opp, str):            # "random"
+                    for e in idx:
+                        a1[e] = np.random.randint(0, ACTION_SHAPE)
+                else:
+                    with torch.no_grad():
+                        ax, _ = opp.sample(torch.tensor(obs1[idx], dtype=torch.float32))
+                    a1[idx] = ax.cpu().numpy()
         actions = np.stack([a0.cpu().numpy(), a1], axis=1)  # (E,2,5)
         for e, env in enumerate(envs):
             obs_buf[e, 0, t] = obs0[e]
@@ -272,6 +309,14 @@ def collect(envs, seed_base, policy, opponent, steps, gamma, lam, static_opp=Fal
                     ep_len[e, ai] += env._step_count
                     ep_count[e, ai] += 1
                     ep_win[e, ai] += int(winner == a)
+                side = int(bool(env._mirror.get(AGENT_IDS[0])))   # 0 = west, 1 = east
+                side_n[side] += 1
+                side_win[side] += int(winner == AGENT_IDS[0])
+                oc = env._classes.get(AGENT_IDS[1], "?")
+                rec = by_opp.setdefault(oc, [0, 0, 0])
+                rec[0] += 1
+                rec[1] += int(winner == AGENT_IDS[0])
+                rec[2] += int(winner is None)
                 for ev in env._world.event_log:
                     if ev["type"] == "fire":
                         shots[AGENT_IDS.index(ev["agent"])] += 1
@@ -290,7 +335,8 @@ def collect(envs, seed_base, policy, opponent, steps, gamma, lam, static_opp=Fal
                 if winner in AGENT_IDS and torpedo_decided(env._world.event_log, winner):
                     torp_wins[AGENT_IDS.index(winner)] += 1
                 s_ = seed_base + e + ep_seed[e] + 1
-                o, _ = env.reset(seed=s_, options=side_opts(reset_opts, s_))
+                o, _ = env.reset(seed=s_, options=side_opts(env_opts[e], s_))
+                memos[e] = {}
                 ep_seed[e] += 1
             obs_prev[e] = np.stack([o[a] for a in AGENT_IDS]).astype(np.float32)
 
@@ -324,8 +370,8 @@ def collect(envs, seed_base, policy, opponent, steps, gamma, lam, static_opp=Fal
     # it was played by the (frozen copy of the) policy itself
     sel = np.zeros((n_envs, 2), dtype=bool)
     sel[:, 0] = True
-    if not static_opp:
-        sel[random_envs:, 1] = True
+    if not static_opp and not exclude_opp and not mix:
+        sel[random_envs + scripted_envs:, 1] = True
     adv = adv[sel]
     adv = (adv - adv.mean()) / (adv.std() + 1e-8)
 
@@ -345,6 +391,13 @@ def collect(envs, seed_base, policy, opponent, steps, gamma, lam, static_opp=Fal
         "mean_ep_reward_opp": float(np.mean(opp_eps)) if opp_eps else 0.0,
         "policy_win_rate": float(ep_win[:, 0].sum()) / max(1, int(ep_count[:, 0].sum())),
         "opp_win_rate": float(ep_win[:, 1].sum()) / max(1, int(ep_count[:, 1].sum())),
+        # direction balance: policy win rate by starting side (west = left)
+        "policy_win_rate_west": float(side_win[0]) / max(1, int(side_n[0])),
+        "policy_win_rate_east": float(side_win[1]) / max(1, int(side_n[1])),
+        "win_by_opp": {k: round(v[1] / max(1, v[0]), 3) for k, v in sorted(by_opp.items())},
+        "draw_by_opp": {k: round(v[2] / max(1, v[0]), 3) for k, v in sorted(by_opp.items())},
+        "episodes_west": int(side_n[0]),
+        "episodes_east": int(side_n[1]),
         "shots_per_ep_policy": float(shots[0]) / max(1, int(ep_count[:, 0].sum())),
         "hits_per_ep_policy": float(hits[0]) / max(1, int(ep_count[:, 0].sum())),
         "torps_per_ep_policy": float(torps[0]) / max(1, int(ep_count[:, 0].sum())),
@@ -486,7 +539,7 @@ def main():
                          "'goz') or 'armor=40,speed=10,turret=10,range=30,reload=10'; "
                          "the opponent stays random. Default: random every match")
     ap.add_argument("--ship-class", default="patrol",
-                    help="ship_0's class (naval/ships.py: patrol, supply, cruiser)")
+                    help="ship_0's class (naval/ships.py: patrol, supply, cruiser, battleship)")
     ap.add_argument("--opp-class", default=None,
                     help="ship_1's class (self-play, random and target opponents); "
                          "default: same as --ship-class (mirror match)")
@@ -494,10 +547,38 @@ def main():
                     help="approach shaping is flat inside this distance; default: "
                          "300 px, or 150 px for classes without radar (they must "
                          "close to the 200 px visual range to see anything)")
+    ap.add_argument("--fixed-opp", default=None, metavar="CKPT",
+                    help="ship_1 is this fixed checkpoint instead of lagged self-play "
+                         "(its transitions are not trained on; use with --opp-class)")
+    ap.add_argument("--scripted-opp", type=float, default=0.0,
+                    help="fraction of envs where ship_1 is the scripted steam captain "
+                         "(naval/scripted.py; use with --opp-class steam)")
+    ap.add_argument("--opp-mix", default=None, metavar="SPEC",
+                    help="mixed fixed opponents, one group per comma: "
+                         "'class[@loadout]=CKPT|random:N_ENVS', e.g. 'battleship="
+                         "models/battleship4.pt:6,cruiser=models/cruiser6.pt:6,"
+                         "patrol@goz=models/goz3.pt:4,steam=scripted:2' (scripted = the steam "
+                         "captain; N_ENVS must add up to --n-envs; "
+                         "ship_1 is never trained on)")
+    ap.add_argument("--shaping-norm", choices=("raw", "hp"), default="raw",
+                    help="damage shaping: 'raw' = --hit-reward per HP (old); 'hp' = "
+                         "--shaping-hp-scale x fraction of max HP dealt / taken")
+    ap.add_argument("--shaping-hp-scale", type=float, default=10.0)
+    ap.add_argument("--gaps", default=None,
+                    help="comma list of spawn gaps cycled per match, e.g. '400,800'")
+    ap.add_argument("--search-reward", type=float, default=0.0,
+                    help="shaping: + per new map cell entered while no enemy is in sight")
+    ap.add_argument("--idle-penalty", type=float, default=0.0,
+                    help="shaping: - per tick nearly stopped while no enemy is in sight")
+    ap.add_argument("--sub-start-surfaced", action="store_true",
+                    help="v1 scenario: submarines start the match surfaced "
+                         "(default: they start submerged)")
     ap.add_argument("--init", default=None, metavar="CKPT",
                     help="start from this checkpoint's weights (fine-tune), e.g. a "
                          "general model before training a --loadout specialist")
     args = ap.parse_args()
+    global GAPS
+    GAPS = [float(x) for x in args.gaps.split(",")] if args.gaps else None
     from naval.ships import get_class
     ship_cls = get_class(args.ship_class)
     opp_cls = get_class(args.opp_class or args.ship_class)
@@ -528,6 +609,11 @@ def main():
                            draw_penalty=args.draw_penalty,
                            part_damage=not args.no_part_damage,
                            hit_reward_per_damage=args.hit_reward,
+                           shaping_norm=args.shaping_norm,
+                           shaping_hp_scale=args.shaping_hp_scale,
+                           search_reward=args.search_reward,
+                           idle_penalty=args.idle_penalty,
+                           sub_start_submerged=not args.sub_start_surfaced,
                            approach_reward=args.approach_reward,
                            engage_dist=(args.engage_dist if args.engage_dist is not None
                                         else MatchConfig.engage_dist if ship_cls.has_radar
@@ -564,10 +650,41 @@ def main():
         load_compatible(policy, src)
     opponent = ActorCritic()
     opponent.load_state_dict(policy.state_dict())
+    if args.fixed_opp:
+        # a fixed checkpoint drives ship_1 (e.g. a battleship model while
+        # training the steam class); it never learns and is never refreshed
+        load_compatible(opponent, torch.load(args.fixed_opp, map_location="cpu",
+                                             weights_only=True)["policy"])
     opponent.eval()
     for m in (policy, opponent):
         m.to(DEVICE)
 
+    mix = None
+    if args.opp_mix:
+        mix, nets = [], {}
+        for part in args.opp_mix.split(","):
+            spec, n = part.rsplit(":", 1)
+            cls_lo, src = spec.split("=", 1)
+            cls_name, _, lo = cls_lo.partition("@")
+            opts = dict(reset_opts or {})
+            opts["classes"] = {"ship_0": ship_cls.name, "ship_1": get_class(cls_name).name}
+            if lo:
+                from naval.loadout import parse_loadout
+                opts["loadouts"] = {"ship_1": parse_loadout(lo)[1]}
+            if src in ("random", "scripted"):     # scripted = steam captain (naval/scripted.py)
+                opp_e = src
+            else:
+                if src not in nets:
+                    net = ActorCritic()
+                    load_compatible(net, torch.load(src, map_location="cpu",
+                                                    weights_only=True)["policy"])
+                    net.eval()
+                    nets[src] = net
+                opp_e = nets[src]
+            mix += [(opts, opp_e)] * int(n)
+        if len(mix) != args.n_envs:
+            ap.error(f"--opp-mix covers {len(mix)} envs, --n-envs is {args.n_envs}")
+        reset_opts = mix[0][0]          # evaluation vs random uses the first class
     envs = [NavalParallelEnv(cfg, record_replays=False) for _ in range(args.n_envs)]
     seed_base = args.seed + 10_000
 
@@ -600,7 +717,9 @@ def main():
         pool, rstats = collect(envs, seed_base, policy, opponent,
                                args.steps_per_env, args.gamma, args.lam,
                                static_opp=static_phase, reset_opts=reset_opts,
-                               random_envs=int(round(args.random_opp * args.n_envs)))
+                               random_envs=int(round(args.random_opp * args.n_envs)),
+                               scripted_envs=int(round(args.scripted_opp * args.n_envs)),
+                               exclude_opp=bool(args.fixed_opp), mix=mix)
         seed_base += args.n_envs * 1000
 
         obs_t = torch.tensor(pool["obs"], dtype=torch.float32)
@@ -633,7 +752,7 @@ def main():
                 val_losses.append(vloss.item())
                 ratios.append(ratio.mean().item())
 
-        if it % args.lag == 0:
+        if it % args.lag == 0 and not args.fixed_opp:
             opponent.load_state_dict(policy.state_dict())
             opponent.eval()
 

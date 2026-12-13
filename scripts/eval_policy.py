@@ -16,6 +16,7 @@ Usage (from project root):
 from __future__ import annotations
 
 import argparse
+import math
 import dataclasses
 import json
 import sys
@@ -29,6 +30,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from naval.config import MatchConfig
+from naval.scripted import scripted_env, steam_captain, steam_captain_env  # noqa: F401
 from naval.env import ACTION_SHAPE, NavalParallelEnv
 
 
@@ -53,15 +55,20 @@ def random_actions(rng: np.random.Generator) -> np.ndarray:
 
 
 def play_match(policy, opponent_kind, opponent, cfg, seed, record, replays_dir,
-               reset_opts=None):
+               reset_opts=None, swap=None):
     env = NavalParallelEnv(cfg, record_replays=record,
                            replays_dir=replays_dir if record else "replays")
     opts = dict(reset_opts or {})
-    opts["swap_sides"] = bool(seed % 2)      # half the matches from each side
+    # half the matches from each side (seed parity), or a forced side when
+    # --paired plays every seed from both sides
+    opts["swap_sides"] = bool(seed % 2) if swap is None else bool(swap)
+    if swap is not None:
+        torch.manual_seed(seed)          # same policy sampling noise on both sides
     env.reset(seed=seed, options=opts)
     rng = np.random.default_rng(seed ^ 0x517CC1B7)
     steps = 0
     total = 0.0
+    memo: dict = {}
     while env.agents:
         obs = {a: env._obs_cache[a] for a in env.possible_agents}
         tobs = torch.tensor(np.stack([obs[a] for a in env.possible_agents]),
@@ -71,6 +78,12 @@ def play_match(policy, opponent_kind, opponent, cfg, seed, record, replays_dir,
         a_pol = a0.cpu().numpy()[0]
         if opponent_kind == "random":
             a_opp = random_actions(rng)
+        elif opponent_kind == "steam":      # scripted 1890s captain
+            a_opp = steam_captain_env(env, "ship_1", memo)
+        elif opponent_kind == "scripted":   # the opponent class's scripted captain
+            a_opp = scripted_env(env, "ship_1", memo)
+        elif opponent_kind == "idle":       # a target that just floats there
+            a_opp = np.array([1, 1, 1] + [0] * (len(ACTION_SHAPE) - 3), dtype=np.int64)
         else:
             with torch.no_grad():
                 a1, _ = opponent.sample(tobs[1:2])
@@ -106,6 +119,11 @@ def play_match(policy, opponent_kind, opponent, cfg, seed, record, replays_dir,
         "missiles": msl,
         "missile_decided": by_msl,
         "sunk_by": how,
+        "sub": {k: sum(e["type"] == k and e.get("agent") == "ship_0" for e in log)
+                for k in ("dive", "submerged", "nuke_warning", "nuke_launch",
+                          "nuke_detonation")},
+        "nuke_self_hits": sum(e["type"] == "hit" and e.get("weapon") == "nuke"
+                              and e.get("on") == e.get("by") for e in log),
         "seed": seed,
         "winner": info["ship_0"].get("winner"),
         "reason": info["ship_0"].get("reason"),
@@ -118,8 +136,14 @@ def play_match(policy, opponent_kind, opponent, cfg, seed, record, replays_dir,
 def main():
     ap = argparse.ArgumentParser(description="evaluate a naval PPO checkpoint")
     ap.add_argument("--ckpt", required=True, help="checkpoint .pt of the policy")
+    ap.add_argument("--sub-start-surfaced", action="store_true",
+                    help="v1 scenario: submarines start the match surfaced "
+                         "(default: they start submerged)")
+    ap.add_argument("--paired", action="store_true",
+                    help="play each seed from both sides (same world seed and sampling "
+                         "seed), instead of alternating sides by seed parity")
     ap.add_argument("--against", default="random",
-                    help="'random' or a second checkpoint .pt")
+                    help="'random', 'idle' (never moves or fires), 'steam' (scripted captain), 'scripted' (the opp class's scripted captain: steam / torpedo sub / ASW hunter) or a second checkpoint .pt")
     ap.add_argument("--matches", type=int, default=32)
     ap.add_argument("--seed-base", type=int, default=50_000)
     ap.add_argument("--no-shaping", action="store_true",
@@ -147,7 +171,7 @@ def main():
     from naval.ships import get_class
 
     def _ckpt_cfg(path) -> dict:
-        if not path or path == "random":
+        if not path or path in ("random", "idle", "steam", "scripted"):
             return {}
         return torch.load(path, map_location="cpu", weights_only=True).get("cfg", {})
 
@@ -156,7 +180,7 @@ def main():
 
     pol_cfg = _ckpt_cfg(args.ckpt)
     ship_class = get_class(args.ship_class or pol_cfg.get("ship_class")).name
-    opp_default = (_ckpt_cfg(args.against).get("ship_class") if args.against != "random"
+    opp_default = (_ckpt_cfg(args.against).get("ship_class") if args.against not in ("random", "idle", "steam", "scripted")
                    else pol_cfg.get("opp_class"))
     opp_class = get_class(args.opp_class or opp_default).name
     reset_opts = {"loadouts": {}, "names": {},
@@ -175,17 +199,30 @@ def main():
                       action_repeat=int(ckpt_cfg.get("action_repeat", 1)))
     if args.spawn_margin is not None:
         cfg = dataclasses.replace(cfg, spawn_margin=args.spawn_margin)
+    if args.sub_start_surfaced:
+        cfg = dataclasses.replace(cfg, sub_start_submerged=False)
     policy = load_policy(args.ckpt)
     opponent = None
-    if args.against != "random":
+    if args.against not in ("random", "idle", "steam", "scripted"):
         opponent = load_policy(args.against)
 
-    rows = [
-        play_match(policy, args.against if args.against != "random" else "random",
-                   opponent, cfg, args.seed_base + i, args.record, args.replays_dir,
-                   reset_opts)
-        for i in range(args.matches)
-    ]
+    if args.paired:     # every seed twice: policy west, then policy east
+        rows = []
+        for i in range(args.matches // 2):
+            for sw in (False, True):
+                r = play_match(policy, args.against, opponent, cfg, args.seed_base + i,
+                               args.record, args.replays_dir, reset_opts, swap=sw)
+                r["east"] = sw
+                rows.append(r)
+    else:
+        rows = [
+            play_match(policy, args.against,
+                       opponent, cfg, args.seed_base + i, args.record, args.replays_dir,
+                       reset_opts)
+            for i in range(args.matches)
+        ]
+        for r in rows:
+            r["east"] = bool(r["seed"] % 2)
     pol_wins = sum(1 for r in rows if r["winner"] == "ship_0")
     opp_wins = sum(1 for r in rows if r["winner"] == "ship_1")
     draws = sum(1 for r in rows if r["winner"] is None)
@@ -196,6 +233,12 @@ def main():
           f"({args.matches} matches, spawn gap {cfg.map_size - 2 * cfg.spawn_margin:g})")
     print(f"policy wins {pol_wins}, opponent wins {opp_wins}, draws {draws} "
           f"| win rate {pol_wins / max(1, args.matches):.2f} | reasons: {by_reason}")
+    for side, par in (("west", False), ("east", True)):
+        sr = [r for r in rows if r["east"] == par]
+        if sr:
+            print(f"  policy starting {side}: wins {sum(r['winner'] == 'ship_0' for r in sr)}, "
+                  f"losses {sum(r['winner'] == 'ship_1' for r in sr)}, "
+                  f"draws {sum(r['winner'] is None for r in sr)}")
     print(f"avg steps: {np.mean([r['steps'] for r in rows]):.0f}, "
           f"avg policy reward: {np.mean([r['policy_reward'] for r in rows]):+.1f}")
     n = max(1, len(rows))
@@ -236,6 +279,13 @@ def main():
             sunk[r["sunk_by"]] = sunk.get(r["sunk_by"], 0) + 1
     if sunk:
         print(f"sinks by cause: {sunk}")
+    if ship_class == "submarine":
+        n_ = len(rows)
+        sub = {k: sum(r["sub"][k] for r in rows) for k in rows[0]["sub"]}
+        print(f"submarine per match: dives {sub['dive'] / n_:.2f} (completed "
+              f"{sub['submerged'] / n_:.2f}), nuke preparations {sub['nuke_warning'] / n_:.2f}, "
+              f"launches {sub['nuke_launch'] / n_:.2f}, detonations "
+              f"{sub['nuke_detonation'] / n_:.2f}, self-hits {sum(r['nuke_self_hits'] for r in rows)}")
     if args.record:
         print(f"replays: {args.replays_dir}/ (view: .venv/bin/python "
               f"viewer/replay_viewer.py <file>)")

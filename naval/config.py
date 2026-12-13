@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
-from typing import Dict, Tuple
+from typing import Optional, Dict, Tuple
 
 # ---- map / time ---------------------------------------------------------
 MAP_SIZE = 1000.0
@@ -77,6 +77,9 @@ RELOAD_S_PER_POINT = 0.08
 BASE_HP = 100.0
 HP_PER_ARMOR_PT = 3.0
 
+ARMOR_MIN_MM = 200.0           # armoured ships (ShipClass.armor): shells below this calibre ...
+ARMOR_FACTOR = 0.5             # ... do only this fraction of their damage
+
 # ---- radar / rewards ----------------------------------------------------
 RADAR_RANGE = 450.0
 REWARD_WIN = 50.0
@@ -99,7 +102,7 @@ MAX_SHELL_SLOTS = 6     # in-flight shells tracked per side (own / enemy) per ob
 # Straight-running, ~50 kn, invisible to radar (and to the satellite: it runs
 # under water); a ship only notices an enemy torpedo within TORPEDO_DETECT.
 TORPEDO_SPEED = 20.0           # px/s (~50 kn)
-TORPEDO_MAX_RUN = 600.0        # px, then it sinks harmlessly (30 s of running)
+TORPEDO_MAX_RUN = 1500.0       # px, then it sinks harmlessly (75 s; crosses the whole map — wpd: 游行距离不够)
 TORPEDO_DAMAGE = 120.0
 TORPEDO_HIT_PAD = 4.0          # hits a hull capsule within hull_beam + this
 TORPEDO_EFFECT = 1.5           # x fire / part / detonation chances (big warhead)
@@ -121,6 +124,7 @@ MISSILE_DAMAGE = 150.0
 MISSILE_HIT_PAD = 4.0          # hits the target's hull capsule within hull_beam + this
 MISSILE_EFFECT = 1.5           # x fire / part / detonation chances (big warhead)
 MISSILE_DET_CAP = 0.06         # cap on the per-hit magazine-detonation chance
+MISSILE_MIN_RANGE = 300.0      # px (~390 m): too close to arm/home -> no launch (wpd: 太近了不能用)
 MISSILE_MAX_FLIGHT = 12.0      # s (2280 px: the whole map, with room to turn)
 SALVO_OPTIONS = (1, 2, 4, 8, 16, 32, 90)   # salvo sizes the policy chooses from
                                # (wpd: 包括连射的数量; 90 = empty the VLS)
@@ -142,6 +146,134 @@ INTERCEPTOR_STOCK = 0          # interceptors per ship per match (0 = unlimited;
                                # a cooldown instead of a limited stock)
 MAX_ENEMY_MISSILES = 3         # enemy missiles in sight per observation
 MAX_OWN_MISSILES = 2           # own missiles in flight per observation
+
+# ---- CIWS 近防炮 (close-in weapon system, automatic) --------------------------
+# Shoots down incoming enemy SHELLS only (not missiles: only missiles stop
+# missiles; not torpedoes: they run under water). A shell that comes within
+# CIWS_RANGE of the ship during a tick, and is aimed to land within
+# CIWS_GUARD of it, gets one burst: CIWS_P kill chance (halved for shells of
+# CIWS_HEAVY_MM calibre and up), then that mount needs CIWS_COOLDOWN.
+# Each shell is engaged at most once. A ship has ShipClass.ciws mounts.
+CIWS_RANGE = 60.0              # px from the ship centre
+CIWS_GUARD = 80.0              # px: only shells whose impact point is this close
+CIWS_P = 0.25                  # kill chance per engagement
+CIWS_HEAVY_MM = 400.0          # shells of this calibre and up: half the chance
+CIWS_COOLDOWN = 1.0            # s per mount between engagements
+# Surface mode (wpd: 近防炮也可以攻击水面目标): a mount with no shell to engage
+# fires a 20 mm burst at the nearest enemy ship within CIWS_SURFACE_RANGE
+# (aimed with lead); shells always come first. Armour halves it (< 200 mm).
+CIWS_SURFACE_RANGE = 200.0     # px (~260 m)
+CIWS_SURFACE_DAMAGE = 6.0      # per burst (one 20 mm "shell" standing for the burst)
+CIWS_SURFACE_SPEED = 850.0     # px/s (~1100 m/s)
+CIWS_SURFACE_SPREAD = 0.02     # rad
+CIWS_SURFACE_COOLDOWN = 0.3    # s per mount after a surface burst (wpd: 近战冷却太长); shells keep CIWS_COOLDOWN
+
+# ---- submarine 潜艇 (猫猫号) / nuclear missile 核导弹 ----------------------------
+# ---- sailing (pirates): speed vs angle off the downwind direction -------
+SAIL_FULL_DEG = 100.0          # 0..100 deg off downwind (run / broad reach): full speed
+SAIL_CLOSE_DEG = 140.0         # 100..140: falls off linearly to close-hauled speed
+SAIL_NOGO_DEG = 145.0          # beyond 145 (within 35 deg of the wind's eye): no-go zone
+SAIL_CLOSE_FRAC = 0.30         # close-hauled: 6 kn of a 20 kn ship
+SAIL_NOGO_FRAC = 0.20          # no-go zone: 4 kn (drifting / pinching)
+BOARD_GAP = 30.0               # px between hulls
+BOARD_TIME = 5.0               # s alongside to capture
+BOARD_HP_FRAC = 0.30           # the target must be below 30 % of its max HP
+
+# A submarine dives / surfaces on command; the switch takes DIVE_TIME and
+# counts as surfaced (seen, hittable) until a dive completes. Submerged it is
+# invisible to radar / satellite / eyes and seen only inside an enemy's sonar
+# range; only torpedoes hit it (shells pass over, missiles lose their lock).
+DIVE_TIME = 5.0                # s per dive or surface
+# Nuke: one per match, launched surfaced + locked after NUKE_PREP s of
+# preparation (a map-wide warning); flies like a missile, can be intercepted
+# -- and detonates anyway where it is stopped (wpd: 核导弹拦截了也会炸).
+# Blast (wpd, option A: percentage of max HP): every ship (friend, foe, the
+# launcher) within NUKE_KILL_RADIUS takes 100 % of its MAX HP (a sure sink,
+# even the 10000 HP target hulk); from there to NUKE_RADIUS the share falls
+# linearly to 0 %. Submerged ships take NUKE_SUB_FACTOR of that.
+# NUKE_MODE "abs" keeps the old v1 blast (NUKE_DAMAGE x (1 - d / NUKE_RADIUS)).
+NUKE_PREP = 15.0               # s
+# submerged missile launch (wpd 2026-12-07: 水下限制发射数量): a submarine
+# may also launch while steady under water, but at most SUB_UW_SALVO per
+# salvo and SUB_UW_STOCK in the whole match; on the surface: unchanged.
+SUB_UW_SALVO = 2
+NUKE_MODE = "pct"
+NUKE_KILL_RADIUS = 150.0       # px: 100 % max HP inside
+NUKE_RADIUS = 400.0            # px: 0 % at the edge
+NUKE_DAMAGE = 800.0            # "abs" mode only
+NUKE_SUB_FACTOR = 0.5
+
+# ---- anti-submarine warfare 反潜 (柯基号 destroyer) ---------------------------
+# Active sonar PING: for PING_REVEAL s the pinging ship sees every submerged
+# submarine within PING_RANGE; but every submarine within PING_HEARD hears it
+# and knows the pinger's position for PING_REVEAL s (counter-detection).
+PING_RANGE = 800.0             # px
+PING_HEARD = 1200.0            # px
+PING_REVEAL = 3.0              # s
+PING_COOLDOWN = 10.0           # s
+# Depth charges roll off the stern and go off DC_FUSE s later at the drop
+# point: DC_DAMAGE to every SUBMERGED submarine within DC_RADIUS.
+DC_FUSE = 2.0                  # s
+DC_RADIUS = 60.0               # px
+DC_DAMAGE = 150.0
+DC_COOLDOWN = 4.0              # s
+# ASW rockets: a pattern thrown along the turret bearing to ROCKET_RANGE x the
+# range-level factor (0.5..1.0 -> 150..300 px), lands after distance /
+# ROCKET_SPEED s: ROCKET_DAMAGE to submerged submarines within ROCKET_RADIUS.
+ROCKET_RANGE = 600.0           # px (柯基号 buff 2026-12-07: was 300)
+ROCKET_SPEED = 200.0           # px/s
+ROCKET_RADIUS = 50.0           # px
+ROCKET_DAMAGE = 120.0
+ROCKET_COOLDOWN = 10.0         # s (柯基号 buff: was 15; 狗子号 auto keeps AUTO_ROCKET_COOLDOWN)
+AUTO_ROCKET_COOLDOWN = 15.0    # s
+ROCKET_COUNT = 4               # 柯基号 rockets per pattern (was 1)
+ROCKET_SPREAD = 40.0           # px: outer rockets around the aim point
+# 狗子号 v2 automatic ASW rockets (wpd 2026-12-07): reach = towed sonar, 4 per salvo
+AUTO_ROCKET_RANGE = 500.0      # px
+AUTO_ROCKET_COUNT = 4          # rockets per salvo: one on the predicted spot + 3 around it
+AUTO_ROCKET_SPREAD = 40.0      # px from the centre for the outer 3
+# anti-torpedo defence (wpd: 诱饵 + 反鱼雷, both). Torpedoes run straight but
+# their seekers can be decoyed; a ship hears an incoming torpedo within
+# max(TORPEDO_DETECT, its sonar range).
+DECOY_COOLDOWN = 10.0          # s between decoys
+DECOY_TRIGGER = 250.0          # px: a torpedo on a collision course this close -> decoy
+DECOY_OFFSET = 50.0            # px from the ship towards the torpedo
+DECOY_MIN = 40.0               # px: a torpedo closer than this is too late to decoy
+DECOY_RADIUS = 45.0            # px: torpedoes passing this close may take the decoy
+DECOY_P = 0.6                  # once per torpedo per decoy
+DECOY_LIFE = 20.0              # s
+ATT_COOLDOWN = 3.0             # s between launches
+ATT_RANGE = 150.0              # px: a torpedo on a collision course this close -> launch
+ATT_SPEED = 60.0               # px/s, homing
+ATT_P = 0.5                    # kill chance when it reaches the torpedo
+ATT_MAX_FLIGHT = 5.0           # s
+# skiff crews' light weapons (海盗快艇, automatic at the nearest enemy in sight)
+AK_RANGE = 80.0                # px: AK-47 bursts (mostly flavour)
+AK_DAMAGE = 1.0                # per burst (7.62 mm: armour halves it)
+AK_RELOAD = 0.5                # s
+AK_SPEED = 600.0               # px/s
+RPG_RANGE = 120.0              # px
+RPG_DAMAGE = 25.0
+RPG_RELOAD = 8.0               # s
+RPG_SPEED = 120.0              # px/s: slow (CIWS can shoot it down like a shell)
+RPG_STOCK = 3                  # rockets per skiff
+RPG_CALIBRE = 85.0             # mm: < armor_min_mm, so armour halves it
+# 狗子号 v2 heavy machine guns (automatic, vs skiffs / boarders)
+MG_RANGE = 200.0               # px
+MG_DAMAGE = 4.0                # per burst per mount (25 mm: armour halves it)
+MG_RELOAD = 0.15               # s (wpd 2026-12-07: was 0.3)
+MG_SPEED = 700.0               # px/s
+MG_PRIORITY_RANGE = 150.0      # px: skiffs / boarding ships this close come first
+MG_CALIBRE = 25.0
+# smoke screen (狗子号 v2, missile head 7): blocks radar / eye sight lines
+SMOKE_RADIUS = 80.0            # px
+SMOKE_TIME = 30.0              # s
+SMOKE_GAP = 5.0                # s: at least this between two screens of one ship
+
+# ---- sonar 声呐 --------------------------------------------------------------
+# An enemy torpedo is detected within max(TORPEDO_DETECT, own sonar_range);
+# the observation normalizes torpedo offsets by this fixed value.
+TORPEDO_OBS_NORM = 300.0       # px
 
 
 @dataclass(frozen=True)
@@ -188,6 +320,8 @@ class MatchConfig:
     reload_s_per_point: float = RELOAD_S_PER_POINT
     base_hp: float = BASE_HP
     hp_per_armor_pt: float = HP_PER_ARMOR_PT
+    armor_min_mm: float = ARMOR_MIN_MM
+    armor_factor: float = ARMOR_FACTOR
 
     radar_range: float = RADAR_RANGE
     visual_range: float = VISUAL_RANGE
@@ -205,6 +339,18 @@ class MatchConfig:
     approach_reward: float = APPROACH_REWARD
     engage_dist: float = ENGAGE_DIST
     shaping: bool = True  # False = pure win/lose terminal reward only
+    # damage shaping scale: "raw" = hit_reward_per_damage x HP (old default);
+    # "hp" = shaping_hp_scale x (dealt / enemy max HP - taken / own max HP), so a
+    # full kill is worth ~shaping_hp_scale whatever the hulls (10000 HP target
+    # ship, 600 HP sub) and big hulls no longer drown the win reward.
+    shaping_norm: str = "raw"
+    shaping_hp_scale: float = 10.0
+    # search shaping (opt-in, wpd: 没敌人时要会找): while no enemy is in sight,
+    # + search_reward for every map cell (SEARCH_GRID x SEARCH_GRID) entered
+    # for the first time this match, and - idle_penalty per tick spent nearly
+    # stopped (< 2 px/s)
+    search_reward: float = 0.0
+    idle_penalty: float = 0.0
     timeout_hp_win: bool = False  # False: only a sink wins, timeout = draw.
                                   # True: on timeout the higher HP ratio wins.
     action_repeat: int = 1  # env.step() repeats an action this many ticks (decision rate)
@@ -222,6 +368,7 @@ class MatchConfig:
     torpedo_cost: float = 0.0         # shaping: - this per torpedo launched (train: 0.3)
 
     missile_speed: float = MISSILE_SPEED
+    missile_min_range: float = MISSILE_MIN_RANGE
     missile_turn_rate: float = MISSILE_TURN_RATE
     missile_damage: float = MISSILE_DAMAGE
     missile_hit_pad: float = MISSILE_HIT_PAD
@@ -241,6 +388,104 @@ class MatchConfig:
     intercept_radius: float = INTERCEPT_RADIUS
     intercept_p: float = INTERCEPT_P
     missile_cost: float = 0.0         # shaping: - this per missile launched (train: 0.5)
+
+    dive_time: float = DIVE_TIME
+    nuke_prep: float = NUKE_PREP
+    nuke_radius: float = NUKE_RADIUS
+    nuke_kill_radius: float = NUKE_KILL_RADIUS
+    nuke_mode: str = NUKE_MODE
+    # submarines start the match already submerged (default since v1.1: a
+    # surfaced start let a battleship's opening big missiles (2 x 300) sink
+    # the 600 HP sub before its 5 s dive finished); False = v1 surfaced start
+    sub_start_submerged: bool = True
+    # multi-target salvos (wpd: 导弹锁定多个目标): with >= 2 locked enemies each
+    # rippled missile re-picks its target and the salvo stops once all are covered
+    salvo_retarget: bool = True
+    # fleet mode: shells, torpedoes and ASW charges also hit allies (True,
+    # realistic); False = they pass friendly hulls. (Nukes always hit all.)
+    friendly_fire: bool = True
+    nuke_damage: float = NUKE_DAMAGE
+    nuke_sub_factor: float = NUKE_SUB_FACTOR
+    ping_range: float = PING_RANGE
+    ping_heard: float = PING_HEARD
+    ping_reveal: float = PING_REVEAL
+    ping_cooldown: float = PING_COOLDOWN
+    dc_fuse: float = DC_FUSE
+    dc_radius: float = DC_RADIUS
+    dc_damage: float = DC_DAMAGE
+    dc_cooldown: float = DC_COOLDOWN
+    rocket_range: float = ROCKET_RANGE
+    rocket_speed: float = ROCKET_SPEED
+    rocket_radius: float = ROCKET_RADIUS
+    rocket_damage: float = ROCKET_DAMAGE
+    rocket_cooldown: float = ROCKET_COOLDOWN
+    auto_rocket_cooldown: float = AUTO_ROCKET_COOLDOWN
+    rocket_count: int = ROCKET_COUNT
+    sub_uw_salvo: int = SUB_UW_SALVO
+    rocket_spread: float = ROCKET_SPREAD
+    auto_rocket_range: float = AUTO_ROCKET_RANGE
+    auto_rocket_count: int = AUTO_ROCKET_COUNT
+    auto_rocket_spread: float = AUTO_ROCKET_SPREAD
+    decoy_cooldown: float = DECOY_COOLDOWN
+    decoy_trigger: float = DECOY_TRIGGER
+    decoy_offset: float = DECOY_OFFSET
+    decoy_min: float = DECOY_MIN
+    decoy_radius: float = DECOY_RADIUS
+    decoy_p: float = DECOY_P
+    decoy_life: float = DECOY_LIFE
+    att_cooldown: float = ATT_COOLDOWN
+    att_range: float = ATT_RANGE
+    att_speed: float = ATT_SPEED
+    att_p: float = ATT_P
+    att_max_flight: float = ATT_MAX_FLIGHT
+    ak_range: float = AK_RANGE
+    ak_damage: float = AK_DAMAGE
+    ak_reload: float = AK_RELOAD
+    ak_speed: float = AK_SPEED
+    rpg_range: float = RPG_RANGE
+    rpg_damage: float = RPG_DAMAGE
+    rpg_reload: float = RPG_RELOAD
+    rpg_speed: float = RPG_SPEED
+    rpg_stock: int = RPG_STOCK
+    rpg_calibre: float = RPG_CALIBRE
+    mg_range: float = MG_RANGE
+    mg_damage: float = MG_DAMAGE
+    mg_reload: float = MG_RELOAD
+    mg_speed: float = MG_SPEED
+    mg_priority_range: float = MG_PRIORITY_RANGE
+    mg_calibre: float = MG_CALIBRE
+    smoke_radius: float = SMOKE_RADIUS
+    smoke_time: float = SMOKE_TIME
+    smoke_gap: float = SMOKE_GAP
+
+    ciws_range: float = CIWS_RANGE
+    ciws_guard: float = CIWS_GUARD
+    ciws_p: float = CIWS_P
+    ciws_heavy_mm: float = CIWS_HEAVY_MM
+    ciws_cooldown: float = CIWS_COOLDOWN
+    ciws_surface_range: float = CIWS_SURFACE_RANGE
+    ciws_surface_damage: float = CIWS_SURFACE_DAMAGE
+    ciws_surface_speed: float = CIWS_SURFACE_SPEED
+    ciws_surface_spread: float = CIWS_SURFACE_SPREAD
+    ciws_surface_cooldown: float = CIWS_SURFACE_COOLDOWN
+
+    # ---- pirates (骷髅狗号) + gold freighter escort ---------------------
+    # wind: direction the wind blows TOWARD (rad, world frame); None = drawn
+    # per match (reset option ``wind`` / ``wind_cone`` can pin / bound it).
+    # Sailing ships' top speed follows a polar curve of the angle between
+    # their bow and the downwind direction (see ``sail_factor``).
+    wind_dir: Optional[float] = None
+    sail_full_deg: float = SAIL_FULL_DEG
+    sail_close_deg: float = SAIL_CLOSE_DEG
+    sail_nogo_deg: float = SAIL_NOGO_DEG
+    sail_close_frac: float = SAIL_CLOSE_FRAC
+    sail_nogo_frac: float = SAIL_NOGO_FRAC
+    # boarding: a boarding-capable ship within ``board_gap`` px (hull gap,
+    # centre distance minus two ship radii) of an enemy below
+    # ``board_hp_frac`` of its max HP for ``board_time`` s captures it
+    board_gap: float = BOARD_GAP
+    board_time: float = BOARD_TIME
+    board_hp_frac: float = BOARD_HP_FRAC
 
     islands: Tuple[Tuple[float, float, float], ...] = ()  # (x, y, radius)
     spawn_margin: float = 100.0
