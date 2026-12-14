@@ -849,9 +849,9 @@ SMUGGLER = ShipClass(
 # pirates' fortified harbour. A stationary structure (no engine, cannot
 # turn), 20000 HP of concrete and breakwater: shells and missiles do 70 %,
 # torpedoes nothing (it sits behind the breakwater). Defended by 10 MG nests
-# (12.7 mm, cfg MG rules) and 8 coastal guns (automatic, all-round, 900 px
-# so they out-range nothing but duel 狗子号's 800 px guns, 80 dmg / 6 s),
-# with a 1000 px coastal radar. It pours out skiffs (raid mode in the env).
+# (12.7 mm, cfg MG rules) and 8 coastal guns (automatic, all-round, 800 px:
+# the same reach as 狗子号's guns (wpd: was 900), 80 dmg / 6 s), with a
+# 1000 px coastal radar. It pours out skiffs (raid mode in the env).
 LAIR = ShipClass(
     name="lair",
     display_name="海盗老窝",
@@ -872,7 +872,7 @@ LAIR = ShipClass(
         shell_damage=80.0,
         reload_s=6.0,
         shell_speed=550.0,
-        max_range=900.0,
+        max_range=800.0,
         calibre_mm=203.0,
         effect_scale=1.0,
     ),
