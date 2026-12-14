@@ -1939,7 +1939,7 @@ def test_submarine_class_stats():
     assert st["max_hp"] == 600.0 and st["vls_cells"] == 40 and st["missile_damage"] == 100.0
     assert len(st["torpedo_tubes"]) == 16 and st["torpedo_tubes"][1] == 22.5
     assert st["submarine"] and not st["interceptors"] and st["nukes"] == 1
-    assert st["thrust_submerged"] == pytest.approx(knots_to_px(8.0) * cfg.drag)
+    assert st["thrust_submerged"] == pytest.approx(knots_to_px(15.0) * cfg.drag)
     assert st["radar_range"] == 700.0 and st["sonar_range"] == 400.0
 
 

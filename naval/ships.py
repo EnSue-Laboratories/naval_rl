@@ -612,7 +612,9 @@ SUBMARINE = ShipClass(
     en_name="Kitty",
     max_hp=600.0,
     top_speed_kn=25.0,            # surfaced
-    submerged_speed_kn=8.0,
+    # refit (wpd 2026-12-13 改装猫猫号): submerged 8 -> 15 kn (6 px/s), still
+    # below 狗子号's 22 kn top speed; set_refit(False) gives the old 8 kn
+    submerged_speed_kn=15.0,
     turn_rate=1.0,
     hull_half_len=26.0,           # teardrop hull
     hull_beam=7.0,
@@ -808,6 +810,7 @@ PRE_REFIT: Dict[str, ShipClass] = {
     "destroyer": dataclasses.replace(DESTROYER, ciws=1, mg_mounts=(), **_STOCK_GUNS),
     "supply": dataclasses.replace(SUPPLY, ciws=0, gun=dataclasses.replace(
         SUPPLY.gun, mounts=(16.0,)), **_STOCK_GUNS),
+    "submarine": dataclasses.replace(SUBMARINE, submerged_speed_kn=8.0),
 }
 
 
@@ -824,14 +827,15 @@ def set_agile_submarine(on: bool = True) -> None:
     Pair it with ``MatchConfig(dive_time=AGILE_SUB_DIVE_TIME)``."""
     SHIP_CLASSES["submarine"] = (dataclasses.replace(
         SUBMARINE, turn_rate=SUBMARINE.turn_rate * AGILE_SUB_TURN_MULT,
-        submerged_speed_kn=AGILE_SUB_SUBMERGED_KN) if on else SUBMARINE)
+        submerged_speed_kn=max(AGILE_SUB_SUBMERGED_KN, SUBMARINE.submerged_speed_kn))
+        if on else SUBMARINE)
 
 
 def set_refit(on: bool = True) -> None:
     """The 2026-12-13 refit (default: on) or the pre-refit classes in the
     registry (狗子号 8 MGs, 1 CIWS on 小狗子号 / 柯基号, 30 mm on 狗粮袋子号,
-    no Gatlings / Phalanx / IFF)."""
-    for c in (BATTLESHIP, CRUISER, DESTROYER, SUPPLY):
+    no Gatlings / Phalanx / IFF, 猫猫号 8 kn submerged)."""
+    for c in (BATTLESHIP, CRUISER, DESTROYER, SUPPLY, SUBMARINE):
         SHIP_CLASSES[c.name] = c if on else PRE_REFIT[c.name]
 
 

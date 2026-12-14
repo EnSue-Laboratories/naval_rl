@@ -209,16 +209,28 @@ def test_agile_submarine_opt_in():
     from naval import ships
     from naval.config import DIVE_TIME
     stock = ships.get_class("submarine")
-    assert stock.submerged_speed_kn == 8.0 and MatchConfig().dive_time == DIVE_TIME == 5.0
+    assert stock.submerged_speed_kn == 15.0 and MatchConfig().dive_time == DIVE_TIME == 5.0
     try:
         ships.set_agile_submarine(True)
         ag = ships.get_class("submarine")
         assert ag.turn_rate == pytest.approx(stock.turn_rate * 1.5)
-        assert ag.submerged_speed_kn == 12.0 and ag.top_speed_kn == stock.top_speed_kn
+        assert ag.submerged_speed_kn == 15.0 and ag.top_speed_kn == stock.top_speed_kn
         assert ships.AGILE_SUB_DIVE_TIME == 3.0
     finally:
         ships.set_agile_submarine(False)
     assert ships.get_class("submarine") is stock
+
+
+def test_submarine_refit_speed():
+    """改装猫猫号 (wpd 2026-12-13): submerged 15 kn by default, 8 kn pre-refit."""
+    from naval import ships
+    assert ships.get_class("submarine").submerged_speed_kn == 15.0
+    try:
+        ships.set_refit(False)
+        assert ships.get_class("submarine").submerged_speed_kn == 8.0
+    finally:
+        ships.set_refit(True)
+    assert ships.get_class("submarine").submerged_speed_kn == 15.0
 
 
 def test_far_sub_spawn_opt_in():
