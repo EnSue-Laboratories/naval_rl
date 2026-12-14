@@ -120,7 +120,12 @@ OBS_DIM_V10 = OBS_DIM_V9 + _DIM_SMUGGLE   # = 245 (before the 猫猫号 refit EM
 # left (appended; older checkpoints get zero weights via load_compatible,
 # fixed-245 wrappers pass ``obs[:OBS_DIM_V10]``)
 _DIM_EMP = 2
-OBS_DIM = OBS_DIM_V10 + _DIM_EMP      # = 247
+OBS_DIM_V11 = OBS_DIM_V10 + _DIM_EMP  # = 247 (before the aircraft carrier)
+# v12 (鹈鹕号 carrier 2026-12-13): own air wing as fractions (so 240 planes
+# do not blow up the obs) + enemy aircraft near (appended; zeros for every
+# other class; older checkpoints get zero weights via load_compatible)
+_DIM_AIR = 9
+OBS_DIM = OBS_DIM_V11 + _DIM_AIR      # = 256
 SEARCH_GRID = 8                       # map split into SEARCH_GRID^2 cells for search memory
 
 OBS_DOC = """\
@@ -217,6 +222,15 @@ index  dim  meaning (normalized, float32)
 244     leaks so far / max leaks
 245     v11 (猫猫号 refit): own EMP missiles left (0 / 1)               [0, 1]
 246     own EMP disable time left / emp_time (any class; 0 = not EMP'd) [0, 1]
+247     v12 (鹈鹕号 carrier): own ship carries an air wing             [0, 1]
+248     strike planes on deck and ready / air wing                   [0, 1]
+249     strike planes on deck rearming / air wing                    [0, 1]
+250     strike planes airborne / air wing                            [0, 1]
+251     strike planes lost / air wing                                [0, 1]
+252     own AEW plane airborne (full-map surface sight)              [0, 1]
+253     s until the next launch / plane_launch_s (0 = can launch)    [0, 1]
+254     enemy aircraft within own sight / 20 (any class)             [0, 1]
+255     nearest such aircraft: 1 - distance / 1000 (0 = none / far) [0, 1]
 """
 
 OBS_LOW = np.full(OBS_DIM, -3.0, dtype=np.float32)
@@ -301,6 +315,7 @@ OBS_HIGH[_SMG_BASE + 9] = 3.0                              # leaks / max (can pa
 _EMP_BASE = OBS_DIM_V10                                    # 245: EMP (refit sub)
 OBS_LOW[_EMP_BASE:OBS_DIM] = 0.0
 OBS_HIGH[_EMP_BASE:OBS_DIM] = 1.0
+_AIR_BASE = OBS_DIM_V11                                    # 247: carrier air wing
 for _k in range(FLEET_SLOTS):
     _b = _FLEET_BASE + _DIM_FLEET * _k
     OBS_LOW[_b:_b + 2] = 0.0
@@ -957,6 +972,25 @@ class NavalParallelEnv(ParallelEnv):
         o[_SUB_BASE + 7] = s.nuke_prep_t / max(s.nuke_prep, 1e-6)
         o[_EMP_BASE] = min(1.0, float(s.emp_left))
         o[_EMP_BASE + 1] = s.emp_t / max(cfg.emp_time, 1e-6)
+        # v12: carrier air wing (fractions) + enemy aircraft near (any class)
+        if s.air_wing > 0:
+            n = float(s.air_wing)
+            up = sum(1 for p in w.planes if p.owner == a and p.kind == "strike")
+            o[_AIR_BASE] = 1.0
+            o[_AIR_BASE + 1] = s.deck_ready / n
+            o[_AIR_BASE + 2] = len(s.rearm) / n
+            o[_AIR_BASE + 3] = up / n
+            o[_AIR_BASE + 4] = s.planes_lost / n
+            o[_AIR_BASE + 6] = s.launch_t / max(cfg.plane_launch_s, 1e-6)
+        o[_AIR_BASE + 5] = 1.0 if s.aew_up else 0.0
+        if w.planes:
+            sight = s.sight(cfg)
+            ds = [math.hypot(p.x - s.x, p.y - s.y) for p in w.planes
+                  if w.ships[p.owner].team != s.team]
+            ds = [d_ for d_ in ds if d_ <= sight]
+            if ds:
+                o[_AIR_BASE + 7] = min(1.0, len(ds) / 20.0)
+                o[_AIR_BASE + 8] = max(0.0, 1.0 - min(ds) / 1000.0)
         # anti-submarine warfare (柯基号's kit / a submarine hearing a ping)
         if s.asw:
             o[_ASW_BASE] = s.ping_cd / max(cfg.ping_cooldown, 1e-6)
@@ -1467,6 +1501,9 @@ class NavalParallelEnv(ParallelEnv):
                     ships[-1]["quiet"] = True
             if s.emp_t > 0.0:       # disabled by an EMP pulse: s left
                 ships[-1]["emp"] = round(s.emp_t, 2)
+            if s.air_wing or s.aew:  # carrier: deck ready / rearming, lost, AEW up
+                ships[-1]["air"] = [s.deck_ready, len(s.rearm), s.planes_lost,
+                                    int(s.aew_up), round(s.aew_t, 1), s.air_cmd]
             if s.bs is not None:    # broadsides: s until port / starboard are loaded
                 ships[-1]["bs"] = [round(t, 1) for t in s.bs_left]
             if s.boarding and s.board_t:   # boarding in progress: s alongside the prize
@@ -1498,7 +1535,13 @@ class NavalParallelEnv(ParallelEnv):
              "y": round(m.y, 2), "heading": round(m.heading, 4)}
             for m in w.missiles
         ]
+        # aircraft: [id, owner, kind (s strike / a AEW), x, y, heading, state
+        # (o out / h home / r orbit), missiles aboard]
+        planes = [[p.id, p.owner, p.kind[0], round(p.x, 1), round(p.y, 1),
+                   round(p.heading, 2), p.state[0] if p.state != "orbit" else "r", p.missiles]
+                  for p in w.planes]
         return {"i": i, "t": round(w.t, 3), "ships": ships, "shells": shells,
+                **({"planes": planes} if planes else {}),
                 "torpedoes": torpedoes, "missiles": missiles, "events": events,
                 "charges": [{"id": c.id, "owner": c.owner, "kind": c.kind,
                              "x": round(c.x, 2), "y": round(c.y, 2),

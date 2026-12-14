@@ -231,6 +231,47 @@ TORPEDO_SEEK_RANGE = 300.0     # px
 TORPEDO_SEEK_CONE_DEG = 30.0
 TORPEDO_SEEK_TURN = 0.25       # rad/s (turn circle ~120 px radius at 30 px/s)
 
+# ---- aircraft carrier 鹈鹕号 + 小鹈鹕 (wpd 2026-12-13) -------------------------
+# Planes are scripted entities (never driven by a policy): the carrier only
+# says strike / hold / recall / loadout. A strike plane (小鹈鹕) takes off
+# every PLANE_LAUNCH_S while striking, flies at PLANE_SPEED to its target,
+# releases PLANE_MISSILES ordinary anti-ship missiles (PLANE_MISSILE_DAMAGE
+# each, interceptable like any missile) at PLANE_STANDOFF px, flies home and
+# lands; on deck it rearms for PLANE_REARM_S. Fuel: PLANE_RANGE px per sortie
+# (it turns home early when the way back would not fit). A plane shot down,
+# out of fuel or whose carrier sank is gone for the match.
+PLANE_SPEED = 150.0            # px/s
+PLANE_TURN_RATE = 2.0          # rad/s (turn circle 75 px radius)
+PLANE_RANGE = 2000.0           # px flown per sortie, out and back
+PLANE_LAUNCH_S = 8.0           # s between two launches
+PLANE_REARM_S = 20.0           # s on deck after landing before it is ready again
+PLANE_MISSILES = 2             # anti-ship missiles per strike plane
+PLANE_MISSILE_DAMAGE = 150.0
+PLANE_STANDOFF = 450.0         # px from the target: release (outside Phalanx 300)
+PLANE_SIGHT = 600.0            # px: the plane's own radar keeps the target in view
+PLANE_LAND_R = 100.0           # px from the carrier: trapped on deck (> the plane's 75 px
+                               # turn radius, so pure pursuit cannot circle it forever)
+PLANE_BINGO_PAD = 120.0        # px of reserve fuel kept for the way home
+# anti-air (any ship with the weapon, against enemy aircraft): kill chance
+# per engagement. Phalanx: one spare mount per plane within its missile range
+# (300), cooldown ciws_cooldown. Gatlings: per burst cycle (mg reload x mult)
+# within mg range. Secondaries (152 mm flak): one salvo per reload within their
+# range when they have no ship to shoot. Interceptors (SAM mode): an enemy
+# plane within PLANE_SAM_RANGE gets an interceptor (same cooldown as against
+# missiles, missiles first) that kills it with intercept_p on reaching it.
+PLANE_CIWS_P = 0.3
+PLANE_MG_P = 0.02
+PLANE_FLAK_P = 0.15
+PLANE_SAM_RANGE = 400.0        # px (= the missile-defence intercept range)
+# AEW plane 预警机: one per carrier, airborne from the start, orbits the
+# carrier at AEW_ORBIT_R. While it is up the carrier sees every SURFACE ship
+# on the map (a satellite-like link; submerged subs still need sonar). Shot
+# down (same AA rules as a strike plane) -> radar only; a new one launches
+# AEW_RELAUNCH_S later.
+AEW_ORBIT_R = 150.0            # px
+AEW_SPEED = 100.0              # px/s
+AEW_RELAUNCH_S = 120.0         # s
+
 # ---- anti-submarine warfare 反潜 (柯基号 destroyer) ---------------------------
 # Active sonar PING: for PING_REVEAL s the pinging ship sees every submerged
 # submarine within PING_RANGE; but every submarine within PING_HEARD hears it
@@ -454,6 +495,24 @@ class MatchConfig:
     torpedo_seek_range: float = TORPEDO_SEEK_RANGE
     torpedo_seek_cone_deg: float = TORPEDO_SEEK_CONE_DEG
     torpedo_seek_turn: float = TORPEDO_SEEK_TURN
+    plane_speed: float = PLANE_SPEED
+    plane_turn_rate: float = PLANE_TURN_RATE
+    plane_range: float = PLANE_RANGE
+    plane_launch_s: float = PLANE_LAUNCH_S
+    plane_rearm_s: float = PLANE_REARM_S
+    plane_missiles: int = PLANE_MISSILES
+    plane_missile_damage: float = PLANE_MISSILE_DAMAGE
+    plane_standoff: float = PLANE_STANDOFF
+    plane_sight: float = PLANE_SIGHT
+    plane_land_r: float = PLANE_LAND_R
+    plane_bingo_pad: float = PLANE_BINGO_PAD
+    plane_ciws_p: float = PLANE_CIWS_P
+    plane_mg_p: float = PLANE_MG_P
+    plane_flak_p: float = PLANE_FLAK_P
+    plane_sam_range: float = PLANE_SAM_RANGE
+    aew_orbit_r: float = AEW_ORBIT_R
+    aew_speed: float = AEW_SPEED
+    aew_relaunch_s: float = AEW_RELAUNCH_S
     ping_range: float = PING_RANGE
     ping_heard: float = PING_HEARD
     ping_reveal: float = PING_REVEAL

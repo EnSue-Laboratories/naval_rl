@@ -170,6 +170,15 @@ def tick_sounds(tick: dict, small_gun: Iterable[str] = ()) -> List[str]:
         names.append("missile_launch")
     if "emp_detonation" in types:
         names += ["ping", "crackle"]       # EMP: an electric zap
+    # 鹈鹕号 carrier: catapult launches, AA against the 小鹈鹕, a pelican going down
+    if "plane_launch" in types or "aew_launch" in types or "sam_launch" in types:
+        names.append("missile_launch")
+    if any(e["type"] == "aa_fire" and e.get("weapon") in ("mg", "ciws") for e in evs):
+        names.append("ciws")
+    if any(e["type"] == "aa_fire" and e.get("weapon") == "flak" for e in evs):
+        names.append("gun_small")
+    if "plane_down" in types:
+        names.append("hit")
     if "ping" in types:
         names.append("ping")
     if "depth_charge_burst" in types or "asw_rocket_burst" in types:

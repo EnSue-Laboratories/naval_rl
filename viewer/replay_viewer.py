@@ -30,6 +30,7 @@ try:   # procedural sound effects (numpy); optional
     import sfx
 except Exception:   # pragma: no cover - numpy missing etc.
     sfx = None
+from pelican import deck_emblem, pelican_bike  # noqa: E402  (小鹈鹕 sprites)
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
@@ -88,6 +89,11 @@ EMP_BLUE = (90, 170, 255)
 SUB_HULL = (26, 28, 34)          # 猫猫号: black teardrop hull
 PIRATE_WOOD = (122, 80, 42)      # 骷髅狗号: tarred oak
 GOLD = (214, 172, 58)            # 金饭碗号: gold-painted hull
+PLANE_TRAIL_TICKS = 25   # carrier aircraft: team-colour contrail length
+PLANE_ICON_W = 26        # px: pelican-on-bike sprite width (fixed on screen, any map size)
+AA_TICKS = 4             # anti-air tracer / flak burst
+PLANE_DOWN_TICKS = 30    # a shot-down pelican: fireball, smoke, falling feathers
+DECK_GREY = (72, 76, 82)
 CJK_FONTS = "hiraginosansgb,stheiti,pingfangsc,notosanscjksc,wenquanyizenhei,arialunicodems"
 
 
@@ -177,6 +183,13 @@ class Viewer:
             for tp in tk.get("torpedoes", ()):
                 self.torp_hist.setdefault(tp["id"], []).append((i, tp["x"], tp["y"]))
         # missile / interceptor id -> [(tick, x, y)] for the smoke trails
+        self.cam = None          # (x0, y0) world offset of the view (None = whole map)
+        self.plane_icon_w = PLANE_ICON_W
+        # carrier aircraft id -> [(tick, x, y)] for the contrails
+        self.plane_hist = {}
+        for i, tk in enumerate(self.ticks):
+            for pl in tk.get("planes", ()):
+                self.plane_hist.setdefault(pl[0], []).append((i, pl[3], pl[4]))
         self.msl_hist = {}
         self.msl_kind = {}
         for i, tk in enumerate(self.ticks):
@@ -237,8 +250,11 @@ class Viewer:
         self._vi = vi
         t_now = vi * dt_cfg
 
-        def P(wx: float, wy: float):
-            return (wx * scale, WIN_H - wy * scale)  # world y-up -> screen y-down
+        cx0, cy0 = self.cam or (0.0, 0.0)
+        self._cam0 = (cx0, cy0)
+
+        def P(wx: float, wy: float):   # world y-up -> screen y-down (camera offset)
+            return ((wx - cx0) * scale, WIN_H - (wy - cy0) * scale)
 
         # screen shake from recent hits / sinks
         shake = 0.0
@@ -308,6 +324,7 @@ class Viewer:
         for s in tick["ships"]:
             self._draw_ship(world, fx, s, agents, P, scale, t_now)
         self._draw_events_over(fx, P, scale)
+        self._draw_air(fx, tick, P, scale)
         self._draw_nukes(fx, P, scale)
         self._draw_emps(fx, P, scale)
         world.blit(fx, (0, 0))          # (pygame.draw overwrites alpha: marks go on top)
@@ -336,8 +353,9 @@ class Viewer:
     def _draw_sea(self, surf, scale, t):
         surf.fill(SEA)
         size = float(self.cfg["map_size"])
+        cx0, cy0 = getattr(self, "_cam0", (0.0, 0.0))
         for x in range(0, int(size) + 1, 100):
-            sx, sy = x * scale, WIN_H - x * scale
+            sx, sy = (x - cx0) * scale, WIN_H - (x - cy0) * scale
             pygame.draw.line(surf, GRID, (sx, 0), (sx, WIN_H))
             pygame.draw.line(surf, GRID, (0, sy), (WIN_W, sy))
         # drifting wave glints (deterministic, keyed on time)
@@ -417,7 +435,7 @@ class Viewer:
         """Missiles: a small light body with a fading grey smoke trail;
         interceptors: thinner, white, with a short bright trail."""
         for m in tick.get("missiles", ()):
-            intc = m.get("kind") == "interceptor"
+            intc = m.get("kind") in ("interceptor", "sam")
             life = INT_TRAIL_TICKS if intc else MSL_TRAIL_TICKS
             hist = self.msl_hist.get(m["id"], ())
             pts = [(i, x, y) for i, x, y in hist if self.i - life <= i <= self.i]
@@ -845,6 +863,12 @@ class Viewer:
             local = [(L + 8, 0), (L + 2, B * 0.75), (L - 8, B), (-L + 2, B), (-L, B * 0.9),
                      (-L, -B * 0.9), (-L + 2, -B), (L - 8, -B), (L + 2, -B * 0.75)]
             color = tuple(int(0.6 * w_ + 0.4 * c) for w_, c in zip((70, 52, 40), color))
+        elif cls == "carrier":   # 鹈鹕号: long flat-top, flared flight deck, square stern
+            L = float(stats.get("draw_half_len") or stats.get("hull_half_len", 75.0))
+            B = float(stats.get("draw_beam") or stats.get("hull_beam", 20.0))
+            local = [(L + 6, B * 0.15), (L + 4, B * 0.55), (L - 10, B * 0.95), (-L * 0.1, B * 1.05),
+                     (-L, B), (-L - 2, B * 0.5), (-L - 2, -B * 0.6), (-L, -B * 0.85),
+                     (L - 6, -B * 0.85), (L + 6, -B * 0.4)]
         elif cls == "supply":   # boxy cargo hull: blunt bow, square stern
             L = float(stats.get("draw_half_len") or stats.get("hull_half_len", 27.0))
             B = float(stats.get("draw_beam") or stats.get("hull_beam", 11.0))
@@ -891,6 +915,8 @@ class Viewer:
             self._draw_pirate_deck(world, fx, s, color, W, L, B, tb, P, stats, t_now)
         elif cls == "freighter":
             self._draw_freighter_deck(world, s, color, W, L, B)
+        elif cls == "carrier":
+            self._draw_carrier_deck(world, s, color, W, L, B, P)
         elif cls == "smuggler":   # deck of stacked containers + bridge aft
             cols = [(200, 80, 60), (60, 120, 180), (210, 170, 60), (80, 150, 90)]
             for k, x0 in enumerate(range(int(L - 14), int(-L + 12), -11)):
@@ -1708,6 +1734,108 @@ class Viewer:
                               who, (WIN_W / 2, 122), (255, 230, 200), int(255 * (1 - f)))
                     return
 
+    def _draw_carrier_deck(self, world, s, color, W, L, B, P):
+        """鹈鹕号: grey flight deck inside the team-colour hull, angled
+        landing deck, bow catapult tracks, the island on the starboard
+        side, the pelican-on-bike deck emblem and parked planes (one dot
+        per ~10 ready on deck)."""
+        deck = [W(L + 2, B * 0.4), W(L - 10, B * 0.8), W(-L + 2, B * 0.82),
+                W(-L + 2, -B * 0.7), W(L - 4, -B * 0.7), W(L + 2, -B * 0.3)]
+        pygame.draw.polygon(world, DECK_GREY, deck)
+        ang = [W(-L + 4, B * 0.1), W(-L * 0.05, B * 0.95), W(L * 0.15, B * 0.6), W(-L + 14, -B * 0.4)]
+        pygame.draw.polygon(world, (84, 88, 95), ang)
+        pygame.draw.line(world, (235, 235, 210), W(-L + 8, -B * 0.1), W(L * 0.05, B * 0.75), 1)
+        for y_ in (B * 0.3, -B * 0.25):                 # bow catapults
+            pygame.draw.line(world, (225, 225, 230), W(L * 0.25, y_), W(L - 2, y_), 1)
+        for k in range(6):                                # centre line dashes
+            x0 = -L + 10 + k * (2 * L - 20) / 6
+            pygame.draw.line(world, (235, 235, 210), W(x0, 0), W(x0 + 5, 0), 1)
+        isl = [W(L * 0.15, -B * 0.62), W(-L * 0.12, -B * 0.62), W(-L * 0.12, -B * 0.98),
+               W(L * 0.15, -B * 0.98)]
+        pygame.draw.polygon(world, (190, 195, 200), isl)
+        pygame.draw.polygon(world, OUTLINE, isl, 1)
+        mx, my = W(0.0, -B * 0.8)
+        pygame.draw.circle(world, (60, 64, 70), (int(mx), int(my)), max(1, int(B * 0.12 * self._scale)))
+        ew = int(L * 0.7 * self._scale)
+        if ew >= 12:                                      # the deck emblem
+            img = deck_emblem(tuple(color), ew)
+            cx, cy = W(-L * 0.35, B * 0.05)
+            world.blit(img, (int(cx - img.get_width() / 2), int(cy - img.get_height() / 2)))
+        air = s.get("air")
+        if air:
+            n = min(12, (int(air[0]) + 9) // 10)
+            for k in range(n):                            # parked planes aft
+                px, py = W(-L + 8 + (k // 2) * 7, (B * 0.45) * (1 if k % 2 else -0.6))
+                pygame.draw.circle(world, (235, 238, 242), (int(px), int(py)), 2)
+
+    def _draw_air(self, fx, tick, P, scale):
+        """Carrier aircraft (scripted 小鹈鹕 + the AEW): team-colour contrails,
+        pelican-on-bike sprites (fixed size, facing the way they fly), the
+        AEW's rotodome + dashed link ring; anti-air tracers, flak bursts and
+        shot-down pelicans (fireball + falling feathers)."""
+        for j, k, ev, age in self._recent(PLANE_DOWN_TICKS):
+            typ = ev["type"]
+            if typ == "aa_fire" and age < AA_TICKS:
+                x0, y0 = P(ev["x"], ev["y"])
+                x1, y1 = P(ev["sx"], ev["sy"])
+                wpn = ev.get("weapon")
+                a = int(230 * (1 - age / AA_TICKS))
+                if wpn == "flak":
+                    r = _rng(j, k)
+                    for _ in range(4):
+                        ox, oy = (r.random() - 0.5) * 18, (r.random() - 0.5) * 18
+                        pygame.draw.circle(fx, (40, 40, 44, a), (int(x1 + ox), int(y1 + oy)),
+                                           int(3 + 3 * age))
+                    pygame.draw.circle(fx, (255, 200, 90, a), (int(x1), int(y1)), 3)
+                elif wpn in ("mg", "ciws"):
+                    col = (255, 160, 60) if wpn == "mg" else (255, 250, 210)
+                    r = _rng(j, k)
+                    for _ in range(2):
+                        ox, oy = (r.random() - 0.5) * 14, (r.random() - 0.5) * 14
+                        pygame.draw.line(fx, col + (a,), (x0, y0), (x1 + ox, y1 + oy), 1)
+            elif typ == "plane_down":
+                f = age / PLANE_DOWN_TICKS
+                x, y = P(ev["x"], ev["y"])
+                y += 18 * f                                    # falling
+                if age < 10:
+                    pygame.draw.circle(fx, (255, 140, 40, int(230 * (1 - age / 10))),
+                                       (int(x), int(y)), int(6 + 10 * age / 10))
+                    pygame.draw.circle(fx, (255, 240, 170, int(250 * (1 - age / 10))),
+                                       (int(x), int(y)), int(3 + 4 * age / 10))
+                pygame.draw.circle(fx, (70, 70, 72, int(150 * (1 - f))),
+                                   (int(x - 4 * f), int(y - 10 * f)), int(4 + 8 * f))
+                r = _rng(j, k)
+                for _ in range(7):                             # feathers
+                    ang, sp = r.random() * 6.283, 8 + r.random() * 22
+                    fx_, fy_ = x + math.cos(ang) * sp * f, y + math.sin(ang) * sp * f + 10 * f
+                    pygame.draw.line(fx, (245, 245, 250, int(230 * (1 - f))), (fx_, fy_),
+                                     (fx_ + 3, fy_ - 1), 1)
+            elif typ in ("plane_launch", "aew_launch") and age < 10:
+                x, y = P(ev["x"], ev["y"])
+                pygame.draw.circle(fx, (235, 240, 245, int(160 * (1 - age / 10))),
+                                   (int(x), int(y)), int(6 + 2 * age), 1)
+        planes = tick.get("planes") or ()
+        if not planes:
+            return
+        iw = self.plane_icon_w
+        for pl in planes:
+            pid, owner, kind, x, y, h = pl[0], pl[1], pl[2], pl[3], pl[4], pl[5]
+            col = self._col(owner, OUTLINE)
+            hist = self.plane_hist.get(pid, ())
+            pts = [(i, hx, hy) for i, hx, hy in hist if self.i - PLANE_TRAIL_TICKS <= i <= self.i]
+            for (i0, x0, y0), (i1, x1, y1) in zip(pts, pts[1:]):
+                a = int(150 * (1 - (self.i - i1) / PLANE_TRAIL_TICKS))
+                if a > 0:
+                    pygame.draw.line(fx, col + (a,), P(x0, y0), P(x1, y1), 2)
+            sx, sy = P(x, y)
+            if kind == "a":                                    # AEW: link ring
+                r = int(14 + 3 * math.sin(self._vi * 0.4))
+                pygame.draw.circle(fx, (150, 220, 255, 120), (int(sx), int(sy)), r, 1)
+            facing = 1 if math.cos(h) >= 0 else -1
+            spr = pelican_bike(tuple(col), int(iw * (1.25 if kind == "a" else 1.0)), facing,
+                               kind == "a", len(pl) > 7 and pl[7] > 0)
+            fx.blit(spr, (int(sx - spr.get_width() / 2), int(sy - spr.get_height() / 2)))
+
     def _draw_supply_deck(self, world, s, color, W, L, B, tb, P):
         """Cargo ship deck: crates amidships, bridge aft, one twin 30 mm
         mount on the foredeck (two short barrels on the turret bearing)."""
@@ -1935,6 +2063,13 @@ class Viewer:
                 cargo += (" PING" if pc <= 0 else f" PING {pc:.0f}s")
                 cargo += (" DC" if float(s.get("dc_cd", 0.0) or 0.0) <= 0 else " dc")
                 cargo += (" RKT" if rc <= 0 else f" RKT {rc:.0f}s")
+            air = s.get("air")
+            if air and not s["dead"]:                 # 鹈鹕号: air wing + AEW
+                up = sum(1 for pl in tick.get("planes") or () if pl[1] == s["agent"]
+                         and pl[2] == "s")
+                cargo += (f" AIR up {up} deck {air[0]}+{air[1]} lost {air[2]}"
+                          + (" AEW ON" if air[3] else " AEW LAUNCH" if air[4] <= 0
+                             else f" AEW OFF {air[4]:.0f}s"))
             if st_.get("satellite"):
                 cargo += " SAT"
             if st_.get("sonar_range"):

@@ -429,7 +429,7 @@ def test_damage_control_halves_fire_duration():
 
 def test_part_damage_effects_and_repair():
     from naval.env import OBS_DIM
-    assert OBS_DIM == 247
+    assert OBS_DIM == 256      # v12: + 9 carrier / aircraft features (v11 = 247)
     env = _world_env(450.0, fire_chance=0.0, detonation_chance=0.0)
     s0 = env._world.ships["ship_0"]
     hold = np.array([1, 1, 1, 0, 0])
@@ -525,7 +525,7 @@ def test_ship_class_registry():
     assert {"patrol", "supply"} <= set(SHIP_CLASSES)
     assert get_class(None).name == "patrol" and get_class("Supply").name == "supply"
     with pytest.raises(ValueError):
-        get_class("carrier")
+        get_class("zeppelin")      # (was "carrier": 鹈鹕号 exists since 2026-12-13)
     sup = get_class("supply")
     st = sup.stats(MatchConfig())
     assert st["max_hp"] == 300.0 and st["radar_range"] == 0.0 and st["barrels"] == 2

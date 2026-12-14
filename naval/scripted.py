@@ -889,10 +889,147 @@ def smuggler_captain(w, me: str, memo: dict) -> np.ndarray:
     return np.array([2, turn, 1] + [0] * (len(ACTION_SHAPE) - 3), dtype=np.int64)
 
 
+# ---------------------------------------------------------------------------
+# 鹈鹕号 (aircraft carrier) + a hunting 狗子号 to fight it
+# ---------------------------------------------------------------------------
+CARRIER_KITE = 1200.0          # px: hold this far from the nearest enemy (BB gun 800,
+                               # BB radar / missile lock 800; strike radius ~1243)
+CARRIER_TOO_CLOSE = 1100.0     # px: inside this, run
+CARRIER_MARGIN = 220.0         # px from the map edge
+
+
+def carrier_captain_env(env, me: str, memo: dict) -> np.ndarray:
+    """``carrier_captain`` inside ``env``, east-side mirroring pre-applied."""
+    return _mirror_inputs(env, me, carrier_captain(env._world, me, memo))
+
+
+def carrier_captain(w, me: str, memo: dict) -> np.ndarray:
+    """鹈鹕号's scripted captain (the planes fly themselves): strike orders
+    always on (the engine picks the target and launches 4 per 8 s), and
+    the hull kites — it holds CARRIER_KITE px (or 90 px inside the strike
+    radius, if that is shorter: 1150 px with the stock planes) from the nearest surface
+    enemy it knows of (AEW: all of them; else radar / last seen), sliding
+    round it along that circle when a map edge is in the way, and runs
+    straight away inside CARRIER_TOO_CLOSE. The turret (designator) points
+    at that enemy. Nothing known: steam for the map centre."""
+    s = w.ships[me]
+    cfg = w.cfg
+    m = cfg.map_size
+    n = len(ACTION_SHAPE)
+    foes = [(math.hypot(o.x - s.x, o.y - s.y), k, o) for k, o in w.ships.items()
+            if o.team != s.team and not o.dead and not o.submerged and w.can_see(me, k)]
+    if foes:
+        d, k, o = min(foes, key=lambda f: (f[0], f[1]))
+        memo["threat"] = (o.x, o.y)
+        memo["threat_t"] = w.t
+    th = memo.get("threat")
+    if th is None:
+        tx, ty = m / 2.0, m / 2.0
+        thr, turn = _steer(s, tx, ty, stop_r=200.0)
+        aim = s.heading
+    else:
+        ex, ey = th
+        d = math.hypot(s.x - ex, s.y - ey)
+        # inside the strike radius (planes launch only there), outside BB reach
+        kite = min(CARRIER_KITE, w.strike_radius() - 90.0)
+        close = kite - (CARRIER_KITE - CARRIER_TOO_CLOSE)
+        ang = math.atan2(s.y - ey, s.x - ex)          # bearing threat -> carrier
+        lo, hi = CARRIER_MARGIN, m - CARRIER_MARGIN
+        best = None
+        for k in range(0, 25):                         # +-180 deg in 7.5 deg steps
+            for sg in ((1,) if k == 0 else (1, -1)):
+                a = ang + sg * k * math.radians(7.5)
+                px, py = ex + kite * math.cos(a), ey + kite * math.sin(a)
+                if lo <= px <= hi and lo <= py <= hi:
+                    best = (px, py)
+                    break
+            if best is not None:
+                break
+        if best is None:                                # no room on the circle: centre
+            best = (min(max(s.x, lo), hi), min(max(s.y, lo), hi))
+        tx, ty = best
+        if d < close:
+            # run: away from the threat, bent towards the free point on the circle
+            ax, ay = s.x - ex, s.y - ey
+            an = math.hypot(ax, ay) or 1.0
+            tx = 0.5 * tx + 0.5 * (s.x + 400.0 * ax / an)
+            ty = 0.5 * ty + 0.5 * (s.y + 400.0 * ay / an)
+            tx, ty = min(max(tx, lo), hi), min(max(ty, lo), hi)
+        thr, turn = _steer(s, tx, ty, stop_r=40.0)
+        if d < close:
+            thr = 2
+        aim = math.atan2(ey - s.y, ex - s.x)
+    dt_ = _wrap(aim - s.turret)
+    tur = 0 if dt_ > 0.03 else (2 if dt_ < -0.03 else 1)
+    a = [thr, turn, tur, 0, 0, 0, 1] + [0] * (n - 7)    # missile head 1 = strike
+    return np.array(a[:n], dtype=np.int64)
+
+
+def bb_hunter_env(env, me: str, memo: dict) -> np.ndarray:
+    """``bb_hunter`` inside ``env``, east-side mirroring pre-applied."""
+    return _mirror_inputs(env, me, bb_hunter(env._world, me, memo))
+
+
+def bb_hunter(w, me: str, memo: dict) -> np.ndarray:
+    """A simple hunting 狗子号 (opt-in benchmark opponent; the registry's
+    scripted battleship still holds course): full ahead at the enemy it
+    sees (radar 800), turrets on it (the director aims inside 9 deg), main
+    guns when in range, 8-missile salvos when locked, torpedoes when a tube
+    bears inside 600 px. Out of contact: it backtracks enemy aircraft on
+    its radar (outbound planes came from their carrier, homebound ones fly
+    to it), else the last position seen, else sweeps the map."""
+    s = w.ships[me]
+    cfg = w.cfg
+    n = len(ACTION_SHAPE)
+    foes = [(math.hypot(o.x - s.x, o.y - s.y), k, o) for k, o in w.ships.items()
+            if o.team != s.team and not o.dead and w.can_see(me, k)]
+    contact = None
+    if foes:
+        d, k, o = min(foes, key=lambda f: (f[0], f[1]))
+        contact = (k, o, d)
+        memo["seen"] = (o.x, o.y)
+        tx, ty = o.x, o.y
+    else:
+        sight = s.sight(cfg)
+        pts = []
+        for p in getattr(w, "planes", ()):
+            if w.ships[p.owner].team == s.team or math.hypot(p.x - s.x, p.y - s.y) > sight:
+                continue
+            sg = -1.0 if p.state == "o" or p.state == "out" else 1.0
+            pts.append((p.x + sg * 700.0 * math.cos(p.heading),
+                        p.y + sg * 700.0 * math.sin(p.heading)))
+        if pts:
+            tx = sum(q[0] for q in pts) / len(pts)
+            ty = sum(q[1] for q in pts) / len(pts)
+            memo["seen"] = (tx, ty)
+        else:
+            tx, ty = search_target(w, me, memo)
+    want = math.atan2(ty - s.y, tx - s.x)
+    dh = _wrap(want - s.heading)
+    turn = 0 if dh > 0.05 else (2 if dh < -0.05 else 1)
+    dt_ = _wrap(want - s.turret)
+    tur = 0 if dt_ > 0.02 else (2 if dt_ < -0.02 else 1)
+    fire = launch = cmd = lv = 0
+    if contact is not None:
+        k, o, d = contact
+        lv = int(np.argmin([abs(r - d) for r in s.shell_ranges]))
+        if not o.submerged and d <= s.max_range and abs(dt_) < s.fire_control_arc:
+            fire = 1
+        if not o.submerged and d > cfg.missile_min_range:
+            cmd = 4                                    # medium salvo: 8 missiles
+        if d < 600.0:
+            kk, off = s.best_tube(cfg)
+            if kk >= 0 and off <= math.radians(cfg.torpedo_arc_deg):
+                launch = 1
+    a = [2, turn, tur, lv, fire, launch, cmd] + [0] * (n - 7)
+    return np.array(a[:n], dtype=np.int64)
+
+
 SCRIPTED_BY_CLASS = {"steam": steam_captain_env, "submarine": adaptive_sub_env,
                      "destroyer": asw_hunter_env, "supply": supply_captain_env,
                      "pirate": pirate_captain_env, "freighter": freighter_captain_env,
-                     "skiff": skiff_captain_env, "smuggler": smuggler_captain_env}
+                     "skiff": skiff_captain_env, "smuggler": smuggler_captain_env,
+                     "carrier": carrier_captain_env}
 
 
 def scripted_env(env, me: str, memo: dict) -> np.ndarray:

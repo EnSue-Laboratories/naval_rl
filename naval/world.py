@@ -163,6 +163,7 @@ class Missile:
     age: float = 0.0
     chased_by: int = 0        # missile: id of the interceptor assigned to it (0 = none)
     damage: float = 150.0     # missile: warhead damage (from the launcher's class)
+    src: str = ""             # "plane": released by a carrier's strike plane
 
     @property
     def vx(self) -> float:
@@ -181,6 +182,30 @@ class Missile:
         self.x += self.speed * math.cos(self.heading) * dt
         self.y += self.speed * math.sin(self.heading) * dt
         self.age += dt
+
+
+@dataclass
+class Plane:
+    """A carrier aircraft (scripted, never policy-driven): a strike plane
+    (``kind`` "strike", 小鹈鹕) or the AEW plane ("aew", 预警机). ``owner``
+    is the carrier. Strike states: "out" (to the target), "home" (back to
+    the carrier); the AEW is always "orbit"."""
+    id: int
+    owner: str
+    kind: str                 # "strike" | "aew"
+    x: float
+    y: float
+    heading: float
+    speed: float
+    state: str = "out"        # "out" | "home" | "orbit"
+    loadout: str = "antiship"
+    target: str = ""          # ship it is sent against
+    tx: float = 0.0           # where it is heading (last known target position)
+    ty: float = 0.0
+    missiles: int = 0
+    flown: float = 0.0        # px flown this sortie (fuel)
+    chased_by: int = 0        # id of an enemy interceptor (SAM) after it
+    phase: float = 0.0        # AEW: orbit angle
 
 
 def sail_factor(cfg, heading: float, wind: float) -> float:
@@ -233,7 +258,8 @@ class Ship:
         "mg_mounts", "mg_dmg", "mg_t", "mg_reload_mult", "mg_range_mult", "ciws_p_mult",
         "ciws_surface_mult", "ciws_surface_dmg_mult", "ciws_missile_p", "ciws_missile_range",
         "auto_iff",
-        "torpedo_iff", "_emp_speed", "uw_left", "decoys_left", "decoy_cd", "atts_left", "att_cd",
+        "torpedo_iff", "_emp_speed", "air_wing", "deck_ready", "rearm", "planes_lost", "air_cmd",
+        "air_loadout", "launch_t", "catapults", "aew", "aew_up", "aew_t", "air_target", "uw_left", "decoys_left", "decoy_cd", "atts_left", "att_cd",
     )
 
     def __init__(self, agent: str, stats: Dict, x: float, y: float, heading: float,
@@ -395,6 +421,24 @@ class Ship:
         self.ciws_missile_range = float(stats.get("ciws_missile_range", 300.0))
         self.auto_iff = bool(stats.get("auto_iff", False))
         self.torpedo_iff = bool(stats.get("torpedo_iff", False))
+        # aircraft carrier: strike planes in the air wing; ``deck`` holds the
+        # rearm time left of every plane on deck (0 = ready to launch); the
+        # rest are airborne (World.planes) or lost. ``air_cmd`` is the last
+        # air order (0 hold, 1 strike, 2 recall, 3 strike at the turret
+        # target); ``aew_up`` = the AEW plane is airborne (full-map sight);
+        # ``aew_t`` = s until a lost AEW is replaced
+        self.air_wing: int = int(stats.get("air_wing", 0))
+        self.deck_ready: int = self.air_wing      # on deck, armed, ready to launch
+        self.rearm: List[float] = []              # s left for each plane rearming on deck
+        self.planes_lost = 0
+        self.air_cmd = 0
+        self.air_loadout = "antiship"
+        self.launch_t = 0.0
+        self.catapults: int = max(1, int(stats.get("catapults", 1)))
+        self.aew: bool = bool(stats.get("aew", False))
+        self.aew_up = False
+        self.aew_t = 0.0
+        self.air_target = ""
 
     @property
     def has_vls(self) -> bool:
@@ -423,8 +467,8 @@ class Ship:
         a ship without radar, or under an EMP)."""
         if self.submarine and self.submerged:
             return self.sonar_range        # under water: sonar only
-        if self.satellite and not self.emp:
-            return math.hypot(cfg.map_size, cfg.map_size)
+        if (self.satellite or self.aew_up) and not self.emp:
+            return math.hypot(cfg.map_size, cfg.map_size)   # satellite / AEW link
         eyes = max(cfg.visual_range, self.telescope)
         if self.parts["radar"] > 0.0 or self.radar_range <= 0.0 or self.emp:
             return eyes
@@ -487,6 +531,8 @@ class World:
         self.torpedoes: List[Torpedo] = []
         self._torp_id = 0
         self.missiles: List[Missile] = []    # anti-ship missiles + interceptors
+        self.planes: List[Plane] = []        # carrier aircraft in the air
+        self._plane_id = 0
         self._missile_id = 0
         self._ciws_tried: Set[Tuple[str, int]] = set()   # (ship, missile id): Phalanx tries
         self.charges: List[Charge] = []      # depth charges + ASW rockets (反潜)
@@ -770,6 +816,9 @@ class World:
                 self._step_dive(a, s, fire == 1, s.range_level == RANGE_LEVELS - 1, dt, events)
                 if s.emp_left > 0 and s.range_level == RANGE_LEVELS - 2:
                     self._launch_emp(a, s, events)
+            if s.air_wing or s.aew:   # carrier: the "missile" input is the air order
+                self._carrier_order(s, fire_msl)
+                fire_msl = 0
             if s.asw:          # 反潜: the "missile" input drives the ASW kit
                 self._step_asw(a, s, fire_msl, dt, events)
             if s.alert_t > 0.0:
@@ -851,6 +900,8 @@ class World:
                         s.salvo_t = cfg.salvo_ripple
         self._step_smokes(dt)
         self._step_ciws(dt, events, dealt, taken, newly_dead)
+        if self.planes or any(s.air_wing or s.aew for s in self.ships.values()):
+            self._step_air(dt, events)
         self._step_charges(dt, events, dealt, taken, newly_dead)
         self._step_shells(dt, events, dealt, taken, newly_dead)
         self._step_anti_torpedo(dt, events)
@@ -869,6 +920,295 @@ class World:
                 "damage_taken": taken, "newly_dead": newly_dead}
 
     # ------------------------------------------------------------------
+    # aircraft carrier: orders, scripted planes, anti-air
+    # ------------------------------------------------------------------
+    AIR_HOLD, AIR_STRIKE, AIR_RECALL, AIR_STRIKE_AIM = 0, 1, 2, 3
+    AIR_LOADOUTS = {4: "antiship", 5: "asw", 6: "fighter"}
+
+    def _carrier_order(self, s: "Ship", cmd: int) -> None:
+        """The carrier's "missile" input: 0 hold (no new launches; planes in
+        the air finish their sortie), 1 strike (launch at the automatic
+        target), 2 recall (every strike plane turns home), 3 strike at the
+        enemy nearest the turret bearing (target choice), 4..6 select the
+        loadout of later launches (4 anti-ship; 5 / 6 anti-sub / fighter:
+        phase 2, anti-ship until then), 7 = hold."""
+        if cmd in self.AIR_LOADOUTS:
+            s.air_loadout = self.AIR_LOADOUTS[cmd]
+        elif cmd in (0, 1, 2, 3):
+            s.air_cmd = cmd
+        else:
+            s.air_cmd = 0
+
+    def strike_radius(self) -> float:
+        """How far from its carrier a target may be for a strike plane to
+        reach release range and still fly home on one tank."""
+        cfg = self.cfg
+        turn = math.pi * cfg.plane_speed / max(cfg.plane_turn_rate, 1e-6)   # the 180 deg turn
+        return (cfg.plane_range - cfg.plane_bingo_pad - turn) / 2.0 + cfg.plane_standoff - 30.0
+
+    def air_target(self, a: str, aim: bool = False) -> Optional[str]:
+        """Strike target for carrier ``a``: a live surface enemy it sees,
+        within strike radius. ``aim``: the one nearest the turret bearing;
+        else the nearest whose HP is not yet covered by the missiles already
+        on their way (planes with missiles + missiles in flight, x 0.3 for
+        what gets through), falling back to the nearest."""
+        s = self.ships[a]
+        cfg = self.cfg
+        reach = self.strike_radius()
+        cands = []
+        for t, ts in self.ships.items():
+            if ts.dead or ts.team == s.team or ts.submerged or not self.can_see(a, t):
+                continue
+            d = math.hypot(ts.x - s.x, ts.y - s.y)
+            if d <= reach:
+                cands.append((d, t, ts))
+        if not cands:
+            return None
+        if aim:
+            return min(cands, key=lambda c: (abs(_wrap(math.atan2(c[2].y - s.y, c[2].x - s.x)
+                                                       - s.turret)), c[0], c[1]))[1]
+        if len(cands) == 1:
+            return cands[0][1]
+        inbound: Dict[str, float] = {}
+        for p in self.planes:
+            if p.owner == a and p.kind == "strike" and p.missiles > 0:
+                inbound[p.target] = inbound.get(p.target, 0.0) + p.missiles
+        for m in self.missiles:
+            if m.kind == "missile" and m.owner == a:
+                inbound[m.target] = inbound.get(m.target, 0.0) + 1.0
+        dmg = cfg.plane_missile_damage * 0.3
+        return min(cands, key=lambda c: (c[2].hp - inbound.get(c[1], 0.0) * dmg <= 0.0,
+                                         c[0], c[1]))[1]
+
+    def _step_air(self, dt: float, events: List[dict]) -> None:
+        """Carriers rearm / launch, the AEW orbits, strike planes fly their
+        sorties (out -> release at standoff -> home -> land), then enemy
+        Phalanx / Gatlings / secondaries engage aircraft in range."""
+        cfg = self.cfg
+        for a, s in self.ships.items():
+            if not (s.air_wing or s.aew) or s.dead:
+                continue
+            if s.rearm:
+                left = [t - dt for t in s.rearm]
+                s.rearm = [t for t in left if t > 1e-6]
+                s.deck_ready += len(left) - len(s.rearm)
+            s.launch_t = max(0.0, s.launch_t - dt)
+            if s.aew and not s.aew_up:
+                s.aew_t = max(0.0, s.aew_t - dt)
+                if s.aew_t <= 0.0 and not s.emp:
+                    self._plane_id += 1
+                    p = Plane(self._plane_id, a, "aew", s.x, s.y, s.heading, cfg.aew_speed,
+                              state="orbit", phase=s.heading)
+                    self.planes.append(p)
+                    s.aew_up = True
+                    events.append({"type": "aew_launch", "agent": a, "plane": p.id,
+                                   "x": round(s.x, 1), "y": round(s.y, 1)})
+            if (s.air_cmd in (self.AIR_STRIKE, self.AIR_STRIKE_AIM) and s.deck_ready > 0
+                    and s.launch_t <= 0.0 and not s.emp):
+                tgt = self.air_target(a, aim=s.air_cmd == self.AIR_STRIKE_AIM)
+                if tgt is not None:
+                    ts = self.ships[tgt]
+                    n = min(s.catapults, s.deck_ready)
+                    ch, sh = math.cos(s.heading), math.sin(s.heading)
+                    ids = []
+                    for k in range(n):
+                        # catapults: two at the bow, two on the angled deck
+                        along = s.hull_half_len * (0.8 if k % 2 == 0 else 0.2)
+                        across = s.hull_beam * (0.35 if k < 2 else -0.35) * (1 if k % 2 else -1)
+                        x = s.x + ch * along - sh * across
+                        y = s.y + sh * along + ch * across
+                        self._plane_id += 1
+                        p = Plane(self._plane_id, a, "strike", x, y,
+                                  s.heading + (0.25 if k >= 2 else 0.0), cfg.plane_speed,
+                                  state="out", loadout="antiship", target=tgt,
+                                  tx=ts.x, ty=ts.y, missiles=int(cfg.plane_missiles))
+                        self.planes.append(p)
+                        ids.append(p.id)
+                    s.deck_ready -= n
+                    s.launch_t = cfg.plane_launch_s
+                    s.air_target = tgt
+                    events.append({"type": "plane_launch", "agent": a, "planes": ids,
+                                   "target": tgt, "x": round(s.x, 1), "y": round(s.y, 1)})
+        if not self.planes:
+            return
+        gone: Dict[int, str] = {}
+        for p in self.planes:
+            c = self.ships.get(p.owner)
+            if c is None or c.dead:
+                gone[p.id] = "carrier_sunk"
+                continue
+            if p.kind == "aew":
+                # orbit the carrier: chase a point running round it
+                p.phase += p.speed / max(cfg.aew_orbit_r, 1.0) * dt
+                gx = c.x + cfg.aew_orbit_r * math.cos(p.phase)
+                gy = c.y + cfg.aew_orbit_r * math.sin(p.phase)
+                self._fly(p, gx, gy, dt)
+                continue
+            if p.state == "out":
+                if c.air_cmd == self.AIR_RECALL:
+                    p.state = "home"
+                else:
+                    t = self.ships.get(p.target)
+                    if t is None or t.dead or t.submerged:
+                        nt = self.air_target(p.owner)
+                        if nt is None:
+                            p.state = "home"
+                        else:
+                            p.target, t = nt, self.ships[nt]
+                    if p.state == "out":
+                        d = math.hypot(t.x - p.x, t.y - p.y)
+                        tracked = d <= cfg.plane_sight or self.can_see(p.owner, p.target)
+                        if tracked:
+                            p.tx, p.ty = t.x, t.y
+                            if d <= cfg.plane_standoff:
+                                self._release(p, t, events)
+                                p.state = "home"
+                        elif math.hypot(p.tx - p.x, p.ty - p.y) < 30.0:
+                            p.state = "home"          # nothing where it was told to go
+                    if p.state == "out" and (p.flown + self._fuel_home(p, c)
+                                             + cfg.plane_bingo_pad >= cfg.plane_range):
+                        p.state = "home"              # bingo fuel
+                        events.append({"type": "plane_bingo", "agent": p.owner, "plane": p.id})
+            if p.state == "out":
+                self._fly(p, p.tx, p.ty, dt)
+            else:
+                self._fly(p, c.x, c.y, dt)
+                if math.hypot(c.x - p.x, c.y - p.y) <= cfg.plane_land_r:
+                    gone[p.id] = "landed"
+                    c.rearm.append(cfg.plane_rearm_s)
+                    events.append({"type": "plane_land", "agent": p.owner, "plane": p.id,
+                                   "x": round(p.x, 1), "y": round(p.y, 1)})
+                    continue
+            if p.flown >= cfg.plane_range:
+                gone[p.id] = "fuel"
+        for p in self.planes:
+            r = gone.get(p.id)
+            if r in ("carrier_sunk", "fuel"):
+                self._plane_lost(p, r, "", "", events)
+        if gone:
+            self.planes = [p for p in self.planes if p.id not in gone]
+        self._step_aa(dt, events)
+
+    def _fuel_home(self, p: "Plane", c: "Ship") -> float:
+        """px still to fly to land on carrier ``c``: the turn towards it (at
+        the plane's turn radius) plus the straight leg."""
+        off = abs(_wrap(math.atan2(c.y - p.y, c.x - p.x) - p.heading))
+        return math.hypot(c.x - p.x, c.y - p.y) + off * p.speed / max(self.cfg.plane_turn_rate,
+                                                                       1e-6)
+
+    def _fly(self, p: "Plane", tx: float, ty: float, dt: float) -> None:
+        want = math.atan2(ty - p.y, tx - p.x)
+        d = _wrap(want - p.heading)
+        lim = self.cfg.plane_turn_rate * dt
+        p.heading = _wrap(p.heading + max(-lim, min(lim, d)))
+        p.x += p.speed * math.cos(p.heading) * dt
+        p.y += p.speed * math.sin(p.heading) * dt
+        p.flown += p.speed * dt
+
+    def _release(self, p: "Plane", t: "Ship", events: List[dict]) -> None:
+        """A strike plane fires its anti-ship missiles at ``t`` (ordinary
+        missiles: interceptors and Phalanx can stop them)."""
+        cfg = self.cfg
+        n = p.missiles
+        base = math.atan2(t.y - p.y, t.x - p.x)
+        for k in range(n):
+            off = 0.0 if n == 1 else 0.2 * (k - (n - 1) / 2.0)
+            self._missile_id += 1
+            m = Missile(self._missile_id, p.owner, "missile", p.x, p.y, base + off,
+                        cfg.missile_speed, cfg.missile_turn_rate, cfg.missile_max_flight,
+                        target=p.target, damage=cfg.plane_missile_damage, src="plane")
+            self.missiles.append(m)
+            events.append({"type": "missile_launch", "agent": p.owner, "id": m.id,
+                           "target": p.target, "x": round(p.x, 2), "y": round(p.y, 2),
+                           "heading": round(m.heading, 4), "plane": p.id})
+        p.missiles = 0
+
+    def _plane_lost(self, p: "Plane", reason: str, by: str, weapon: str,
+                    events: List[dict]) -> None:
+        """Book-keeping for an aircraft gone for good (the caller removes it)."""
+        c = self.ships.get(p.owner)
+        if c is not None:
+            if p.kind == "aew":
+                c.aew_up = False
+                c.aew_t = self.cfg.aew_relaunch_s
+            else:
+                c.planes_lost += 1
+        ev = {"type": "plane_down" if reason == "shot" else "plane_lost", "agent": p.owner,
+              "plane": p.id, "kind": p.kind, "reason": reason,
+              "x": round(p.x, 1), "y": round(p.y, 1)}
+        if by:
+            ev["by"] = by
+            ev["weapon"] = weapon
+        events.append(ev)
+
+    def _step_aa(self, dt: float, events: List[dict]) -> None:
+        """Ships against enemy aircraft: Phalanx (one ready mount per plane
+        within its missile range), Gatlings (the nearest plane in range, a
+        per-burst-cycle kill chance), secondaries (flak, a salvo per reload
+        when no ship took it)."""
+        cfg = self.cfg
+        if not self.planes:
+            return
+        down: Dict[int, Tuple[str, str]] = {}
+        for a, s in self.ships.items():
+            if s.dead or s.emp or s.submerged:
+                continue
+            has_ciws = s.ciws_missile_p > 0.0 and s.ciws_left
+            has_mg = bool(s.mg_mounts)
+            has_sec = s.sec is not None
+            if not (has_ciws or has_mg or has_sec):
+                continue
+            reach = max(s.ciws_missile_range if has_ciws else 0.0,
+                        cfg.mg_range * s.mg_range_mult if has_mg else 0.0,
+                        float(s.sec["max_range"]) if has_sec else 0.0)
+            near = []
+            for p in self.planes:
+                if p.id in down or self.ships[p.owner].team == s.team:
+                    continue
+                d = math.hypot(p.x - s.x, p.y - s.y)
+                if d <= reach:
+                    near.append((d, p.id, p))
+            if not near:
+                continue
+            near.sort(key=lambda q: (q[0], q[1]))
+
+            def shoot(p, weapon, prob, d):
+                kill = self.rng.random() < prob
+                events.append({"type": "aa_fire", "agent": a, "weapon": weapon,
+                               "plane": p.id, "x": round(s.x, 1), "y": round(s.y, 1),
+                               "sx": round(p.x, 1), "sy": round(p.y, 1), "kill": kill})
+                if kill:
+                    down[p.id] = (a, weapon)
+            if has_ciws:
+                ready = [k for k, t in enumerate(s.ciws_left) if t <= 0.0]
+                for d, _, p in near:
+                    if not ready or d > s.ciws_missile_range:
+                        break
+                    if p.id in down:
+                        continue
+                    k = ready.pop(0)
+                    s.ciws_left[k] = cfg.ciws_cooldown
+                    shoot(p, "ciws", cfg.plane_ciws_p, d)
+            if has_mg:
+                rng_ = cfg.mg_range * s.mg_range_mult
+                tgt = next(((d, p) for d, _, p in near if d <= rng_ and p.id not in down), None)
+                if tgt is not None:
+                    cyc = max(1e-6, cfg.mg_reload * s.mg_reload_mult)
+                    prob = 1.0 - (1.0 - cfg.plane_mg_p) ** (dt / cyc)
+                    shoot(tgt[1], "mg", prob, tgt[0])
+            if has_sec and s.sec_reload_t >= s.sec["reload_s"] - 1e-9:
+                rng_ = float(s.sec["max_range"])
+                tgt = next(((d, p) for d, _, p in near if d <= rng_ and p.id not in down), None)
+                if tgt is not None:
+                    s.sec_reload_t = 0.0
+                    shoot(tgt[1], "flak", cfg.plane_flak_p, tgt[0])
+        if down:
+            for p in self.planes:
+                if p.id in down:
+                    by, wpn = down[p.id]
+                    self._plane_lost(p, "shot", by, wpn, events)
+            self.planes = [p for p in self.planes if p.id not in down]
+
     def _step_v2_head(self, a: str, s: "Ship", cmd: int, dt: float,
                       events: List[dict], emp: bool = False) -> None:
         """狗子号 v2 missile head extras: 6 = fire the big-missile pair (one
@@ -2005,6 +2345,33 @@ class World:
                 if cfg.intercept_cooldown > 0.0:
                     s.intercept_left = cfg.intercept_cooldown
                     break
+            # SAM mode: no missile to stop -> an interceptor at the nearest
+            # enemy aircraft in range that nobody chases yet
+            if self.planes and s.intercept_left <= 0.0 and not (
+                    (cfg.interceptor_stock > 0 or s.intercept_stock > 0)
+                    and s.interceptors_left <= 0):
+                prng = min(cfg.plane_sam_range, s.sight(cfg))
+                best, bd = None, prng
+                for p in self.planes:
+                    if p.chased_by or self.ships[p.owner].team == s.team:
+                        continue
+                    d = math.hypot(p.x - s.x, p.y - s.y)
+                    if d <= bd:
+                        best, bd = p, d
+                if best is not None:
+                    if cfg.interceptor_stock > 0 or s.intercept_stock > 0:
+                        s.interceptors_left -= 1
+                    self._missile_id += 1
+                    it = Missile(self._missile_id, a, "sam", s.x, s.y,
+                                 math.atan2(best.y - s.y, best.x - s.x), cfg.interceptor_speed,
+                                 cfg.interceptor_turn_rate, cfg.interceptor_max_flight,
+                                 target_id=best.id)
+                    best.chased_by = it.id
+                    self.missiles.append(it)
+                    events.append({"type": "sam_launch", "agent": a, "id": it.id,
+                                   "plane": best.id, "x": round(s.x, 2), "y": round(s.y, 2)})
+                    if cfg.intercept_cooldown > 0.0:
+                        s.intercept_left = cfg.intercept_cooldown
         if not self.missiles:
             return
         # 2) fly everything in sub-steps of <= 4 px
@@ -2013,6 +2380,8 @@ class World:
         h = dt / n
         gone: Set[int] = set()
         by_id = {m.id: m for m in self.missiles}
+        planes_by_id = {p.id: p for p in self.planes}
+        planes_down: Set[int] = set()
         for _ in range(n):
             for m in self.missiles:
                 if m.id in gone:
@@ -2054,6 +2423,28 @@ class World:
                         self._detonate_nuke(m, m.x, m.y, reason, events, dealt, taken,
                                             newly_dead)
                     continue
+                if m.kind == "sam":      # interceptor against an aircraft
+                    tp = planes_by_id.get(m.target_id)
+                    if tp is None or tp.id in planes_down:
+                        gone.add(m.id)
+                        continue
+                    m.steer(tp.x, tp.y, h)
+                    if math.hypot(tp.x - m.x, tp.y - m.y) <= cfg.intercept_radius + 4.0:
+                        gone.add(m.id)
+                        kill = self.rng.random() < cfg.intercept_p
+                        events.append({"type": "aa_fire", "agent": m.owner, "weapon": "sam",
+                                       "plane": tp.id, "x": round(m.x, 1), "y": round(m.y, 1),
+                                       "sx": round(tp.x, 1), "sy": round(tp.y, 1),
+                                       "kill": kill})
+                        if kill:
+                            planes_down.add(tp.id)
+                            self._plane_lost(tp, "shot", m.owner, "sam", events)
+                        else:
+                            tp.chased_by = 0
+                    elif m.age >= m.max_flight - 1e-9:
+                        gone.add(m.id)
+                        tp.chased_by = 0
+                    continue
                 if m.kind == "missile":
                     ts = self.ships.get(m.target)
                     if ts is None or ts.dead or ts.submerged:
@@ -2070,7 +2461,8 @@ class World:
                                         m.damage * self.ships[m.target].heavy_armor,
                                         cfg.missile_effect, m.x, m.y, events, dealt, taken,
                                         newly_dead, det_cap=cfg.missile_det_cap,
-                                        extra={"weapon": "missile"})
+                                        extra={"weapon": ("air_missile" if m.src == "plane"
+                                                          else "missile")})
                         continue
                     reason = None
                     if any(math.hypot(m.x - ix, m.y - iy) < ir
@@ -2118,6 +2510,11 @@ class World:
         for m in self.missiles:
             if m.chased_by and m.chased_by not in live:
                 m.chased_by = 0
+        for p in self.planes:
+            if p.chased_by and p.chased_by not in live:
+                p.chased_by = 0
+        if planes_down:
+            self.planes = [p for p in self.planes if p.id not in planes_down]
         self.missiles = [m for m in self.missiles if m.id not in gone]
 
     @staticmethod

@@ -9,7 +9,7 @@ import pytest
 
 from naval import ships
 from naval.config import MatchConfig
-from naval.env import OBS_DIM, OBS_DIM_V10, NavalParallelEnv, _EMP_BASE, _SUB_BASE
+from naval.env import OBS_DIM, OBS_DIM_V10, OBS_DIM_V11, NavalParallelEnv, _EMP_BASE, _SUB_BASE
 from naval.world import Decoy, Torpedo
 
 HOLD = np.array([1, 1, 1, 0, 0, 0, 0])
@@ -147,7 +147,7 @@ def test_emp_launch_rules_one_per_match_surfaced_and_locked():
     w = env._world
     s = w.ships["ship_0"]
     obs, *_ = _step(env)
-    assert obs["ship_0"].shape == (OBS_DIM,) and OBS_DIM == OBS_DIM_V10 + 2 == 247
+    assert obs["ship_0"].shape == (OBS_DIM,) and OBS_DIM_V11 == OBS_DIM_V10 + 2 == 247
     assert obs["ship_0"][_EMP_BASE] == 1.0 and obs["ship_1"][_EMP_BASE] == 0.0
     _step(env, a0=EMP)
     assert s.emp_left == 0 and [m for m in w.missiles if m.kind == "emp"]

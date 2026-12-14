@@ -225,6 +225,11 @@ class ShipClass:
     sail: bool = False
     broadside: Optional[BroadsideSpec] = None
     boarding: bool = False
+    # aircraft carrier (鹈鹕号, wpd 2026-12-13): strike planes in the air wing
+    # (scripted 小鹈鹕, cfg.plane_*) and an AEW plane (预警机, cfg.aew_*)
+    air_wing: int = 0
+    catapults: int = 1            # strike planes launched together every cfg.plane_launch_s
+    aew: bool = False
 
     def stats(self, cfg: MatchConfig, loadout: Optional[Loadout] = None) -> Dict:
         """Flat stats dict for ``world.Ship`` (``loadout`` needed iff
@@ -350,6 +355,9 @@ class ShipClass:
             "asw": bool(self.asw),
             "sail": bool(self.sail),
             "boarding": bool(self.boarding),
+            "air_wing": int(self.air_wing),
+            "catapults": int(self.catapults),
+            "aew": bool(self.aew),
             "broadside": (None if self.broadside is None else {
                 "cannons": self.broadside.cannons,
                 "shell_damage": self.broadside.shell_damage,
@@ -819,11 +827,47 @@ SMUGGLER = ShipClass(
     mg_damage=1.0,                # ... self-defence only (the warship MGs do 4)
 )
 
+# 鹈鹕号 (Pelican, aircraft carrier; spec OK'd by wpd 2026-12-13): a big,
+# clumsy flat-top with no main gun and no VLS. It fights with its air wing:
+# 240 小鹈鹕 strike planes (4 catapults) (2 anti-ship missiles each, cfg.plane_*) and one AEW
+# plane that gives it full-map sight of surface ships while it is up. Weak
+# self-defence: 4 Phalanx + 8 Gatlings (the refit machinery), decoys.
+CARRIER = ShipClass(
+    name="carrier",
+    display_name="鹈鹕号",
+    en_name="Pelican",
+    max_hp=1800.0,
+    top_speed_kn=30.0,
+    turn_rate=0.5,                # clumsy
+    hull_half_len=75.0,           # longer than 狗子号 (60)
+    hull_beam=20.0,
+    draw_half_len=75.0,
+    draw_beam=20.0,
+    gun=GunSpec(name="none", mounts=(), reload_s=1e9, max_range=1.0, turret_rate=0.5),
+    radar_range=900.0,
+    ciws=4,                       # 4 Phalanx (refit numbers)
+    ciws_p_mult=1.6,
+    ciws_surface_mult=1.5,
+    ciws_surface_dmg_mult=10.0 / 6.0,
+    ciws_missile_p=0.3,
+    auto_iff=True,
+    mg_mounts=((62.0, 17.0), (25.0, 20.0), (-15.0, 20.0), (-55.0, 18.0),
+               (62.0, -17.0), (25.0, -20.0), (-15.0, -20.0), (-55.0, -18.0)),
+    mg_damage=6.0,
+    mg_reload_mult=0.08 / 0.15,
+    mg_range_mult=1.25,
+    sonar_range=300.0,            # hull sonar: hears torpedoes within 300 px
+    decoys=6,
+    air_wing=240,                 # wpd 2026-12-13: 240 小鹈鹕 (draft said 24)
+    catapults=4,                  # 4 per 8 s: the whole wing is up in 8 min
+    aew=True,
+)
+
 #: registry: class name -> ShipClass
 SHIP_CLASSES: Dict[str, ShipClass] = {c.name: c for c in (PATROL, SUPPLY, CRUISER,
                                                           BATTLESHIP, TARGET, STEAM, SUBMARINE,
                                                           DESTROYER, PIRATE, FREIGHTER, SKIFF,
-                                                          SMUGGLER)}
+                                                          SMUGGLER, CARRIER)}
 DEFAULT_CLASS = "patrol"
 PRE_REFIT: Dict[str, ShipClass] = {
     "battleship": dataclasses.replace(BATTLESHIP, mg_mounts=V2_MG_MOUNTS, **_STOCK_GUNS),
