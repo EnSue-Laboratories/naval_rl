@@ -1117,11 +1117,15 @@ class World:
                            "x": round(s.x, 2), "y": round(s.y, 2)})
 
     def _launch_emp(self, a: str, s: "Ship", events: List[dict]) -> None:
-        """Refit 猫猫号's EMP missile (range level 3): surfaced, a lock, not
-        EMP'd herself; no preparation. It flies like a missile at the lock
-        target (see ``_step_missiles`` / ``_detonate_emp``)."""
+        """Refit 猫猫号's EMP missile (range level 3): surfaced, surfacing or
+        steady under water (wpd 2026-12-13: 水下也能发, 它不怕水), a lock
+        (sonar contact when submerged), not EMP'd herself; no preparation.
+        It flies like a missile at the lock target (see ``_step_missiles`` /
+        ``_detonate_emp``)."""
         cfg = self.cfg
-        if not s.surfaced_steady or s.emp or s.emp_left <= 0:
+        rising = not s.submerged and s.dive_dir == -1
+        steady_uw = s.submerged and s.dive_t <= 0.0
+        if not (s.surfaced_steady or rising or steady_uw) or s.emp or s.emp_left <= 0:
             return
         tgt = self.lock_target(a)
         if tgt is None:

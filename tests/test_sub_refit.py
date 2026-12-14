@@ -155,7 +155,13 @@ def test_emp_launch_rules_one_per_match_surfaced_and_locked():
     n = len(w.missiles)
     _step(env, a0=EMP)                                      # only one per match
     assert len(w.missiles) == n
-    # submerged: no EMP launch
+    # submerged (wpd: 水下也能发): launches on a sonar contact
+    env = _env("target", gap=350.0, submerged={"ship_0": True})
+    _step(env, a0=np.array([1, 1, 1, 3, 1, 0, 0]))
+    w2 = env._world
+    assert w2.ships["ship_0"].submerged and w2.ships["ship_0"].emp_left == 0
+    assert [m for m in w2.missiles if m.kind == "emp"]
+    # submerged but no sonar contact: nothing
     env = _env("target", gap=500.0, submerged={"ship_0": True})
     _step(env, a0=np.array([1, 1, 1, 3, 1, 0, 0]))
     assert env._world.ships["ship_0"].emp_left == 1 and not env._world.missiles

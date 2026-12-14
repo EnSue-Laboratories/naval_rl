@@ -410,6 +410,8 @@ HUNT_LAUNCH = 480.0    # homing torpedoes from here in
 # so it cannot see / lock her while she surfaces (5 s); outside the 300 px
 # EMP pulse, inside her 700 px surfaced radar
 COMBO_BAND = (320.0, 690.0)
+# EMP fired from under water: outside its own 300 px pulse, inside sonar contact
+EMP_UW_BAND = (320.0, 400.0)
 
 
 def refit_hunter(w, me: str, memo: dict) -> np.ndarray:
@@ -448,8 +450,11 @@ def refit_hunter(w, me: str, memo: dict) -> np.ndarray:
     combo = memo.get("combo")
     level, dive, thr = 0, 1, 1
     # ---- EMP + nuke combo -----------------------------------------------------
-    if (combo is None and contact and s.emp_left > 0 and s.nukes_left > 0
-            and e.parts["radar"] > 2.0 * cfg.dive_time + 4.0 and not e.satellite
+    blind = e.parts["radar"] > 2.0 * cfg.dive_time + 4.0 and not e.satellite
+    dark = e.emp_t > 0.0          # our under-water EMP got through: 15 s of no
+    #                               radar / guns / interceptors -> surface + nuke
+    if (combo is None and contact and s.nukes_left > 0
+            and ((s.emp_left > 0 and blind) or dark)
             and COMBO_BAND[0] <= d <= COMBO_BAND[1]):
         combo = memo["combo"] = "up"
         memo["combo_hp"] = s.hp
@@ -491,6 +496,13 @@ def refit_hunter(w, me: str, memo: dict) -> np.ndarray:
         if combo in ("up", "nuke"):
             return np.array([thr, turn, tur, level, 0, 0, 0] + [0] * (n - 7), dtype=np.int64)
         dive = 1
+    # ---- EMP from under water (wpd: 水下也能发) ----------------------------------
+    # fire it from outside the 300 px pulse; once it lands the combo above
+    # surfaces and nukes while the enemy is dark
+    emp_lvl = 0
+    if (contact and s.emp_left > 0 and s.submerged and s.dive_t <= 0.0
+            and EMP_UW_BAND[0] <= d <= EMP_UW_BAND[1]):
+        emp_lvl = 3
     # ---- quiet stalking ---------------------------------------------------------
     if d < HUNT_NEAR:                                         # open the range, quietly
         tx, ty = s.x + 150.0 * math.cos(away), s.y + 150.0 * math.sin(away)
@@ -504,7 +516,8 @@ def refit_hunter(w, me: str, memo: dict) -> np.ndarray:
     thr = quiet_throttle(s, cfg.drag) if thr == 2 else min(thr, 1)
     launch = 1 if (contact and d < HUNT_LAUNCH and abs(dt_) < 0.2
                    and lane_clear(w, me, s.turret, target=en)) else 0
-    return np.array([thr, turn, tur, 0, dive, launch, 0] + [0] * (n - 7), dtype=np.int64)
+    return np.array([thr, turn, tur, emp_lvl, dive, launch, 0] + [0] * (n - 7),
+                    dtype=np.int64)
 
 
 def supply_captain_env(env, me: str, memo: dict) -> np.ndarray:
