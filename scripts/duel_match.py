@@ -74,6 +74,8 @@ def load_side(spec, ship_class, rng):
 
 def make_env(record=False, replays_dir="replays/duel"):
     ships_mod.set_refit(True)
+    if os.environ.get("DUEL_SUB_PREREFIT") == "1":   # --sub-prerefit: the old 猫猫号 rules
+        ships_mod.SHIP_CLASSES["submarine"] = ships_mod.PRE_REFIT["submarine"]
     cfg = dataclasses.replace(MatchConfig(), shaping=False, action_repeat=1,
                               timeout_s=TIMEOUT_S, timeout_hp_win=False)
     return NavalParallelEnv(cfg, record_replays=record, replays_dir=replays_dir)
@@ -104,7 +106,7 @@ def play(job):
                 w = ev.get("weapon") or ev.get("battery") or "main_guns"
                 dmg[ev["by"]][w] += float(ev["damage"])
             elif t in ("torpedo_launch", "missile_launch", "nuke_launch", "nuke_detonation",
-                       "nuke_abort", "dive", "surface", "smoke", "decoy", "asw_rocket",
+                       "nuke_abort", "emp_launch", "emp_detonation", "torpedo_hit", "dive", "surface", "smoke", "decoy", "asw_rocket",
                        "depth_charge") and ev.get("agent") in cnt:
                 cnt[ev["agent"]][t] += 1
         return _orig(events)
@@ -164,7 +166,12 @@ def main():
     ap.add_argument("--json", default=None)
     ap.add_argument("--record", default=None, metavar="DIR", help="write replays here")
     ap.add_argument("--names", default=None, metavar="SUB,BB", help="ship names in replays")
+    ap.add_argument("--sub-prerefit", action="store_true",
+                    help="猫猫号 without its 2026-12-13 refit (8 kn submerged, no quiet "
+                         "running / EMP, 15 s nuke, straight torpedoes); 狗子号 stays refit")
     args = ap.parse_args()
+    if args.sub_prerefit:
+        os.environ["DUEL_SUB_PREREFIT"] = "1"
     swaps = (False,) if args.no_swap else (False, True)
     names = tuple(args.names.split(",")) if args.names else None
     jobs = [(args.sub, args.bb, args.seed_base + k, s, bool(args.record), args.record, names)

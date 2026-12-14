@@ -5,7 +5,7 @@ import numpy as np
 import torch
 from torch import nn
 
-from naval.env import ACTION_SHAPE, OBS_DIM
+from naval.env import ACTION_SHAPE, OBS_DIM_V10 as OBS_DIM   # trained on the 245-dim obs
 
 MODEL = Path(__file__).resolve().parent.parent / "models" / "claude_bb" / "policy.pt"
 
@@ -30,7 +30,7 @@ class Duelist:
 
     def act(self, obs):
         with torch.no_grad():
-            h = self.net.trunk(torch.as_tensor(np.asarray(obs, np.float32))[None])
+            h = self.net.trunk(torch.as_tensor(np.asarray(obs, np.float32)[:OBS_DIM])[None])
             out = []
             for head in self.net.policy_heads:
                 p = torch.softmax(head(h)[0].double(), -1).numpy()

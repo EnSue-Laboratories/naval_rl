@@ -124,3 +124,22 @@ astra_sub vs BB iter70 14-0-2; both BBs 16-0 vs sub iter40 and vs the
 scripted sub. Both wrappers passed the section 3 check (raw-column
 selection + step counter -> MLP -> argmax / sampling). Details:
 `duel/results/`, training code `duel/claude/`, `duel/astra/`.
+
+## 7. Rerun after the 猫猫号 refit (2026-12-13, no training)
+
+Refit sub (default; `scripts/duel_match.py --sub-prerefit` = old sub): 15 kn
+submerged, quiet running (<= 7.5 kn: enemy sonar x0.6, 狗子号 500 -> 300 px),
+8 s nuke countdown, 1 EMP missile, torpedoes 30 px/s + homing. Scripted sub
+(`naval.scripted.refit_hunter` vs missile ships), seeds 80000-80007 x swap:
+
+| Battleship | before (sub W-D-L) | after |
+|---|---|---|
+| `claude_bb` (trained under old rules) | 0-0-16 | 3-0-13 |
+| `astra_bb` (trained under old rules) | 0-0-16 | 3-0-13 |
+| `battleship_iter_0070.pt` | 0-0-16 | 15-1-0 |
+| scripted (holds course, automatic weapons only) | 0-0-16 | 16-0-0 |
+
+The obs grew 245 -> 247 (EMP); `duelists/claude_*.py` now feed `obs[:245]`.
+The EMP was never fired at a battleship in these matches: surfacing (5 s)
+near an alert 狗子号 is fatal, so the scripted sub only plays EMP + nuke
+when the enemy's radar is knocked out.

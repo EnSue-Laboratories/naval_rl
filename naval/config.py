@@ -202,6 +202,31 @@ NUKE_KILL_RADIUS = 150.0       # px: 100 % max HP inside
 NUKE_RADIUS = 400.0            # px: 0 % at the edge
 NUKE_DAMAGE = 800.0            # "abs" mode only
 NUKE_SUB_FACTOR = 0.5
+# 猫猫号 refit (wpd 2026-12-13). Quiet running: a submerged sub at or below
+# its class quiet_kn is heard by enemy sonar only within QUIET_SONAR_MULT of
+# that sonar's range (狗子号 500 -> 300 px; active pings unchanged).
+QUIET_SONAR_MULT = 0.6
+# EMP missile (1 per match on the refit sub, range level 3, surfaced + lock,
+# no prep): flies like a missile; interceptors and Phalanx kill it with
+# EMP_INTERCEPT_P per attempt and a shot-down EMP is gone (no pulse). Where it
+# ends (hit, lost target, island, spent) it pulses: every ship within
+# EMP_RADIUS (friend, foe, the launcher) is disabled for EMP_TIME s
+# (EMP_SUB_TIME if submerged): radar / satellite off (eyes only), no gun /
+# secondary / MG / CIWS / Phalanx / missile / interceptor / ASW-rocket /
+# nuke / EMP launches (a salvo or nuke countdown in progress is cut off),
+# top speed x EMP_SPEED_MULT. No damage. Sonar, torpedoes, decoys and
+# anti-torpedo torpedoes keep working.
+EMP_RADIUS = 300.0             # px
+EMP_TIME = 15.0                # s
+EMP_SUB_TIME = 7.0             # s for a ship submerged at the pulse
+EMP_INTERCEPT_P = 0.7          # per interceptor / Phalanx attempt
+EMP_SPEED_MULT = 0.5
+# homing torpedoes (refit sub): each tick the seeker picks the nearest enemy
+# hull or enemy decoy within TORPEDO_SEEK_RANGE and +-TORPEDO_SEEK_CONE_DEG of
+# the torpedo's heading and turns towards it at <= TORPEDO_SEEK_TURN rad/s
+TORPEDO_SEEK_RANGE = 300.0     # px
+TORPEDO_SEEK_CONE_DEG = 30.0
+TORPEDO_SEEK_TURN = 0.25       # rad/s (turn circle ~120 px radius at 30 px/s)
 
 # ---- anti-submarine warfare 反潜 (柯基号 destroyer) ---------------------------
 # Active sonar PING: for PING_REVEAL s the pinging ship sees every submerged
@@ -415,6 +440,15 @@ class MatchConfig:
     friendly_fire: bool = True
     nuke_damage: float = NUKE_DAMAGE
     nuke_sub_factor: float = NUKE_SUB_FACTOR
+    quiet_sonar_mult: float = QUIET_SONAR_MULT
+    emp_radius: float = EMP_RADIUS
+    emp_time: float = EMP_TIME
+    emp_sub_time: float = EMP_SUB_TIME
+    emp_intercept_p: float = EMP_INTERCEPT_P
+    emp_speed_mult: float = EMP_SPEED_MULT
+    torpedo_seek_range: float = TORPEDO_SEEK_RANGE
+    torpedo_seek_cone_deg: float = TORPEDO_SEEK_CONE_DEG
+    torpedo_seek_turn: float = TORPEDO_SEEK_TURN
     ping_range: float = PING_RANGE
     ping_heard: float = PING_HEARD
     ping_reveal: float = PING_REVEAL

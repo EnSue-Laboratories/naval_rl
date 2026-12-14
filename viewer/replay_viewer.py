@@ -83,6 +83,8 @@ SONAR_COLOR = (140, 200, 255)
 PING_TICKS = 18          # active-sonar ping ring animation
 RADAR_RING = (70, 150, 195)     # radar range ring: brighter than the sweep
 NUKE_TICKS = 90        # nuclear blast: flash, shock ring, mushroom cloud
+EMP_TICKS = 40         # EMP pulse: blue / white expanding rings + crackle
+EMP_BLUE = (90, 170, 255)
 SUB_HULL = (26, 28, 34)          # 猫猫号: black teardrop hull
 PIRATE_WOOD = (122, 80, 42)      # 骷髅狗号: tarred oak
 GOLD = (214, 172, 58)            # 金饭碗号: gold-painted hull
@@ -243,10 +245,10 @@ class Viewer:
         for j in range(max(0, self.i - SHAKE_TICKS), self.i + 1):
             for ev in self.ticks[j]["events"]:
                 if ev["type"] in ("hit", "sink", "detonation", "torpedo_hit", "missile_hit",
-                                  "nuke_detonation"):
+                                  "nuke_detonation", "emp_detonation"):
                     k = {"hit": 0.45, "sink": 1.0, "detonation": 1.8,
                          "torpedo_hit": 1.4, "missile_hit": 1.3,
-                         "nuke_detonation": 4.0}[ev["type"]]
+                         "nuke_detonation": 4.0, "emp_detonation": 1.2}[ev["type"]]
                     shake = max(shake, k * (1 - (vi - j) / SHAKE_TICKS))
         world = self._world_surf
         if world is None or world.get_size() != surf.get_size():
@@ -307,6 +309,12 @@ class Viewer:
             self._draw_ship(world, fx, s, agents, P, scale, t_now)
         self._draw_events_over(fx, P, scale)
         self._draw_nukes(fx, P, scale)
+        self._draw_emps(fx, P, scale)
+        world.blit(fx, (0, 0))          # (pygame.draw overwrites alpha: marks go on top)
+        fx.fill((0, 0, 0, 0))
+        for s in tick["ships"]:         # EMP-disabled ships: crackling ring + time left
+            if float(s.get("emp", 0.0) or 0.0) > 0.0 and not s["dead"]:
+                self._draw_emp_mark(fx, s, P, scale, t_now)
         self._draw_smokes(fx, tick, P, scale, t_now)
         world.blit(fx, (0, 0))
         self._draw_damage_numbers(world, P)
@@ -439,11 +447,19 @@ class Viewer:
             ch, sh = math.cos(h), math.sin(h)
             x, y = m["x"], m["y"]
             nuke = m.get("kind") == "nuke"
-            L, B = (6.0, 0.9) if intc else ((14.0, 3.0) if nuke else (9.0, 1.8))
+            emp = m.get("kind") == "emp"
+            L, B = (6.0, 0.9) if intc else ((14.0, 3.0) if (nuke or emp) else (9.0, 1.8))
             body = [P(x + lx * ch - ly * sh, y + lx * sh + ly * ch)
                     for lx, ly in ((L, 0), (L - 2.5, B), (-L, B), (-L, -B), (L - 2.5, -B))]
-            col = (255, 255, 255) if intc else ((250, 215, 40) if nuke else MISSILE_BODY)
+            col = (255, 255, 255) if intc else ((250, 215, 40) if nuke else
+                                                 (EMP_BLUE if emp else MISSILE_BODY))
             pygame.draw.polygon(fx, col + (255,), body)
+            if emp:                    # EMP: white outline + a flickering blue halo
+                pygame.draw.polygon(fx, (235, 245, 255, 255), body, 1)
+                cx_, cy_ = P(x, y)
+                pul = 0.5 + 0.5 * math.sin(self._vi * 0.9)
+                pygame.draw.circle(fx, EMP_BLUE + (int(90 + 90 * pul),), (int(cx_), int(cy_)),
+                                   int(10 + 4 * pul), 2)
             if nuke:
                 pygame.draw.polygon(fx, (20, 20, 20, 255), body, 1)
                 _trefoil(fx, (int(P(x, y)[0]), int(P(x, y)[1])), 3, (20, 20, 20, 255))
@@ -1131,6 +1147,60 @@ class Viewer:
                                        (int(cx), int(cy)), int(cap * 0.45))
                 pygame.draw.circle(fx, (255, 170, 90, int(150 * (1 - f))),
                                    (int(x), int(y - rise)), int(cap * 0.5))
+
+    def _draw_emps(self, fx, P, scale):
+        """EMP pulse: a white flash, blue / white rings racing out to the
+        pulse radius, and lightning crackle inside it."""
+        for j in range(max(0, self.i - EMP_TICKS), self.i + 1):
+            for ev in self.ticks[j]["events"]:
+                if ev["type"] != "emp_detonation":
+                    continue
+                age = self._vi - j
+                if age > EMP_TICKS:
+                    continue
+                f = age / EMP_TICKS
+                x, y = P(ev["x"], ev["y"])
+                R = float(ev.get("radius", 300.0)) * scale
+                if age < 4:
+                    pygame.draw.circle(fx, (235, 245, 255, 200 - 45 * age), (int(x), int(y)),
+                                       int(R * 0.25 * (1 + age)))
+                for k, (col, w_) in enumerate((((255, 255, 255), 3), (EMP_BLUE, 4),
+                                               ((170, 220, 255), 2))):
+                    rr = min(1.0, max(0.0, (age - 4 * k) / 16.0))
+                    if rr <= 0.0:
+                        continue
+                    pygame.draw.circle(fx, col + (int(230 * (1 - f)),), (int(x), int(y)),
+                                       max(2, int(R * rr)), w_)
+                pygame.draw.circle(fx, EMP_BLUE + (int(45 * (1 - f)),), (int(x), int(y)),
+                                   int(R * min(1.0, age / 16.0)))
+                r = _rng(ev.get("id", 0), age // 2)       # lightning crackle
+                for n in range(6):
+                    a0 = r.random() * 6.283
+                    pts = [(x, y)]
+                    for q in range(1, 5):
+                        rad = R * min(1.0, age / 16.0) * q / 4
+                        a0 += (r.random() - 0.5) * 0.6
+                        pts.append((x + math.cos(a0) * rad, y + math.sin(a0) * rad))
+                    pygame.draw.lines(fx, (220, 240, 255, int(200 * (1 - f))), False, pts, 1)
+
+    def _draw_emp_mark(self, fx, s, P, scale, t_now):
+        """A ship disabled by an EMP: a crackling blue ring around it, little
+        sparks, and "EMP 12s" under the hull."""
+        x, y = P(s["x"], s["y"])
+        agents = self.replay.get("agents", {})
+        L = float(agents.get(s["agent"], {}).get("stats", {}).get("draw_half_len", 20.0))
+        rr = int(L * scale + 12)
+        pul = 0.5 + 0.5 * math.sin(t_now * 10)
+        pygame.draw.circle(fx, EMP_BLUE + (int(110 + 100 * pul),), (int(x), int(y)), rr, 2)
+        r = _rng(self._vi // 2, sum(map(ord, s["agent"])))
+        for _ in range(5):
+            a = r.random() * 6.283
+            px, py = x + math.cos(a) * rr, y + math.sin(a) * rr
+            qx, qy = px + (r.random() - 0.5) * 10, py + (r.random() - 0.5) * 10
+            pygame.draw.line(fx, (230, 245, 255, 230), (px, py), (qx, qy), 1)
+        self._fonts()
+        _text(fx, self._small, f"EMP {float(s['emp']):.0f}s", (x, y + rr + 8),
+              (150, 200, 255))
 
     def _nuke_alert(self, tick) -> bool:
         return (any(float(s.get("nuke_prep", 0.0) or 0.0) > 0 for s in tick["ships"])
@@ -1853,6 +1923,12 @@ class Viewer:
                           " SURFACING" if s.get("dive_dir") == -1 else " SURFACE")
                 if s.get("nukes"):
                     cargo += " NUKE x1"
+                if s.get("emps"):
+                    cargo += " EMP x1"
+                if s.get("quiet"):
+                    cargo += " QUIET"
+            if float(s.get("emp", 0.0) or 0.0) > 0.0 and not s["dead"]:
+                cargo += f" EMP'D {float(s['emp']):.0f}s"
             if st_.get("asw") and not s["dead"]:      # 柯基号's ASW kit
                 pc = float(s.get("ping_cd", 0.0) or 0.0)
                 rc = float(s.get("rocket_cd", 0.0) or 0.0)

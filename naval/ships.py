@@ -208,6 +208,15 @@ class ShipClass:
     submarine: bool = False
     submerged_speed_kn: Optional[float] = None
     nukes: int = 0
+    # 猫猫号 refit (wpd 2026-12-13): quiet running (submerged at or below
+    # quiet_kn, enemy sonar hears it only within cfg.quiet_sonar_mult of its
+    # range; 0 = never quiet), nuke preparation time (None: cfg.nuke_prep),
+    # EMP missiles per match, torpedo speed multiplier and homing torpedoes
+    quiet_kn: float = 0.0
+    nuke_prep: Optional[float] = None
+    emp_missiles: int = 0
+    torpedo_speed_mult: float = 1.0
+    torpedo_homing: bool = False
     # anti-submarine kit (柯基号): active sonar ping, depth charges, ASW
     # rockets — driven by the "missile" input (1 ping, 2 depth charge, 3 rocket)
     asw: bool = False
@@ -332,6 +341,12 @@ class ShipClass:
             "thrust_submerged": (knots_to_px(self.submerged_speed_kn) * drag
                                  if self.submerged_speed_kn is not None else st["thrust"]),
             "nukes": int(self.nukes),
+            "quiet_speed": knots_to_px(self.quiet_kn),
+            "nuke_prep": (float(self.nuke_prep) if self.nuke_prep is not None
+                          else float(cfg.nuke_prep)),
+            "emp_missiles": int(self.emp_missiles),
+            "torpedo_speed_mult": float(self.torpedo_speed_mult),
+            "torpedo_homing": bool(self.torpedo_homing),
             "asw": bool(self.asw),
             "sail": bool(self.sail),
             "boarding": bool(self.boarding),
@@ -634,6 +649,12 @@ SUBMARINE = ShipClass(
     uw_missiles=8,                # wpd: submerged launches per match (2 per salvo)
     decoys=6,                     # wpd 2026-12-07: 猫猫也可以反鱼雷
     atts=8,
+    # refit (wpd 2026-12-13 改装猫猫号, items 2-5; set_refit(False) undoes all):
+    quiet_kn=7.5,                 # quiet running at <= half the 15 kn submerged top speed
+    nuke_prep=8.0,                # nuke countdown 15 -> 8 s
+    emp_missiles=1,               # one EMP missile (range level 3, surfaced + lock)
+    torpedo_speed_mult=1.5,       # her torpedoes run 20 -> 30 px/s ...
+    torpedo_homing=True,          # ... and home gently (cfg.torpedo_seek_*)
 )
 
 # 柯基号 (anti-submarine destroyer, wpd: 做个专门反潜的驱逐舰): fast, thin-
@@ -810,7 +831,9 @@ PRE_REFIT: Dict[str, ShipClass] = {
     "destroyer": dataclasses.replace(DESTROYER, ciws=1, mg_mounts=(), **_STOCK_GUNS),
     "supply": dataclasses.replace(SUPPLY, ciws=0, gun=dataclasses.replace(
         SUPPLY.gun, mounts=(16.0,)), **_STOCK_GUNS),
-    "submarine": dataclasses.replace(SUBMARINE, submerged_speed_kn=8.0),
+    "submarine": dataclasses.replace(SUBMARINE, submerged_speed_kn=8.0, quiet_kn=0.0,
+                                     nuke_prep=None, emp_missiles=0, torpedo_speed_mult=1.0,
+                                     torpedo_homing=False),
 }
 
 
@@ -834,7 +857,8 @@ def set_agile_submarine(on: bool = True) -> None:
 def set_refit(on: bool = True) -> None:
     """The 2026-12-13 refit (default: on) or the pre-refit classes in the
     registry (狗子号 8 MGs, 1 CIWS on 小狗子号 / 柯基号, 30 mm on 狗粮袋子号,
-    no Gatlings / Phalanx / IFF, 猫猫号 8 kn submerged)."""
+    no Gatlings / Phalanx / IFF; 猫猫号 8 kn submerged, no quiet running,
+    15 s nuke countdown (cfg), no EMP, straight 20 px/s torpedoes)."""
     for c in (BATTLESHIP, CRUISER, DESTROYER, SUPPLY, SUBMARINE):
         SHIP_CLASSES[c.name] = c if on else PRE_REFIT[c.name]
 

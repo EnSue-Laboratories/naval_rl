@@ -102,7 +102,7 @@ def torpedo_sub(w, me: str, memo: dict) -> np.ndarray:
     d = math.hypot(e.x - s.x, e.y - s.y)
     if not e.dead and w.can_see(me, en):
         memo["seen"] = (e.x, e.y)
-        t = d / max(w.cfg.torpedo_speed, 1e-6)
+        t = d / max(w.cfg.torpedo_speed * s.torp_speed_mult, 1e-6)
         tx, ty = e.x + e.vx * t, e.y + e.vy * t
         contact = True
     else:
@@ -302,18 +302,27 @@ def adaptive_sub(w, me: str, memo: dict) -> np.ndarray:
     e = w.ships[en]
     cfg = w.cfg
     n = len(ACTION_SHAPE)
+    if s.torp_homing and "guess" not in memo:     # refit: start towards the far side
+        memo["guess"] = True                      # (where a duel enemy spawns)
+        memo.setdefault("seen", (cfg.map_size - s.x, s.y))
     contact = (not e.dead) and w.can_see(me, en)
     if contact:
         memo["cls"] = e.ship_class
         memo["missile_foe"] = missile_ship(e)
         memo["seen"] = (e.x, e.y)
     if not contact:
+        if s.torp_homing and memo.get("combo") in ("up", "nuke"):
+            return refit_hunter(w, me, memo)          # mid-combo: keep at it
         tx, ty = search_target(w, me, memo)
         thr, turn = _steer(s, tx, ty, stop_r=10.0)
         dive = 1 if memo.get("missile_foe", True) else 0
-        return np.array([2, turn, 1, 0, dive] + [0] * (n - 5), dtype=np.int64)
+        # refit: search quietly under water (heard only within 300 px)
+        thr = quiet_throttle(s, w.cfg.drag) if (s.torp_homing and dive) else 2
+        return np.array([thr, turn, 1, 0, dive] + [0] * (n - 5), dtype=np.int64)
     known = [o for k, o in w.ships.items()
              if o.team != s.team and not o.dead and w.can_see(me, k)]
+    if any(missile_ship(o) for o in known) and s.torp_homing:
+        return refit_hunter(w, me, memo)          # 猫猫号 refit: quiet stalker + EMP / nuke
     if any(missile_ship(o) for o in known):
         a = torpedo_sub(w, me, memo)
         if a is not None:
@@ -359,14 +368,143 @@ def adaptive_sub(w, me: str, memo: dict) -> np.ndarray:
     dt_ = (want - s.turret + math.pi) % (2 * math.pi) - math.pi
     tur = 0 if dt_ > 0.03 else (2 if dt_ < -0.03 else 1)
     msl = 0
+    level = 0
     if s.surfaced_steady:
         need = max(1, int(math.ceil(max(e.hp, 1.0) / max(s.missile_damage, 1.0))) + 1)
         opts = list(cfg.salvo_options)
         k = next((i for i, o in enumerate(opts) if o >= need), len(opts) - 1)
         msl = k + 1
+        # refit: EMP first at a target with point defence, the salvo once
+        # its interceptors / Phalanx are down (or the EMP was shot down)
+        guard = ((e.has_vls and e.interceptors) or e.point_defense
+                 or e.ciws_missile_p > 0.0)
+        if s.emp_left > 0 and guard and 320.0 <= d <= s.radar_range:
+            level, msl = 3, 0
+            memo["emp_t"] = w.t
+        elif (memo.get("emp_t") is not None and e.emp_t <= 0.0
+              and w.t - memo["emp_t"] < 6.0
+              and any(m.kind == "emp" and m.owner == me for m in w.missiles)):
+            msl = 0                                   # EMP still in the air: wait
     launch = 1 if (d < 600.0 and abs(dt_) < 0.2
                    and lane_clear(w, me, s.turret, target=en)) else 0
-    return np.array([thr, turn, tur, 0, 0, launch, msl] + [0] * (n - 7), dtype=np.int64)
+    return np.array([thr, turn, tur, level, 0, launch, msl] + [0] * (n - 7), dtype=np.int64)
+
+
+def quiet_throttle(s, drag: float, hold: float = 0.5) -> int:
+    """Hold the speed just under the quiet-running limit: ahead only if a
+    ``hold`` s burst of full thrust stays under it, else coast (reverse if
+    already over it)."""
+    spd = math.hypot(s.vx, s.vy)
+    if spd > 0.98 * s.quiet_speed:
+        return 0
+    top = s.thrust_now() / max(drag, 1e-6)
+    nxt = top + (spd - top) * math.exp(-drag * hold)
+    return 2 if nxt <= 0.95 * s.quiet_speed else 1
+
+
+# refit 猫猫号 vs a radar + missile ship (狗子号 / 小狗子号): numbers in px
+HUNT_NEAR = 330.0      # keep outside the enemy's quiet-running sonar reach (500 x 0.6)
+HUNT_FAR = 430.0       # ... and inside her own 400 px sonar + a bit (re-acquire)
+HUNT_LAUNCH = 480.0    # homing torpedoes from here in
+# EMP + nuke combo window: the enemy's radar is knocked out (part damage),
+# so it cannot see / lock her while she surfaces (5 s); outside the 300 px
+# EMP pulse, inside her 700 px surfaced radar
+COMBO_BAND = (320.0, 690.0)
+
+
+def refit_hunter(w, me: str, memo: dict) -> np.ndarray:
+    """Refit 猫猫号 against a radar + missile ship. Default: a QUIET stalker
+    (submerged at <= 7.5 kn, heard only within 300 px by 狗子号's 500 px
+    sonar): hold 330-430 px from the enemy (backing off quietly when it
+    closes) and fire homing torpedoes from 480 px.
+    Surfacing next to an alert 狗子号 is suicide (5 s switch: 152 mm
+    secondaries out to 600 px and missiles sink her before the EMP is
+    away), so the EMP-nuke combo waits for a blind enemy: once per match,
+    when a torpedo has knocked out its radar (and it has no satellite) and
+    it is 320-690 px away, she surfaces, fires the EMP (it shuts down the
+    interceptors / Phalanx / guns / missiles and keeps the radar dark for
+    15 s), starts the 8 s nuke countdown, launches, then dives. If the EMP
+    is shot down she still finishes the nuke (a shot-down nuke goes off
+    where it is hit, ~40-60 % of 狗子号's HP) unless she loses half her HP,
+    then dives."""
+    s = w.ships[me]
+    cfg = w.cfg
+    n = len(ACTION_SHAPE)
+    en = w.nearest_enemy(me)
+    e = w.ships[en]
+    contact = (not e.dead) and w.can_see(me, en)
+    if contact:
+        memo["seen"] = (e.x, e.y)
+    ex, ey = (e.x, e.y) if contact else memo.get("seen", (e.x, e.y))
+    d = math.hypot(ex - s.x, ey - s.y)
+    tsp = max(cfg.torpedo_speed * s.torp_speed_mult, 1e-6)
+    lead = d / tsp
+    lx, ly = (ex + e.vx * lead, ey + e.vy * lead) if contact else (ex, ey)
+    want_t = math.atan2(ly - s.y, lx - s.x)
+    dt_ = (want_t - s.turret + math.pi) % (2 * math.pi) - math.pi
+    tur = 0 if dt_ > 0.03 else (2 if dt_ < -0.03 else 1)
+    away = math.atan2(s.y - ey, s.x - ex)
+    m = cfg.map_size
+    combo = memo.get("combo")
+    level, dive, thr = 0, 1, 1
+    # ---- EMP + nuke combo -----------------------------------------------------
+    if (combo is None and contact and s.emp_left > 0 and s.nukes_left > 0
+            and e.parts["radar"] > 2.0 * cfg.dive_time + 4.0 and not e.satellite
+            and COMBO_BAND[0] <= d <= COMBO_BAND[1]):
+        combo = memo["combo"] = "up"
+        memo["combo_hp"] = s.hp
+    if combo in ("up", "nuke"):
+        dive = 0
+        hp_drop = memo.get("combo_hp", s.hp) - s.hp
+        if s.surfaced_steady and combo == "up":
+            if s.emp_left > 0:
+                level = 3                                     # EMP key
+            elif s.nuke_prep_t <= 0.0 and s.nukes_left > 0:
+                level = 4                                     # start the countdown
+                if not memo.get("nuke_t"):
+                    memo["nuke_t"] = w.t
+                if w.t - memo["nuke_t"] > 0.3 and s.nuke_prep_t <= 0.0:
+                    combo = memo["combo"] = "done"            # lost the lock / aborted
+            if s.nuke_prep_t > 0.0:
+                level = 4
+                combo = memo["combo"] = "nuke"
+        if combo == "nuke":
+            level = 4 if s.nuke_prep_t > 0.0 else 0
+            if s.nukes_left == 0 or s.nuke_prep_t <= 0.0:
+                combo = memo["combo"] = "done"                # launched (or aborted)
+        if hp_drop > 0.5 * s.max_hp and combo != "done":
+            combo = memo["combo"] = "done"                    # too hot: dive
+        emp_gone = (s.emp_left == 0 and e.emp_t <= 0.0
+                    and not any(m.kind == "emp" and m.owner == me for m in w.missiles))
+        left = s.nuke_prep_t if s.nuke_prep_t > 0.0 else s.nuke_prep
+        if (combo in ("up", "nuke") and emp_gone
+                and e.parts["radar"] < left + 1.0):
+            combo = memo["combo"] = "done"    # EMP shot down and the radar is back
+                                              # before the nuke flies: dive
+        # keep the range: back off inside 640, else drift
+        if d < 640.0:
+            tx, ty = s.x + 150.0 * math.cos(away), s.y + 150.0 * math.sin(away)
+        else:
+            tx, ty = s.x, s.y
+        tx, ty = min(max(tx, 40.0), m - 40.0), min(max(ty, 40.0), m - 40.0)
+        thr, turn = _steer(s, tx, ty, stop_r=10.0)
+        if combo in ("up", "nuke"):
+            return np.array([thr, turn, tur, level, 0, 0, 0] + [0] * (n - 7), dtype=np.int64)
+        dive = 1
+    # ---- quiet stalking ---------------------------------------------------------
+    if d < HUNT_NEAR:                                         # open the range, quietly
+        tx, ty = s.x + 150.0 * math.cos(away), s.y + 150.0 * math.sin(away)
+    elif d > HUNT_FAR:
+        tx, ty = ex, ey
+    else:                                                     # circle at the band
+        tx = ex + 380.0 * math.cos(away + 0.4)
+        ty = ey + 380.0 * math.sin(away + 0.4)
+    tx, ty = min(max(tx, 40.0), m - 40.0), min(max(ty, 40.0), m - 40.0)
+    thr, turn = _steer(s, tx, ty, stop_r=10.0)
+    thr = quiet_throttle(s, cfg.drag) if thr == 2 else min(thr, 1)
+    launch = 1 if (contact and d < HUNT_LAUNCH and abs(dt_) < 0.2
+                   and lane_clear(w, me, s.turret, target=en)) else 0
+    return np.array([thr, turn, tur, 0, dive, launch, 0] + [0] * (n - 7), dtype=np.int64)
 
 
 def supply_captain_env(env, me: str, memo: dict) -> np.ndarray:

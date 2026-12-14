@@ -429,7 +429,7 @@ def test_damage_control_halves_fire_duration():
 
 def test_part_damage_effects_and_repair():
     from naval.env import OBS_DIM
-    assert OBS_DIM == 245
+    assert OBS_DIM == 247
     env = _world_env(450.0, fire_chance=0.0, detonation_chance=0.0)
     s0 = env._world.ships["ship_0"]
     hold = np.array([1, 1, 1, 0, 0])
@@ -1974,6 +1974,7 @@ def test_submerged_submarine_seen_only_by_sonar():
     env = _sub_env(250.0)          # inside the cruiser's 300 px sonar
     _run(env, 51, SUB_DIVE)
     w = env._world
+    w.ships["ship_0"].quiet_speed = 0.0     # loud (quiet running: test_smuggler / refit tests)
     assert w.ships["ship_0"].submerged and w.can_see("ship_1", "ship_0")
     obs, *_ = env.step({"ship_0": SUB_DIVE, "ship_1": SUB_HOLD})
     assert obs["ship_1"][12] == 1.0 and obs["ship_1"][_SUB_BASE + 2] == 1.0
@@ -2054,7 +2055,7 @@ def test_nuke_prep_warning_launch_and_alert_in_obs():
     # ... and where it comes from (ship_1 starts east: mirrored, so +dx)
     assert obs["ship_1"][_SUB_BASE + 4] == pytest.approx(600.0 / 450.0, abs=0.02)
     assert obs["ship_0"][_SUB_BASE + 7] > 0.9 and obs["ship_0"][_SUB_BASE + 3] == 0.0
-    _run(env, 151, SUB_HOLD)
+    _run(env, int(round(s.nuke_prep * 10)) + 1, SUB_HOLD)   # refit: 8 s (was 15 s)
     assert any(e["type"] == "nuke_launch" for e in w.event_log) and s.nukes_left == 0
     obs, *_ = env.step({"ship_0": SUB_HOLD, "ship_1": SUB_HOLD})
     assert obs["ship_1"][_SUB_BASE + 3] == 1.0

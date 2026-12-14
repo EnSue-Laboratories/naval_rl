@@ -115,7 +115,12 @@ OBS_DIM_V9 = OBS_DIM_V8 + _DIM_V2      # = 235
 # v10 (缉私 mode, 2026-12-12): the protected zone + the most urgent smuggling
 # mothership (zeros outside smuggle mode; older checkpoints get zero weights)
 _DIM_SMUGGLE = 10
-OBS_DIM = OBS_DIM_V9 + _DIM_SMUGGLE    # = 245
+OBS_DIM_V10 = OBS_DIM_V9 + _DIM_SMUGGLE   # = 245 (before the 猫猫号 refit EMP)
+# v11 (猫猫号 refit 2026-12-13): own EMP missiles left, own EMP disable time
+# left (appended; older checkpoints get zero weights via load_compatible,
+# fixed-245 wrappers pass ``obs[:OBS_DIM_V10]``)
+_DIM_EMP = 2
+OBS_DIM = OBS_DIM_V10 + _DIM_EMP      # = 247
 SEARCH_GRID = 8                       # map split into SEARCH_GRID^2 cells for search memory
 
 OBS_DOC = """\
@@ -170,7 +175,7 @@ index  dim  meaning (normalized, float32)
 129:130 that threat's position (dx, dy) / radar_range: the launcher while it
         prepares, the nuke once it flies                           (0 without one)
 131     own nuclear missiles left (0 / 1)                          [0, 1]
-132     own nuke launch preparation time left / nuke_prep          [0, 1]
+132     own nuke launch preparation time left / own nuke_prep (class; refit 8 s) [0, 1]
 133     own ASW ping cooldown left / ping_cooldown (0 = ready; 1 for
         classes without the ASW kit)                               [0, 1]
 134     own active ping still revealing submarines (ping time left / reveal) [0, 1]
@@ -210,6 +215,8 @@ index  dim  meaning (normalized, float32)
 242     its distance to the zone edge / 1000
 243     its hull HP fraction
 244     leaks so far / max leaks
+245     v11 (猫猫号 refit): own EMP missiles left (0 / 1)               [0, 1]
+246     own EMP disable time left / emp_time (any class; 0 = not EMP'd) [0, 1]
 """
 
 OBS_LOW = np.full(OBS_DIM, -3.0, dtype=np.float32)
@@ -284,13 +291,16 @@ _V2_BASE = OBS_DIM_V8                                      # 232: 狗子号 v2 k
 OBS_LOW[_V2_BASE:_V2_BASE + 3] = 0.0
 OBS_HIGH[_V2_BASE:_V2_BASE + 3] = 1.0
 _SMG_BASE = OBS_DIM_V9                                     # 235: 缉私 zone + mothership
-OBS_LOW[_SMG_BASE:OBS_DIM] = 0.0                           # flags, radius, HP, leaks: [0, 1]
-OBS_HIGH[_SMG_BASE:OBS_DIM] = 1.0
+OBS_LOW[_SMG_BASE:OBS_DIM_V10] = 0.0                       # flags, radius, HP, leaks: [0, 1]
+OBS_HIGH[_SMG_BASE:OBS_DIM_V10] = 1.0
 for _i in (1, 2, 5, 6):                                    # dx, dy / 1000
     OBS_LOW[_SMG_BASE + _i] = -3.0
     OBS_HIGH[_SMG_BASE + _i] = 3.0
 OBS_HIGH[_SMG_BASE + 7] = 3.0                              # distance to the zone edge
 OBS_HIGH[_SMG_BASE + 9] = 3.0                              # leaks / max (can pass 1)
+_EMP_BASE = OBS_DIM_V10                                    # 245: EMP (refit sub)
+OBS_LOW[_EMP_BASE:OBS_DIM] = 0.0
+OBS_HIGH[_EMP_BASE:OBS_DIM] = 1.0
 for _k in range(FLEET_SLOTS):
     _b = _FLEET_BASE + _DIM_FLEET * _k
     OBS_LOW[_b:_b + 2] = 0.0
@@ -919,7 +929,7 @@ class NavalParallelEnv(ParallelEnv):
         msp = max(cfg.missile_speed, 1e-6)
         sight = s.sight(cfg)
         seen = sorted(((math.hypot(m.x - s.x, m.y - s.y), m.id, m) for m in w.missiles
-                       if m.kind == "missile" and w.ships[m.owner].team != s.team),
+                       if m.kind in ("missile", "emp") and w.ships[m.owner].team != s.team),
                       key=lambda p: (p[0], p[1]))
         seen = [m for d_, _, m in seen if d_ <= sight][:MAX_ENEMY_MISSILES]
         for i, m in enumerate(seen):
@@ -944,7 +954,9 @@ class NavalParallelEnv(ParallelEnv):
             o[_SUB_BASE + 4] = (threat[0] - s.x) / R
             o[_SUB_BASE + 5] = (threat[1] - s.y) / R
         o[_SUB_BASE + 6] = min(1.0, float(s.nukes_left))
-        o[_SUB_BASE + 7] = s.nuke_prep_t / max(cfg.nuke_prep, 1e-6)
+        o[_SUB_BASE + 7] = s.nuke_prep_t / max(s.nuke_prep, 1e-6)
+        o[_EMP_BASE] = min(1.0, float(s.emp_left))
+        o[_EMP_BASE + 1] = s.emp_t / max(cfg.emp_time, 1e-6)
         # anti-submarine warfare (柯基号's kit / a submarine hearing a ping)
         if s.asw:
             o[_ASW_BASE] = s.ping_cd / max(cfg.ping_cooldown, 1e-6)
@@ -1449,6 +1461,12 @@ class NavalParallelEnv(ParallelEnv):
                 ships[-1]["dive_dir"] = s.dive_dir
                 ships[-1]["nuke_prep"] = round(s.nuke_prep_t, 2)
                 ships[-1]["nukes"] = s.nukes_left
+                if s.emp_left > 0:
+                    ships[-1]["emps"] = s.emp_left
+                if s.quiet:
+                    ships[-1]["quiet"] = True
+            if s.emp_t > 0.0:       # disabled by an EMP pulse: s left
+                ships[-1]["emp"] = round(s.emp_t, 2)
             if s.bs is not None:    # broadsides: s until port / starboard are loaded
                 ships[-1]["bs"] = [round(t, 1) for t in s.bs_left]
             if s.boarding and s.board_t:   # boarding in progress: s alongside the prize

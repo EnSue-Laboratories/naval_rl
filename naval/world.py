@@ -95,8 +95,10 @@ class Shell:
 
 @dataclass
 class Torpedo:
-    """A straight-running torpedo. It hits the first ship (any but its
-    launcher) whose hull capsule it touches; after ``max_run`` px it sinks."""
+    """A straight-running torpedo (``homing``: it turns gently towards the
+    nearest enemy hull / decoy in its seeker cone). It hits the first ship
+    (any but its launcher) whose hull capsule it touches; after ``max_run``
+    px it sinks."""
     id: int
     owner: str
     x: float
@@ -105,6 +107,7 @@ class Torpedo:
     speed: float
     run: float = 0.0          # px travelled so far
     tried: tuple = ()         # decoy ids this torpedo has already passed
+    homing: bool = False      # refit 猫猫号: seeker turns it towards a contact
 
     @property
     def vx(self) -> float:
@@ -221,7 +224,8 @@ class Ship:
         "interceptors_left", "calibre_mm", "ciws_left", "sonar_range", "telescope",
         "rangefinder", "fire_control_arc", "armor", "sec", "sec_reload_t", "missile_damage", "vls_per_missile",
         "interceptors", "submarine", "submerged", "dive_t", "dive_dir", "thrust_submerged",
-        "nukes_left", "nuke_prep_t",
+        "nukes_left", "nuke_prep_t", "nuke_prep", "quiet_speed", "emp_left", "emp_t",
+        "torp_speed_mult", "torp_homing",
         "asw", "ping_cd", "ping_t", "dc_cd", "rocket_cd", "alert_t", "alert_by", "alert_xy",
         "sail", "bs", "bs_left", "boarding", "board_t", "point_defense", "intercept_stock",
         "big_launchers", "big_damage", "big_cooldown", "big_left", "smoke_left",
@@ -229,7 +233,7 @@ class Ship:
         "mg_mounts", "mg_dmg", "mg_t", "mg_reload_mult", "mg_range_mult", "ciws_p_mult",
         "ciws_surface_mult", "ciws_surface_dmg_mult", "ciws_missile_p", "ciws_missile_range",
         "auto_iff",
-        "torpedo_iff", "uw_left", "decoys_left", "decoy_cd", "atts_left", "att_cd",
+        "torpedo_iff", "_emp_speed", "uw_left", "decoys_left", "decoy_cd", "atts_left", "att_cd",
     )
 
     def __init__(self, agent: str, stats: Dict, x: float, y: float, heading: float,
@@ -327,6 +331,15 @@ class Ship:
         self.thrust_submerged: float = float(stats.get("thrust_submerged", stats["thrust"]))
         self.nukes_left: int = int(stats.get("nukes", 0))
         self.nuke_prep_t = 0.0       # s of launch preparation left (0 = none)
+        self.nuke_prep: float = float(stats.get("nuke_prep", 15.0))   # full countdown
+        # 猫猫号 refit: quiet running threshold (px/s, 0 = never), EMP missiles
+        # left, EMP disable time left on THIS ship (any class), torpedo kit
+        self.quiet_speed: float = float(stats.get("quiet_speed", 0.0))
+        self.emp_left: int = int(stats.get("emp_missiles", 0))
+        self.emp_t: float = 0.0
+        self.torp_speed_mult: float = float(stats.get("torpedo_speed_mult", 1.0))
+        self.torp_homing: bool = bool(stats.get("torpedo_homing", False))
+        self._emp_speed: float = 0.5   # set by World from cfg.emp_speed_mult
         # anti-submarine kit (柯基号): cooldowns, active-ping reveal time;
         # a submarine that hears a ping knows the pinger (alert_by at alert_xy)
         self.asw: bool = bool(stats.get("asw", False))
@@ -393,16 +406,27 @@ class Ship:
         only then; any other ship always is)."""
         return not self.submerged and self.dive_t <= 0.0
 
+    @property
+    def emp(self) -> bool:
+        """Disabled by an EMP pulse right now (refit 猫猫号's EMP missile)."""
+        return self.emp_t > 0.0
+
+    @property
+    def quiet(self) -> bool:
+        """Quiet running: submerged at or below the class quiet speed."""
+        return (self.quiet_speed > 0.0 and self.submerged
+                and math.hypot(self.vx, self.vy) <= self.quiet_speed + 1e-9)
+
     def sight(self, cfg) -> float:
         """Detection radius for surface ships: the whole map with a satellite
         link, else radar, or only the visual range while it is down (or for
-        a ship without radar)."""
+        a ship without radar, or under an EMP)."""
         if self.submarine and self.submerged:
             return self.sonar_range        # under water: sonar only
-        if self.satellite:
+        if self.satellite and not self.emp:
             return math.hypot(cfg.map_size, cfg.map_size)
         eyes = max(cfg.visual_range, self.telescope)
-        if self.parts["radar"] > 0.0 or self.radar_range <= 0.0:
+        if self.parts["radar"] > 0.0 or self.radar_range <= 0.0 or self.emp:
             return eyes
         return max(self.radar_range, eyes)
 
@@ -443,6 +467,8 @@ class Ship:
         k = 0.5 if self.parts["engine"] > 0.0 else 1.0
         if self.parts["flooding"] > 0.0:
             k *= 0.8
+        if self.emp_t > 0.0:
+            k *= self._emp_speed
         return (self.thrust_submerged if self.submerged else self.thrust) * k
 
 
@@ -492,6 +518,7 @@ class World:
                                                or int(cfg.interceptor_stock))
             if self.ships[a].light_arms:
                 self.ships[a].rpg_left = int(cfg.rpg_stock)
+            self.ships[a]._emp_speed = float(cfg.emp_speed_mult)
 
     def spawn_ship(self, a: str, cls: Optional[str], loadout: Optional[Loadout],
                    x: float, y: float, heading: float, team: int) -> "Ship":
@@ -502,6 +529,7 @@ class World:
         s.interceptors_left = s.intercept_stock or int(self.cfg.interceptor_stock)
         if s.light_arms:
             s.rpg_left = int(self.cfg.rpg_stock)
+        s._emp_speed = float(self.cfg.emp_speed_mult)
         self.ships[a] = s
         self._tick_n += 1
         return s
@@ -661,10 +689,16 @@ class World:
             elif s.turret_in == 2:
                 s.turret -= s.turret_rate * dt
             s.reload_t += dt
+            if s.emp_t > 0.0:                # EMP: counts down; weapons dead meanwhile
+                left = s.emp_t - dt
+                s.emp_t = left if left > 1e-6 else 0.0
+                if s.emp_t <= 0.0:
+                    events.append({"type": "emp_end", "agent": a})
+            emp = s.emp_t > 0.0
             # rapid-fire guns tolerate float drift and keep the leftover time,
             # so e.g. a 0.25 s reload fires every 3rd / 2nd tick (0.25 s average)
             ready = s.reload_t >= s.reload_time - (1e-9 if s.rapid_fire else 0.0)
-            if fire == 1 and ready:
+            if fire == 1 and ready and not emp:
                 # spread depends only on what the shooter chose (aimed
                 # distance, turret motion), never on the true enemy position
                 aim = s.shell_ranges[level]
@@ -703,11 +737,11 @@ class World:
                                  s.range_spread_frac, s.shell_speed, s.shell_damage,
                                  s.effect_scale, s.calibre_mm, "main", level, events)
                 s.reload_t = max(0.0, s.reload_t - s.reload_time) if s.rapid_fire else 0.0
-            if s.sec is not None:
+            if s.sec is not None and not emp:
                 self._fire_secondary(a, s, events)
             if s.light_arms:
                 self._fire_light_arms(a, s, dt, events)
-            if s.mg_mounts:
+            if s.mg_mounts and not emp:
                 self._fire_mg(a, s, dt, events)
             if s.bs is not None:
                 self._fire_broadside(a, s, fire == 1, level, dt, events)
@@ -725,7 +759,8 @@ class World:
                         k = -1                       # IFF: tube stays loaded
                 if k >= 0 and off <= math.radians(cfg.torpedo_arc_deg) + 1e-9:
                     self._torp_id += 1
-                    tp = Torpedo(self._torp_id, a, tx, ty, s.turret, cfg.torpedo_speed)
+                    tp = Torpedo(self._torp_id, a, tx, ty, s.turret,
+                                 cfg.torpedo_speed * s.torp_speed_mult, homing=s.torp_homing)
                     self.torpedoes.append(tp)
                     s.tube_left[k] = cfg.torpedo_reload_s
                     events.append({"type": "torpedo_launch", "agent": a, "id": tp.id,
@@ -733,6 +768,8 @@ class World:
                                    "heading": round(tp.heading, 4)})
             if s.submarine:
                 self._step_dive(a, s, fire == 1, s.range_level == RANGE_LEVELS - 1, dt, events)
+                if s.emp_left > 0 and s.range_level == RANGE_LEVELS - 2:
+                    self._launch_emp(a, s, events)
             if s.asw:          # 反潜: the "missile" input drives the ASW kit
                 self._step_asw(a, s, fire_msl, dt, events)
             if s.alert_t > 0.0:
@@ -742,11 +779,14 @@ class World:
                 left = s.intercept_left - dt
                 s.intercept_left = left if left > 1e-6 else 0.0
             if s.v2_head:      # 狗子号 v2: 6 = big pair, 7 = smoke, 1-5 medium
-                self._step_v2_head(a, s, fire_msl, dt, events)
+                self._step_v2_head(a, s, fire_msl, dt, events, emp=emp)
                 if fire_msl >= 6:
                     fire_msl = 0
+            if emp:
+                fire_msl = 0                 # EMP: no missile launches
+                s.salvo_left = 0
             if s.auto_asw:
-                self._step_auto_asw(a, s, dt, events)
+                self._step_auto_asw(a, s, dt, events, emp=emp)
             if s.has_vls:
                 left = s.vls_left - dt
                 s.vls_left = left if left > 1e-6 else 0.0
@@ -830,7 +870,7 @@ class World:
 
     # ------------------------------------------------------------------
     def _step_v2_head(self, a: str, s: "Ship", cmd: int, dt: float,
-                      events: List[dict]) -> None:
+                      events: List[dict], emp: bool = False) -> None:
         """狗子号 v2 missile head extras: 6 = fire the big-missile pair (one
         per ready launcher, each then reloads ``big_cooldown`` s) at the
         salvo target; 7 = lay a smoke screen on its own position."""
@@ -838,7 +878,7 @@ class World:
         for k in range(len(s.big_left)):
             left = s.big_left[k] - dt
             s.big_left[k] = left if left > 1e-6 else 0.0
-        if cmd == 6 and s.surfaced_steady:
+        if cmd == 6 and s.surfaced_steady and not emp:
             ready = [k for k, v in enumerate(s.big_left) if v <= 0.0]
             if not ready:
                 return
@@ -870,7 +910,8 @@ class World:
                            "x": round(s.x, 2), "y": round(s.y, 2),
                            "r": cfg.smoke_radius})
 
-    def _step_auto_asw(self, a: str, s: "Ship", dt: float, events: List[dict]) -> None:
+    def _step_auto_asw(self, a: str, s: "Ship", dt: float, events: List[dict],
+                       emp: bool = False) -> None:
         """狗子号 v2: an automatic ASW rocket salvo at the nearest detected
         submerged enemy submarine within ``auto_rocket_range`` (cooldown
         ``rocket_cooldown``): ``auto_rocket_count`` rockets, one on its
@@ -879,7 +920,7 @@ class World:
         cfg = self.cfg
         left = s.rocket_cd - dt
         s.rocket_cd = left if left > 1e-6 else 0.0
-        if s.rocket_cd > 0.0:
+        if s.rocket_cd > 0.0 or emp:
             return
         best, bd = None, cfg.auto_rocket_range
         for t, ts in self.ships.items():
@@ -932,6 +973,9 @@ class World:
                 continue
             if abs(dx * sn - dy * c) <= s.hull_half_len + s.hull_beam:
                 out.append((d, tp))
+            elif (tp.homing and d <= cfg.torpedo_seek_range and abs(_wrap(
+                    math.atan2(dy, dx) - tp.heading)) <= math.radians(cfg.torpedo_seek_cone_deg)):
+                out.append((d, tp))           # a homing torpedo that has us in its cone
         out.sort(key=lambda p: p[0])
         return out
 
@@ -1039,11 +1083,13 @@ class World:
             s.submerged = False                           # seen again from now on
             s.dive_t, s.dive_dir = cfg.dive_time, -1
             events.append({"type": "surface", "agent": a, "x": s.x, "y": s.y})
-        # nuclear missile: 15 s of preparation (everyone is warned), surfaced
+        # nuclear missile: 15 s of preparation (refit: 8 s; everyone is
+        # warned), surfaced; an EMP cuts the countdown off
         if s.nuke_prep_t > 0.0:
-            if not s.surfaced_steady:
+            if not s.surfaced_steady or s.emp:
                 s.nuke_prep_t = 0.0
-                events.append({"type": "nuke_abort", "agent": a, "reason": "dived",
+                events.append({"type": "nuke_abort", "agent": a,
+                               "reason": "emp" if s.emp else "dived",
                                "x": s.x, "y": s.y})
                 return
             s.nuke_prep_t = max(0.0, s.nuke_prep_t - dt)
@@ -1064,11 +1110,49 @@ class World:
                 s.nukes_left -= 1
                 events.append({"type": "nuke_launch", "agent": a, "id": m.id, "target": tgt,
                                "x": round(s.x, 2), "y": round(s.y, 2)})
-        elif (want_nuke and s.nukes_left > 0 and s.surfaced_steady
+        elif (want_nuke and s.nukes_left > 0 and s.surfaced_steady and not s.emp
               and self.lock_target(a) is not None):
-            s.nuke_prep_t = cfg.nuke_prep
+            s.nuke_prep_t = s.nuke_prep
             events.append({"type": "nuke_warning", "agent": a,
                            "x": round(s.x, 2), "y": round(s.y, 2)})
+
+    def _launch_emp(self, a: str, s: "Ship", events: List[dict]) -> None:
+        """Refit 猫猫号's EMP missile (range level 3): surfaced, a lock, not
+        EMP'd herself; no preparation. It flies like a missile at the lock
+        target (see ``_step_missiles`` / ``_detonate_emp``)."""
+        cfg = self.cfg
+        if not s.surfaced_steady or s.emp or s.emp_left <= 0:
+            return
+        tgt = self.lock_target(a)
+        if tgt is None:
+            return
+        ts = self.ships[tgt]
+        self._missile_id += 1
+        m = Missile(self._missile_id, a, "emp", s.x, s.y, math.atan2(ts.y - s.y, ts.x - s.x),
+                    cfg.missile_speed, cfg.missile_turn_rate, cfg.missile_max_flight,
+                    target=tgt, damage=0.0)
+        self.missiles.append(m)
+        s.emp_left -= 1
+        events.append({"type": "emp_launch", "agent": a, "id": m.id, "target": tgt,
+                       "x": round(s.x, 2), "y": round(s.y, 2), "heading": round(m.heading, 4)})
+
+    def _detonate_emp(self, m: "Missile", x: float, y: float, how: str,
+                      events: List[dict]) -> None:
+        """EMP pulse: every live ship within ``emp_radius`` (friend, foe and
+        the launcher) is disabled for ``emp_time`` s (``emp_sub_time`` if
+        submerged); a salvo or nuke countdown in progress stops. No damage."""
+        cfg = self.cfg
+        hit = []
+        for t_a, ts in self.ships.items():
+            if ts.dead or math.hypot(ts.x - x, ts.y - y) > cfg.emp_radius:
+                continue
+            dur = cfg.emp_sub_time if ts.submerged else cfg.emp_time
+            ts.emp_t = max(ts.emp_t, dur)
+            ts.salvo_left = 0
+            hit.append(t_a)
+        events.append({"type": "emp_detonation", "agent": m.owner, "id": m.id, "how": how,
+                       "x": round(x, 2), "y": round(y, 2), "radius": cfg.emp_radius,
+                       "ships": hit})
 
     def _step_asw(self, a: str, s: "Ship", cmd: int, dt: float, events: List[dict]) -> None:
         """柯基号's anti-submarine kit, driven by the "missile" input:
@@ -1102,7 +1186,7 @@ class World:
                                        cfg.dc_fuse, cfg.dc_radius, cfg.dc_damage, bx, by))
             events.append({"type": "depth_charge", "agent": a, "id": self._charge_id,
                            "x": round(bx, 2), "y": round(by, 2)})
-        elif cmd == 3 and s.rocket_cd <= 0.0:
+        elif cmd == 3 and s.rocket_cd <= 0.0 and not s.emp:
             s.rocket_cd = cfg.rocket_cooldown
             f = cfg.range_level_factors[min(s.range_level, len(cfg.range_level_factors) - 1)]
             dist = cfg.rocket_range * f
@@ -1203,8 +1287,13 @@ class World:
         if s.alert_t > 0.0 and s.alert_by == t:
             return True                    # heard its active sonar ping
         if ts.submerged:
-            return d <= s.sonar_range or (s.ping_t > 0.0 and d <= self.cfg.ping_range)
+            return d <= self.sonar_reach(s, ts) or (s.ping_t > 0.0 and d <= self.cfg.ping_range)
         return d <= s.sight(self.cfg) and not self.smoked(s, ts)
+
+    def sonar_reach(self, s: "Ship", ts: "Ship") -> float:
+        """How far ``s``'s (passive) sonar hears submerged ``ts``: its sonar
+        range, x cfg.quiet_sonar_mult while ``ts`` runs quiet (refit 猫猫号)."""
+        return s.sonar_range * (self.cfg.quiet_sonar_mult if ts.quiet else 1.0)
 
     def smoked(self, s: "Ship", ts: "Ship") -> bool:
         """A smoke screen lies on the sight line s -> ts (radar and eyes)."""
@@ -1466,7 +1555,7 @@ class World:
             for k in range(len(s.ciws_left)):
                 left = s.ciws_left[k] - dt
                 s.ciws_left[k] = left if left > 1e-6 else 0.0
-            if s.dead:
+            if s.dead or s.emp:
                 continue
             ready = [k for k, t in enumerate(s.ciws_left) if t <= 0.0]
             if not ready:
@@ -1527,7 +1616,7 @@ class World:
         rng_ = s.ciws_missile_range
         cands = sorted(
             (math.hypot(m.x - s.x, m.y - s.y), m.id, m) for m in self.missiles
-            if m.kind in ("missile", "nuke") and self.ships[m.owner].team != s.team
+            if m.kind in ("missile", "nuke", "emp") and self.ships[m.owner].team != s.team
             and (a, m.id) not in self._ciws_tried)
         cands = [m for d, _, m in cands if d <= rng_]
         free = list(mounts)
@@ -1541,7 +1630,8 @@ class World:
             events.append({"type": "ciws_fire", "agent": a, "owner": m.owner, "missile": m.id,
                            "x": round(s.x, 2), "y": round(s.y, 2),
                            "sx": round(m.x, 2), "sy": round(m.y, 2)})
-            if self.rng.random() < s.ciws_missile_p:
+            p = self.cfg.emp_intercept_p if m.kind == "emp" else s.ciws_missile_p
+            if self.rng.random() < p:
                 gone.add(m.id)
                 events.append({"type": "ciws_kill", "agent": a, "owner": m.owner,
                                "missile": m.id, "kind": m.kind,
@@ -1755,6 +1845,8 @@ class World:
         cfg = self.cfg
         keep: List[Torpedo] = []
         for tp in self.torpedoes:
+            if tp.homing:
+                self._seek(tp, dt)
             step = min(tp.speed * dt, cfg.torpedo_max_run - tp.run)
             tp.x += math.cos(tp.heading) * step
             tp.y += math.sin(tp.heading) * step
@@ -1804,6 +1896,30 @@ class World:
                 continue
             keep.append(tp)
         self.torpedoes = keep
+
+    def _seek(self, tp: "Torpedo", dt: float) -> None:
+        """Homing torpedo seeker: turn (at most cfg.torpedo_seek_turn rad/s)
+        towards the nearest enemy hull or enemy decoy (not yet passed) within
+        cfg.torpedo_seek_range and +-cfg.torpedo_seek_cone_deg of the heading."""
+        cfg = self.cfg
+        o = self.ships.get(tp.owner)
+        team = o.team if o is not None else None
+        cone = math.radians(cfg.torpedo_seek_cone_deg)
+        best, bd = None, cfg.torpedo_seek_range
+        cands = [(ts.x, ts.y) for k, ts in self.ships.items()
+                 if k != tp.owner and not ts.dead and ts.team != team]
+        cands += [(dc.x, dc.y) for dc in self.decoys
+                  if dc.team != team and dc.id not in tp.tried]
+        for x, y in cands:
+            d = math.hypot(x - tp.x, y - tp.y)
+            if d > bd or d < 1e-6:
+                continue
+            want = math.atan2(y - tp.y, x - tp.x)
+            if abs(_wrap(want - tp.heading)) <= cone:
+                best, bd = want, d
+        if best is not None:
+            lim = cfg.torpedo_seek_turn * dt
+            tp.heading = _wrap(tp.heading + max(-lim, min(lim, _wrap(best - tp.heading))))
 
     def _split_target(self, a: str, s: "Ship") -> Optional[str]:
         """Split fire (fleet mode, director ships with >= 4 mounts): a second
@@ -1858,12 +1974,12 @@ class World:
         #    range that nobody chases yet (one per intercept_cooldown)
         for a, s in self.ships.items():
             if (s.dead or not (s.has_vls or s.point_defense) or not s.interceptors
-                    or s.intercept_left > 0.0 or s.submerged):
+                    or s.intercept_left > 0.0 or s.submerged or s.emp):
                 continue
             rng_ = min(cfg.intercept_range, s.sight(cfg))
             cands = sorted(
                 ((math.hypot(m.x - s.x, m.y - s.y), m.id, m) for m in self.missiles
-                 if m.kind in ("missile", "nuke") and not m.chased_by
+                 if m.kind in ("missile", "nuke", "emp") and not m.chased_by
                  and self.ships[m.owner].team != s.team),
                 key=lambda p: (p[0], p[1]))
             cands = [m for d, _, m in cands if d <= rng_]
@@ -1895,6 +2011,24 @@ class World:
         for _ in range(n):
             for m in self.missiles:
                 if m.id in gone:
+                    continue
+                if m.kind == "emp":
+                    ts = self.ships.get(m.target)
+                    reason = None
+                    if ts is None or ts.dead:
+                        reason = "target_lost"
+                    else:
+                        m.steer(ts.x, ts.y, h)   # like the nuke: homes on a diving sub too
+                        if _hull_dist(ts, m.x, m.y, cfg) <= ts.hull_beam + cfg.missile_hit_pad:
+                            reason = "hit"
+                    if reason is None and any(math.hypot(m.x - ix, m.y - iy) < ir
+                                              for ix, iy, ir in cfg.islands):
+                        reason = "island"
+                    if reason is None and m.age >= m.max_flight - 1e-9:
+                        reason = "spent"
+                    if reason:                  # it pulses wherever it ends ...
+                        gone.add(m.id)          # ... unless shot down (no pulse)
+                        self._detonate_emp(m, m.x, m.y, reason, events)
                     continue
                 if m.kind == "nuke":
                     ts = self.ships.get(m.target)
@@ -1957,7 +2091,8 @@ class World:
                         ev = {"agent": m.owner, "id": m.id, "missile": tm.id,
                               "missile_owner": tm.owner,
                               "x": round(tm.x, 2), "y": round(tm.y, 2)}
-                        if self.rng.random() < cfg.intercept_p:
+                        p = cfg.emp_intercept_p if tm.kind == "emp" else cfg.intercept_p
+                        if self.rng.random() < p:
                             gone.add(tm.id)
                             events.append({"type": "intercept_kill", **ev})
                             if tm.kind == "nuke":   # shot down: it still goes off here

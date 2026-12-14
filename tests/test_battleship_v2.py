@@ -128,7 +128,8 @@ def test_auto_asw_rockets_at_a_detected_submerged_sub():
 def test_auto_asw_reaches_the_towed_sonar_range():
     env, _ = _duel("submarine", gap=450.0, submerged={"ship_1": True})
     w = env._world
-    assert w.can_see("ship_0", "ship_1")
+    w.ships["ship_1"].quiet_speed = 0.0     # a loud sub (quiet running hides it at 300 px)
+    assert w.ships["ship_1"].submerged and w.can_see("ship_0", "ship_1")
     env.step({"ship_0": HOLD, "ship_1": HOLD})
     rk = [e for e in w.event_log if e["type"] == "asw_rocket" and e["agent"] == "ship_0"]
     assert len(rk) == 4
