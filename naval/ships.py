@@ -845,6 +845,45 @@ SMUGGLER = ShipClass(
     mg_damage=1.0,                # ... self-defence only (the warship MGs do 4)
 )
 
+# 海盗老窝 (wpd 2026-12-14, 捅海盗老窝 raid): the pirates' fortified harbour.
+# A stationary structure (no engine, cannot turn), 8000 HP of concrete and
+# breakwater: shells and missiles do 70 %, torpedoes nothing (it sits behind
+# the breakwater). Defended by 6 MG nests (12.7 mm, cfg MG rules) and 4
+# coastal 120 mm guns (automatic, 450 px, 30 dmg / 8 s, all-round). Lookout
+# towers see 600 px, no radar. It pours out skiffs (raid mode in the env).
+LAIR = ShipClass(
+    name="lair",
+    display_name="海盗老窝",
+    en_name="Pirate Lair",
+    max_hp=8000.0,
+    top_speed_kn=0.0,             # a harbour does not move
+    turn_rate=0.0,
+    hull_half_len=70.0,
+    hull_beam=45.0,
+    draw_half_len=70.0,
+    draw_beam=45.0,
+    gun=GunSpec(name="none", mounts=(), reload_s=1e9, max_range=1.0, turret_rate=0.0),
+    secondary=SecondarySpec(
+        name="120mm coastal",
+        mounts=((50.0, 0.0), (15.0, 0.0), (-15.0, 0.0), (-50.0, 0.0)),   # all-round
+        barrels=1,
+        shell_damage=30.0,
+        reload_s=8.0,
+        shell_speed=500.0,
+        max_range=450.0,
+        calibre_mm=120.0,
+        effect_scale=0.6,
+    ),
+    radar_range=0.0,
+    telescope=600.0,              # lookout towers
+    detonation_mult=0.0,
+    heavy_armor=0.7,              # missiles x0.7 ...
+    shell_armor=0.7,              # ... shells x0.7 ...
+    torpedo_armor=0.0,            # ... torpedoes x0 (behind the breakwater)
+    mg_mounts=((60.0, 40.0), (0.0, 45.0), (-60.0, 40.0),
+               (60.0, -40.0), (0.0, -45.0), (-60.0, -40.0)),   # 6 MG nests
+)
+
 # 鹈鹕号 (Pelican, aircraft carrier; spec OK'd by wpd 2026-12-13): a big,
 # clumsy flat-top with no main gun and no VLS. It fights with its air wing:
 # 240 小鹈鹕 strike planes (4 catapults) (2 anti-ship missiles each, cfg.plane_*) and one AEW
@@ -885,7 +924,7 @@ CARRIER = ShipClass(
 SHIP_CLASSES: Dict[str, ShipClass] = {c.name: c for c in (PATROL, SUPPLY, CRUISER,
                                                           BATTLESHIP, TARGET, STEAM, SUBMARINE,
                                                           DESTROYER, PIRATE, FREIGHTER, SKIFF,
-                                                          SMUGGLER, CARRIER)}
+                                                          SMUGGLER, CARRIER, LAIR)}
 DEFAULT_CLASS = "patrol"
 PRE_REFIT: Dict[str, ShipClass] = {
     "battleship": dataclasses.replace(BATTLESHIP, mg_mounts=V2_MG_MOUNTS, **_STOCK_GUNS),

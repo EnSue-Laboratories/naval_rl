@@ -750,6 +750,8 @@ class NavalParallelEnv(ParallelEnv):
             sm = self._smuggle
             fleet_alive = any(not s.dead for s in self._world.ships.values()
                               if s.team != sm["team"])
+            if sm["raid"] is not None:
+                return (not fleet_alive) or self.raid_over()
             return (not fleet_alive) or all(a in sm["resolved"] for a in sm["ships"])
         if self._escort:
             # escort mode ends only on port arrival or the freighter's loss
@@ -773,6 +775,11 @@ class NavalParallelEnv(ParallelEnv):
             sm = self._smuggle
             fleet = self._fleet_team()
             fleet_alive = any(not s.dead for s in ships.values() if s.team == fleet)
+            if sm["raid"] is not None:
+                if self.raid_over():
+                    return f"team_{fleet}", "lair_destroyed"
+                return f"team_{sm['team']}", ("fleet_sunk" if not fleet_alive
+                                              else "raid_timeout")
             if sm["duel"] and not fleet_alive and all(a in sm["resolved"] for a in sm["ships"]):
                 return None, "mutual_kill"          # duel: both sides sunk = draw
             if len(sm["leaks"]) > sm["max_leaks"] or not fleet_alive:
@@ -1247,6 +1254,20 @@ class NavalParallelEnv(ParallelEnv):
             "launched": {a: 0 for a in ships}, "resolved": set(), "leaks": [],
             "sunk": [], "skiffs_launched": 0, "skiffs_sunk": 0, "skiff_owner": {},
             "no_slot": 0}
+        # raid (opt-in, wpd 2026-12-14 捅海盗老窝): the fleet attacks the
+        # pirates' stationary lair instead of guarding a zone. No leaks; the
+        # lair pours out ``launch_n`` skiffs every ``launch_every`` s (into
+        # free skiff slots, ``total`` over the match) while it stands; the
+        # fleet wins when the lair is destroyed (``win_steam``: and every
+        # ship in ``steam`` sunk too), loses when wiped out or on timeout.
+        rd = spec.get("raid")
+        self._smuggle["raid"] = None if not rd else {
+            "lair": rd["lair"], "steam": list(rd.get("steam") or ()),
+            "every": float(rd.get("launch_every", 10.0)),
+            "n": int(rd.get("launch_n", 20)), "total": int(rd.get("total", 500)),
+            "first": float(rd.get("first", 0.0)), "waves": 0, "launched": 0,
+            "win_steam": bool(rd.get("win_steam", False)), "dead_t": None,
+            "pos": (w.ships[rd["lair"]].x, w.ships[rd["lair"]].y)}
         # optional target priority (wpd's fleet models were trained to fight
         # the nearest ship, which here is a swarm of skiffs): fleet ships put
         # their guns / missiles on the most urgent mothership they can see
@@ -1254,6 +1275,24 @@ class NavalParallelEnv(ParallelEnv):
         w.target_hint = self._smuggle_hint if spec.get("priority") else None
         # carrier planes: swarm-aware targeting + bomb IFF (no effect without planes)
         w.smuggle_zone = None if self._smuggle["duel"] else (cx, cy, r)
+        if self._smuggle["raid"]:
+            self._raid_zone()
+
+    def _raid_zone(self) -> None:
+        """Raid: the planes' "most urgent" point is the fleet's centroid
+        (the enemy closest to our ships goes first)."""
+        w, sm = self._world, self._smuggle
+        own = [s for s in w.ships.values() if s.team != sm["team"] and not s.dead]
+        if own:
+            w.smuggle_zone = (sum(s.x for s in own) / len(own),
+                              sum(s.y for s in own) / len(own), 0.0)
+
+    def raid_over(self) -> bool:
+        """Raid: the lair is down (and, with ``win_steam``, every steam BB)."""
+        rd = self._smuggle["raid"]
+        w = self._world
+        return w.ships[rd["lair"]].dead and (
+            not rd["win_steam"] or all(w.ships[a].dead for a in rd["steam"]))
 
     def _smuggle_hint(self, a: str) -> Optional[str]:
         sm, w = self._smuggle, self._world
@@ -1265,6 +1304,21 @@ class NavalParallelEnv(ParallelEnv):
             t = w.ships[k]
             if not t.dead and math.hypot(t.x - s.x, t.y - s.y) < SMUGGLE_SKIFF_GUARD:
                 return None
+        if sm["raid"] is not None:
+            # raid: steam battleships first, then motherships, then the lair
+            # (nearest in sight within each kind); else the nearest enemy
+            sight = s.sight(self.cfg)
+            for kind in ("steam", "smuggler", "lair"):
+                best, key = None, math.inf
+                for b, t in w.ships.items():
+                    if t.dead or t.team != sm["team"] or t.ship_class != kind:
+                        continue
+                    d = math.hypot(t.x - s.x, t.y - s.y)
+                    if d <= sight and d < key:
+                        best, key = b, d
+                if best is not None:
+                    return best
+            return None
         cx, cy, _ = sm["zone"]
         best, key = None, math.inf
         for b in sm["ships"]:
@@ -1310,7 +1364,7 @@ class NavalParallelEnv(ParallelEnv):
         for a in sm["ships"]:
             s = w.ships[a]
             if a in sm["arrived"] and a not in sm["resolved"] and not s.dead \
-                    and not sm["duel"] and self.in_zone(a):
+                    and not sm["duel"] and sm["raid"] is None and self.in_zone(a):
                 sm["resolved"].add(a)
                 sm["leaks"].append((a, round(t, 2)))
                 ev.append({"type": "leak", "agent": a, "x": round(s.x, 1), "y": round(s.y, 1),
@@ -1353,8 +1407,48 @@ class NavalParallelEnv(ParallelEnv):
                 sm["skiffs_launched"] += 1
                 ev.append({"type": "skiff_launch", "agent": free, "by": a,
                            "x": round(x, 1), "y": round(y, 1)})
+        if sm["raid"] is not None:
+            self._step_raid(ev)
         w.event_log.extend(e for e in ev[n0:] if e["type"] in SMUGGLE_EVENTS)
         w.invalidate()
+
+    def _step_raid(self, ev: list) -> None:
+        sm, w = self._smuggle, self._world
+        rd = sm["raid"]
+        lair = w.ships[rd["lair"]]
+        self._raid_zone()
+        if lair.dead:
+            if rd["dead_t"] is None:
+                rd["dead_t"] = round(w.t, 2)
+            return
+        lair.x, lair.y = rd["pos"]            # bolted down: collisions do not shove it
+        lair.vx = lair.vy = 0.0
+        due = rd["first"] + rd["waves"] * rd["every"]
+        if w.t < due - 1e-9 or rd["launched"] >= rd["total"]:
+            return
+        rd["waves"] += 1
+        n = 0
+        want = min(rd["n"], rd["total"] - rd["launched"])
+        for b in sm["skiffs"]:
+            if n >= want:
+                break
+            if not w.ships[b].dead:
+                continue
+            # out of the harbour mouth on the west face, fanned along it
+            j = rd["launched"]
+            y = lair.y + ((j * 37) % 90 - 45.0) * lair.hull_beam / 45.0
+            x = lair.x - lair.hull_half_len - 15.0 - 12.0 * (n % 3)
+            m = self.cfg.map_size
+            x, y = min(max(x, 5.0), m - 5.0), min(max(y, 5.0), m - 5.0)
+            w.spawn_ship(b, "skiff", None, x, y, math.pi, sm["team"])
+            self._classes[b] = "skiff"
+            sm["skiff_owner"][b] = rd["lair"]
+            sm["skiffs_launched"] += 1
+            rd["launched"] += 1
+            n += 1
+            ev.append({"type": "skiff_launch", "agent": b, "by": rd["lair"],
+                       "x": round(x, 1), "y": round(y, 1)})
+        sm["no_slot"] += want - n          # this wave's skiffs with no free slot
 
     # ------------------------- fleet metrics --------------------------------
     def _fleet_team(self) -> int:
@@ -1443,6 +1537,14 @@ class NavalParallelEnv(ParallelEnv):
                              "leak_list": list(sm["leaks"]), "sunk_list": list(sm["sunk"]),
                              "skiffs_launched": sm["skiffs_launched"],
                              "skiffs_sunk": sm["skiffs_sunk"], "no_slot": sm["no_slot"]}
+            rd = sm["raid"]
+            if rd is not None:
+                ls = self._world.ships[rd["lair"]]
+                mt["smuggle"]["raid"] = {
+                    "lair_hp": round(max(0.0, ls.hp), 1), "lair_max": ls.max_hp,
+                    "lair_dead_t": rd["dead_t"], "lair_skiffs": rd["launched"],
+                    "steam_sunk": sum(self._world.ships[a].dead for a in rd["steam"]),
+                    "steam_total": len(rd["steam"])}
         if self._waves is not None:
             wv = self._waves
             mt["waves"] = {"wave": wv["wave"], "spawned": wv["spawned"],
@@ -1482,7 +1584,11 @@ class NavalParallelEnv(ParallelEnv):
                          "max_leaks": self._smuggle["max_leaks"],
                          "ships": dict(self._smuggle["ships"]),
                          "team": self._smuggle["team"],
-                         "duel": self._smuggle["duel"]} if self._smuggle else None),
+                         "duel": self._smuggle["duel"],
+                         "raid": ({"lair": self._smuggle["raid"]["lair"],
+                                   "steam": self._smuggle["raid"]["steam"]}
+                                  if self._smuggle["raid"] else None)}
+                        if self._smuggle else None),
             "config": asdict(cfg),
             "agents": agents,
             "ticks": [self._tick_payload([], i=0)],

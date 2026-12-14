@@ -187,6 +187,11 @@ class Viewer:
         # missile / interceptor id -> [(tick, x, y)] for the smoke trails
         self.cam = None          # (x0, y0) world offset of the view (None = whole map)
         self.plane_icon_w = PLANE_ICON_W
+        # skiffs drawn x this (videos on big maps) + an optional red halo ring
+        self.skiff_scale = 1.0
+        self.skiff_halo = False
+        self.skiff_labels = True     # HP bar / name / speed over every skiff
+        self.show_hud = True         # header + bottom ship table
         # carrier aircraft id -> [(tick, x, y)] for the contrails
         self.plane_hist = {}
         for i, tk in enumerate(self.ticks):
@@ -347,7 +352,8 @@ class Viewer:
                       int(round((r.random() - 0.5) * 10 * shake)))
         surf.fill(SEA)
         surf.blit(world, (ox, oy))
-        self._draw_hud(surf, tick)
+        if self.show_hud:
+            self._draw_hud(surf, tick)
         self._draw_wind(surf)
         self._draw_boarded_banner(surf)
 
@@ -870,8 +876,12 @@ class Viewer:
                      (L - 8, -B), (L, -B * 0.6)]
             color = tuple(int(0.65 * w_ + 0.35 * c) for w_, c in zip(PIRATE_WOOD, color))
         elif cls == "skiff":   # 海盗快艇: a small open speedboat, sharp V bow
+            k *= self.skiff_scale
             L = float(stats.get("draw_half_len") or stats.get("hull_half_len", 8.0))
             B = float(stats.get("draw_beam") or stats.get("hull_beam", 3.0))
+            if self.skiff_halo and not s["dead"]:
+                pygame.draw.circle(fx, (255, 70, 60, 150), (int(x), int(y)),
+                                   max(5, int((L + 6) * k * scale)), 2)
             local = [(L + 4, 0), (L - 2, B), (-L, B), (-L, -B), (L - 2, -B)]
             color = tuple(int(0.55 * w_ + 0.45 * c) for w_, c in zip((40, 44, 52), color))
         elif cls == "freighter":   # 金饭碗号: fat gold-painted hull, blunt bow
@@ -886,6 +896,12 @@ class Viewer:
             local = [(L + 8, 0), (L + 2, B * 0.75), (L - 8, B), (-L + 2, B), (-L, B * 0.9),
                      (-L, -B * 0.9), (-L + 2, -B), (L - 8, -B), (L + 2, -B * 0.75)]
             color = tuple(int(0.6 * w_ + 0.4 * c) for w_, c in zip((70, 52, 40), color))
+        elif cls == "lair":   # 海盗老窝: a fortified harbour (stone mole round a basin)
+            L = float(stats.get("draw_half_len") or stats.get("hull_half_len", 70.0))
+            B = float(stats.get("draw_beam") or stats.get("hull_beam", 45.0))
+            local = [(L, B * 0.35), (L * 0.6, B), (-L * 0.7, B), (-L, B * 0.6), (-L, -B * 0.6),
+                     (-L * 0.7, -B), (L * 0.6, -B), (L, -B * 0.35)]
+            color = (120, 108, 88)
         elif cls == "carrier":   # 鹈鹕号: long flat-top, flared flight deck, square stern
             L = float(stats.get("draw_half_len") or stats.get("hull_half_len", 75.0))
             B = float(stats.get("draw_beam") or stats.get("hull_beam", 20.0))
@@ -940,6 +956,27 @@ class Viewer:
             self._draw_freighter_deck(world, s, color, W, L, B)
         elif cls == "carrier":
             self._draw_carrier_deck(world, s, color, W, L, B, P)
+        elif cls == "lair":   # harbour basin (open to the bow side), towers, skull flag
+            basin = [W(lx, ly) for lx, ly in ((L + 1, B * 0.3), (L * 0.1, B * 0.55),
+                                               (-L * 0.35, B * 0.45), (-L * 0.35, -B * 0.45),
+                                               (L * 0.1, -B * 0.55), (L + 1, -B * 0.3))]
+            pygame.draw.polygon(world, (20, 46, 70), basin)
+            for lx, ly in ((L * 0.85, B * 0.7), (0, B * 0.85), (-L * 0.85, B * 0.7),
+                           (L * 0.85, -B * 0.7), (0, -B * 0.85), (-L * 0.85, -B * 0.7)):
+                cx_, cy_ = W(lx, ly)                        # MG nest towers
+                r_ = max(2, int(6 * self._scale))
+                pygame.draw.circle(world, (80, 72, 60), (int(cx_), int(cy_)), r_)
+                pygame.draw.circle(world, OUTLINE, (int(cx_), int(cy_)), r_, 1)
+            keep = [W(lx, ly) for lx, ly in ((-L * 0.45, B * 0.3), (-L * 0.9, B * 0.3),
+                                              (-L * 0.9, -B * 0.3), (-L * 0.45, -B * 0.3))]
+            pygame.draw.polygon(world, (95, 82, 66), keep)  # the fort
+            pygame.draw.polygon(world, OUTLINE, keep, 1)
+            fx_, fy_ = W(-L * 0.68, 0)
+            sz = max(4, int(10 * self._scale))
+            pygame.draw.line(world, (30, 30, 30), (fx_, fy_), (fx_, fy_ - 2.2 * sz), 2)
+            pygame.draw.rect(world, (15, 15, 15), (int(fx_), int(fy_ - 2.2 * sz), int(1.6 * sz), sz))
+            pygame.draw.circle(world, (235, 235, 235),
+                               (int(fx_ + 0.8 * sz), int(fy_ - 1.75 * sz)), max(1, sz // 3))
         elif cls == "smuggler":   # deck of stacked containers + bridge aft
             cols = [(200, 80, 60), (60, 120, 180), (210, 170, 60), (80, 150, 90)]
             for k, x0 in enumerate(range(int(L - 14), int(-L + 12), -11)):
@@ -1002,6 +1039,8 @@ class Viewer:
                                    (int(x - 4), int(y + 2)), int(4 + 3 * fl))
                 pygame.draw.circle(fx, (255, 230, 120, 220), (int(x - 4), int(y + 2)), 2)
         # HP bar + numbers, speed readout
+        if cls == "skiff" and not self.skiff_labels:
+            return
         self._fonts()
         top = max(40, int((L + 12) * scale + 12))   # big hulls: bars above the bow
         bw, bx, by = 44, int(x - 22), int(y - top)

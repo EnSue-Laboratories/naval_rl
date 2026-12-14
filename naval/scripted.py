@@ -865,6 +865,10 @@ def smuggler_captain_env(env, me: str, memo: dict) -> np.ndarray:
             memo["hunt"] = (min(((o.x, o.y) for o in foes),
                                 key=lambda p: math.hypot(p[0] - s.x, p[1] - s.y))
                             if foes else None)
+    if sm and sm.get("raid"):      # raid: guard the approach (see raid_guard_point)
+        memo.setdefault("station", (env._world.ships[me].x, env._world.ships[me].y))
+        memo["zone"] = (*memo["station"], 0.0)
+        memo["hunt"] = raid_guard_point(env._world, me, memo)
     return _mirror_inputs(env, me, smuggler_captain(env._world, me, memo))
 
 
@@ -1246,6 +1250,219 @@ def bb_hunter(w, me: str, memo: dict) -> np.ndarray:
     return np.array(a[:n], dtype=np.int64)
 
 
+# ---------------------------------------------------------------------------
+# 捅海盗老窝 (raid mode, wpd 2026-12-14): lair defenders + the attacking fleet
+# ---------------------------------------------------------------------------
+RAID_LEASH = 2000.0            # px from its station a lair defender sorties after a contact
+RAID_BIG = ("steam", "smuggler", "lair")   # the big pirate ships (fleet targets)
+
+
+def raid_contacts(w, team: int):
+    """Enemy (non-submerged) ships seen by any ship of ``team`` (lookouts,
+    skiff crews and radio: the pirates share contacts). Cached per tick."""
+    key = (w.t, team)
+    cache = w.__dict__.setdefault("_raid_contacts", {})
+    if key in cache:
+        return cache[key]
+    eyes = np.array([(o.x, o.y, o.sight(w.cfg)) for o in w.ships.values()
+                     if o.team == team and not o.dead]).reshape(-1, 3)
+    out = []
+    for k, o in w.ships.items():
+        if o.dead or o.team == team or o.submerged or not len(eyes):
+            continue
+        if np.any(np.hypot(eyes[:, 0] - o.x, eyes[:, 1] - o.y) <= eyes[:, 2]):
+            out.append(o)
+    cache.clear()
+    cache[key] = out
+    return out
+
+
+def raid_guard_point(w, me: str, memo: dict):
+    """Lair defender: the nearest shared contact within RAID_LEASH px of its
+    station, else None (go back to / hold the station)."""
+    s = w.ships[me]
+    sx, sy = memo["station"]
+    c = [o for o in raid_contacts(w, s.team)
+         if math.hypot(o.x - sx, o.y - sy) <= RAID_LEASH]
+    if not c:
+        return None
+    o = min(c, key=lambda o: math.hypot(o.x - s.x, o.y - s.y))
+    return (o.x, o.y)
+
+
+def raid_steam_env(env, me: str, memo: dict) -> np.ndarray:
+    """蒸汽战列舰 guarding the lair: fight what it sees (steam_captain's
+    gunnery), else steam at the nearest contact the pirates share within
+    RAID_LEASH px of its station, else hold the station."""
+    w = env._world
+    s = w.ships[me]
+    memo.setdefault("station", (s.x, s.y))
+    n = len(ACTION_SHAPE)
+    vis = [(math.hypot(o.x - s.x, o.y - s.y), k) for k, o in w.ships.items()
+           if o.team != s.team and not o.dead and w.can_see(me, k)]
+    if vis:
+        e = w.ships[min(vis)[1]]
+        d = min(vis)[0]
+        tx, ty = e.x + e.vx * d / s.shell_speed, e.y + e.vy * d / s.shell_speed
+        want = math.atan2(ty - s.y, tx - s.x)
+        dh = _wrap(want - s.heading)
+        turn = 0 if dh > 0.05 else (2 if dh < -0.05 else 1)
+        dt_ = _wrap(want - s.turret)
+        tur = 0 if dt_ > 0.03 else (2 if dt_ < -0.03 else 1)
+        aim = math.hypot(tx - s.x, ty - s.y)
+        lv = int(np.argmin([abs(r - aim) for r in s.shell_ranges]))
+        fire = 1 if (abs(dt_) < 0.08 and aim <= s.shell_ranges[-1] + 30.0) else 0
+        a = np.array([2, turn, tur, lv, fire] + [0] * (n - 5), dtype=np.int64)
+    else:
+        p = raid_guard_point(w, me, memo)
+        tx, ty = p if p is not None else memo["station"]
+        thr, turn = _steer(s, tx, ty, stop_r=60.0)
+        a = np.array([thr, turn, 1] + [0] * (n - 3), dtype=np.int64)
+    return _mirror_inputs(env, me, a)
+
+
+# the attacking fleet: (along, across) px from the guide (狗子号) in the
+# frame pointing at the lair; escorts screen ahead / on the flanks
+RAID_SLOTS = {"battleship": [(0.0, 0.0), (0.0, -300.0), (0.0, 300.0)],
+              "cruiser": [(180.0, -260.0), (180.0, 260.0), (180.0, 0.0)],
+              "destroyer": [(380.0, -480.0), (380.0, 480.0), (420.0, 0.0)],
+              "submarine": [(600.0, 0.0)]}
+RAID_STANDOFF = 0.85           # x main-gun range: where the guide stops from its target
+RAID_CV_BACK = 1100.0          # px the carrier keeps behind the guide
+
+
+def raid_fleet_env(env, me: str, memo: dict) -> np.ndarray:
+    """The raid fleet's scripted captains: warships advance on the lair in
+    formation (raid_warship), the carrier follows behind and runs the air
+    wing (raid_carrier), the submarine hunts ahead (adaptive_sub, steered
+    at the lair), supply ships as usual (supply_captain)."""
+    w = env._world
+    sm = env._smuggle
+    s = w.ships[me]
+    lair = w.ships[sm["raid"]["lair"]]
+    memo["lair"] = (lair.x, lair.y)
+    order = ("battleship", "cruiser", "destroyer")
+    mine = [k for k, o in w.ships.items() if o.team == s.team]
+    live = [k for k in mine if not w.ships[k].dead and w.ships[k].ship_class in order]
+    memo["guide"] = (min(live, key=lambda k: (order.index(w.ships[k].ship_class), k))
+                     if live else me)
+    if "slot" not in memo:
+        same = sorted(k for k in mine if w.ships[k].ship_class == s.ship_class)
+        sl = RAID_SLOTS.get(s.ship_class, [(0.0, 0.0)])
+        memo["slot"] = sl[same.index(me) % len(sl)]
+    c = s.ship_class
+    if c in order:
+        a = raid_warship(w, me, memo)
+    elif c == "carrier":
+        a = raid_carrier(w, me, memo)
+    elif c == "submarine":
+        if not memo.get("raid_init"):
+            memo["raid_init"] = True
+            memo["missile_foe"] = False        # no missile ships among the pirates
+        if "seen" not in memo:
+            memo["seen"] = memo["lair"]
+        return adaptive_sub_env(env, me, memo)
+    else:
+        return scripted_env(env, me, memo)
+    return _mirror_inputs(env, me, a)
+
+
+def _raid_frame(w, memo):
+    g = w.ships[memo["guide"]]
+    lx, ly = memo["lair"]
+    ax = math.atan2(ly - g.y, lx - g.x)
+    return g, ax
+
+
+def raid_warship(w, me: str, memo: dict) -> np.ndarray:
+    """狗子号 / 小狗子号 / 柯基号 in the raid: the guide (狗子号, else the
+    next warship) steams for the lair and stops at RAID_STANDOFF x its gun
+    range from the nearest big target in sight (steam BB / mothership /
+    lair); escorts keep their RAID_SLOTS station on the guide. Guns and
+    turret on the env's priority target (steam > mothership > lair, skiffs
+    close by first), 8-missile salvos at big targets, torpedoes at ships
+    (never at the lair or skiffs) inside 600 px."""
+    s = w.ships[me]
+    cfg = w.cfg
+    n = len(ACTION_SHAPE)
+    g, ax = _raid_frame(w, memo)
+    lx, ly = memo["lair"]
+    big = [(math.hypot(o.x - s.x, o.y - s.y), k, o) for k, o in w.ships.items()
+           if o.team != s.team and not o.dead and o.ship_class in RAID_BIG
+           and w.can_see(me, k)]
+    if g is s:
+        stand = RAID_STANDOFF * s.max_range
+        if big and min(big)[0] <= stand:
+            o = min(big)[2]
+            spd = math.hypot(s.vx, s.vy)
+            want = math.atan2(o.y - s.y, o.x - s.x)
+            dh = _wrap(want - s.heading)
+            turn = 0 if dh > 0.05 else (2 if dh < -0.05 else 1)
+            thr = 0 if spd > 1.5 else 1
+        else:
+            thr, turn = _steer(s, lx, ly, stop_r=stand)
+    else:
+        al, ac = memo["slot"]
+        tx = g.x + al * math.cos(ax) - ac * math.sin(ax)
+        ty = g.y + al * math.sin(ax) + ac * math.cos(ax)
+        m = cfg.map_size
+        tx, ty = min(max(tx, 60.0), m - 60.0), min(max(ty, 60.0), m - 60.0)
+        thr, turn = _steer(s, tx, ty, stop_r=50.0)
+        if big and min(big)[0] <= 0.7 * s.max_range and math.hypot(tx - s.x, ty - s.y) < 200.0:
+            thr = 0 if math.hypot(s.vx, s.vy) > 1.5 else 1   # in range of a big one: hold
+    k = w.nearest_enemy(me)
+    o = w.ships[k] if k is not None else None
+    fire = launch = cmd = lv = 0
+    tur = 1
+    if o is not None and not o.dead and w.can_see(me, k):
+        d = math.hypot(o.x - s.x, o.y - s.y)
+        t = d / max(s.shell_speed, 1e-6)
+        aim = math.atan2(o.y + o.vy * t - s.y, o.x + o.vx * t - s.x)
+        dt_ = _wrap(aim - s.turret)
+        tur = 0 if dt_ > 0.02 else (2 if dt_ < -0.02 else 1)
+        lv = int(np.argmin([abs(r - d) for r in s.shell_ranges]))
+        if not o.submerged and d <= s.max_range and abs(dt_) < max(s.fire_control_arc, 0.06):
+            fire = 1
+        if (o.ship_class in RAID_BIG and d > cfg.missile_min_range and s.has_vls
+                and d <= max(s.radar_range, s.sight(cfg))):
+            cmd = 4
+        if (d < 600.0 and o.ship_class in ("steam", "smuggler")
+                and lane_clear(w, me, math.atan2(o.y - s.y, o.x - s.x), target=k)):
+            kk, off = s.best_tube(cfg)
+            if kk >= 0 and off <= math.radians(cfg.torpedo_arc_deg):
+                launch = 1
+    a = [thr, turn, tur, lv, fire, launch, cmd] + [0] * (n - 7)
+    return np.array(a[:n], dtype=np.int64)
+
+
+def raid_carrier(w, me: str, memo: dict) -> np.ndarray:
+    """鹈鹕号 in the raid: keep RAID_CV_BACK px behind the guide (on the
+    line from the lair), run from any enemy closer than SMUG_CV_KEEP px,
+    air wing as in 缉私 (smuggle_air_choice: attack planes on the skiff
+    swarm, anti-ship missiles on the big ships, the nearest to our fleet
+    first)."""
+    s = w.ships[me]
+    n = len(ACTION_SHAPE)
+    g, ax = _raid_frame(w, memo)
+    m = w.cfg.map_size
+    if g is s:
+        tx, ty = s.x, s.y
+    else:
+        tx, ty = g.x - RAID_CV_BACK * math.cos(ax), g.y - RAID_CV_BACK * math.sin(ax)
+    foes = [o for k, o in w.ships.items()
+            if o.team != s.team and not o.dead and not o.submerged and w.can_see(me, k)]
+    near = min(foes, key=lambda o: math.hypot(o.x - s.x, o.y - s.y), default=None)
+    if near is not None and math.hypot(near.x - s.x, near.y - s.y) < SMUG_CV_KEEP:
+        away = math.atan2(s.y - near.y, s.x - near.x)
+        tx, ty = s.x + 300.0 * math.cos(away), s.y + 300.0 * math.sin(away)
+    tx, ty = min(max(tx, CARRIER_MARGIN), m - CARRIER_MARGIN), \
+        min(max(ty, CARRIER_MARGIN), m - CARRIER_MARGIN)
+    thr, turn = _steer(s, tx, ty, stop_r=60.0)
+    cmd, lv = smuggle_air_choice(w, me, s)
+    a = [thr, turn, 1, lv, 0, 0, cmd] + [0] * (n - 7)
+    return np.array(a[:n], dtype=np.int64)
+
+
 SCRIPTED_BY_CLASS = {"steam": steam_captain_env, "submarine": adaptive_sub_env,
                      "destroyer": asw_hunter_env, "supply": supply_captain_env,
                      "pirate": pirate_captain_env, "freighter": freighter_captain_env,
@@ -1256,7 +1473,11 @@ SCRIPTED_BY_CLASS = {"steam": steam_captain_env, "submarine": adaptive_sub_env,
 def scripted_env(env, me: str, memo: dict) -> np.ndarray:
     """The scripted captain for ``me``'s ship class (steam captain, torpedo
     sub, ASW hunter, supply captain); other classes hold."""
-    fn = SCRIPTED_BY_CLASS.get(env._world.ships[me].ship_class)
+    cls = env._world.ships[me].ship_class
+    sm = getattr(env, "_smuggle", None)
+    if sm and sm.get("raid") and cls == "steam":
+        return raid_steam_env(env, me, memo)
+    fn = SCRIPTED_BY_CLASS.get(cls)
     if fn is None:
         return np.array([1, 1, 1] + [0] * (len(ACTION_SHAPE) - 3), dtype=np.int64)
     return fn(env, me, memo)
