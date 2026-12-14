@@ -240,15 +240,17 @@ def test_emp_is_interceptable_and_then_does_not_pulse():
     assert w.ships["ship_1"].emp_t == 0.0
 
 
-def test_emp_intercept_same_as_ordinary_missile():
-    # wpd: same as an ordinary missile (interceptor 70 %, Phalanx its own p)
-    assert MatchConfig().emp_intercept_p is None
+def test_emp_cannot_be_intercepted_and_is_supersonic():
+    # wpd: EMP 很轻的, 无法被拦截, 超音速
+    cfg = MatchConfig()
+    assert cfg.emp_intercept_p == 0.0
+    assert cfg.emp_missile_speed == 3 * cfg.missile_speed
     got = 0
-    for seed in range(40):
+    for seed in range(10):
         env = _env("battleship", gap=600.0, seed=seed)
         w = _fly_emp(env, 80)
         got += bool([e for e in w.event_log if e["type"] == "emp_detonation"])
-    assert got <= 16                                        # mostly stopped by the BB
+    assert got == 10                                        # never stopped
 
 
 def test_no_emp_before_the_refit():

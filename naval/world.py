@@ -1133,7 +1133,7 @@ class World:
         ts = self.ships[tgt]
         self._missile_id += 1
         m = Missile(self._missile_id, a, "emp", s.x, s.y, math.atan2(ts.y - s.y, ts.x - s.x),
-                    cfg.missile_speed, cfg.missile_turn_rate, cfg.missile_max_flight,
+                    cfg.emp_missile_speed, cfg.emp_missile_turn_rate, cfg.missile_max_flight,
                     target=tgt, damage=0.0)
         self.missiles.append(m)
         s.emp_left -= 1
