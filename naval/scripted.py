@@ -933,7 +933,7 @@ def carrier_captain(w, me: str, memo: dict) -> np.ndarray:
         if dat is not None and w.t - dat[2] <= 120.0:      # torpedoes came from there
             memo["threat"] = (dat[0], dat[1])
             sub_threat = True
-    cmd = _carrier_air_order(w, me, s)
+    cmd, lv = carrier_air_choice(w, me, s)
     th = memo.get("threat")
     if th is None:
         tx, ty = m / 2.0, m / 2.0
@@ -975,7 +975,7 @@ def carrier_captain(w, me: str, memo: dict) -> np.ndarray:
         aim = math.atan2(ey - s.y, ex - s.x)
     dt_ = _wrap(aim - s.turret)
     tur = 0 if dt_ > 0.03 else (2 if dt_ < -0.03 else 1)
-    a = [thr, turn, tur, 0, 0, 0, cmd] + [0] * (n - 7)  # missile head: strike / loadout
+    a = [thr, turn, tur, lv, 0, 0, cmd] + [0] * (n - 7)  # missile head: strike / loadout
     return np.array(a[:n], dtype=np.int64)
 
 
@@ -997,7 +997,7 @@ def _carrier_air_order(w, me: str, s) -> int:
     n_f = sum(1 for p in mine if p.loadout == "fighter")
     n_s = sum(1 for p in mine if p.loadout == "asw")
     raid = any(w.ships[p.owner].team != s.team and p.kind == "strike"
-               and p.loadout == "antiship" and p.missiles > 0
+               and p.loadout in ("antiship", "torpedo", "attack") and p.missiles > 0
                and math.hypot(p.x - s.x, p.y - s.y) <= 1500.0 for p in w.planes)
     enemy_cv = any(o.air_wing > 0 and not o.dead and o.team != s.team for o in w.ships.values())
     enemy_sub = any(o.submarine and not o.dead and o.team != s.team for o in w.ships.values())
@@ -1012,6 +1012,66 @@ def _carrier_air_order(w, me: str, s) -> int:
     if s.air_loadout != want:
         return _LOADOUT_CMD[want]
     return 1
+
+
+CARRIER_AA_LOW = 4             # enemy SAMs left covering the target: "AA depleted"
+CARRIER_AA_DAMAGED = 12        # ... and with the target below CARRIER_HP_LOW: torpedoes
+CARRIER_HP_LOW = 0.35
+SMALL_CLASSES = ("destroyer", "skiff", "supply", "patrol", "pirate", "submarine", "freighter")
+
+
+def target_sams(w, s, t) -> int:
+    """Enemy SAMs left that cover ship ``t``: its own, plus every area-SAM
+    ship whose range reaches it."""
+    n = 0
+    for o in w.ships.values():
+        if o.dead or o.team == s.team or o.sam_left <= 0:
+            continue
+        if o is t or (o.sam_area and math.hypot(o.x - t.x, o.y - t.y) <= o.sam_range):
+            n += o.sam_left
+    return n
+
+
+def strike_variant(w, me: str, s) -> str:
+    """Refit2 strike loadout for the next anti-ship launch: anti-ship
+    missiles while the target is covered by SAMs; once its SAM cover is
+    depleted (<= CARRIER_AA_LOW), attack planes against small ships and
+    torpedo bombers (2 : 1 with attack planes, by launches) against big ones; a badly
+    damaged big target (< CARRIER_HP_LOW) with thin cover gets torpedoes."""
+    tid = w.air_target(me, lo="torpedo")
+    if tid is None:
+        return "antiship"
+    t = w.ships[tid]
+    sams = target_sams(w, s, t)
+    small = t.ship_class in SMALL_CLASSES
+    hurt = t.hp / max(t.max_hp, 1.0) < CARRIER_HP_LOW
+    if sams <= CARRIER_AA_LOW:
+        if small:
+            return "attack"
+        n_t = s.air_launched.get("torpedo", 0)
+        n_k = s.air_launched.get("attack", 0)
+        return "torpedo" if n_t <= 2 * n_k else "attack"
+    if hurt and sams <= CARRIER_AA_DAMAGED and not small:
+        return "torpedo"
+    return "antiship"
+
+
+_STRIKE2_LEVEL = {"antiship": 0, "torpedo": 1, "attack": 2}
+
+
+def carrier_air_choice(w, me: str, s):
+    """(missile head, range level) for the scripted carrier: as
+    ``_carrier_air_order``; with the refit2 loadouts the anti-ship choice is
+    refined by ``strike_variant`` (selected with head 4 + range level 1 / 2)."""
+    cmd = _carrier_air_order(w, me, s)
+    if not s.strike2:
+        return cmd, 0
+    if cmd == 4 or (cmd in (1, 3) and s.air_loadout in ("antiship", "torpedo", "attack")):
+        want = strike_variant(w, me, s)
+        if s.air_loadout != want:
+            return 4, _STRIKE2_LEVEL[want]
+        return (1 if cmd == 4 else cmd), 0
+    return cmd, 0
 
 
 def bb_hunter_env(env, me: str, memo: dict) -> np.ndarray:
@@ -1044,6 +1104,8 @@ def bb_hunter(w, me: str, memo: dict) -> np.ndarray:
         for p in getattr(w, "planes", ()):
             if w.ships[p.owner].team == s.team or math.hypot(p.x - s.x, p.y - s.y) > sight:
                 continue
+            if p.kind == "helo":           # (refit2) a helicopter's track says nothing
+                continue
             sg = -1.0 if p.state == "o" or p.state == "out" else 1.0
             pts.append((p.x + sg * 700.0 * math.cos(p.heading),
                         p.y + sg * 700.0 * math.sin(p.heading)))
@@ -1062,9 +1124,9 @@ def bb_hunter(w, me: str, memo: dict) -> np.ndarray:
     if contact is not None:
         k, o, d = contact
         lv = int(np.argmin([abs(r - d) for r in s.shell_ranges]))
-        if not o.submerged and d <= s.max_range and abs(dt_) < s.fire_control_arc:
-            fire = 1
-        if not o.submerged and d > cfg.missile_min_range:
+        if not o.submerged and d <= s.max_range and abs(dt_) < max(s.fire_control_arc, 0.06):
+            fire = 1                       # (escorts without a director: within ~3.4 deg)
+        if not o.submerged and d > cfg.missile_min_range and s.has_vls:
             cmd = 4                                    # medium salvo: 8 missiles
         if d < 600.0:
             kk, off = s.best_tube(cfg)

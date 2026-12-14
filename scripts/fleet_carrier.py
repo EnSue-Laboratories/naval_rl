@@ -24,7 +24,16 @@ team logic that lives only in this script:
   not already covered by the whole group's inbound missiles (x0.3 hit
   share); a carrier that has it in strike radius aims its designator at
   it and orders an aimed strike (air order 3), else a normal strike (1).
-  Loadouts as ``_carrier_air_order`` (anti-ship vs battleships).
+  Loadouts as ``carrier_air_choice`` (refit2: anti-ship missiles while the
+  target has SAM cover, torpedo bombers / attack planes once it is gone).
+
+Mixed fleet (``--fleet battleship:1,cruiser:2,destroyer:2``): the "goz" side
+is any mix of 狗子号 / 小狗子号 / 柯基号 in the same line abreast; escorts
+(cruiser / destroyer) keep station (coast when ahead of the line) and only
+break off to hunt an enemy within ESCORT_ENGAGE px (the cruiser's satellite
+sees the whole map, so "in sight" is not enough). Ships are still named
+bb0..bbN in the results. ``--prerefit2``: the classes before modernization
+round 2 (no SAMs / helicopter / torpedo bombers / attack planes).
 
 Spawns: map 4000, BBs in a north-south line at x = 800 (SLOT apart), the
 carriers in a loose triangle around x = 3200 (gap 2400), +-80 px jitter
@@ -53,13 +62,16 @@ import numpy as np  # noqa: E402
 from naval import ships as ships_mod  # noqa: E402
 from naval.config import MatchConfig  # noqa: E402
 from naval.env import ACTION_SHAPE, NavalParallelEnv  # noqa: E402
-from naval.scripted import (_carrier_air_order, _mirror_inputs, _steer, _wrap,  # noqa: E402
+from naval.scripted import (carrier_air_choice, _mirror_inputs, _steer, _wrap,  # noqa: E402
                             bb_hunter, CARRIER_KITE, CARRIER_MARGIN, CARRIER_TOO_CLOSE)
 
 ACTION_REPEAT = 5
 DRAW_EPS = 0.01
 SLOT = 320.0          # px between BBs in the line
 SEP = 320.0           # px: min spacing of a carrier's kite point from the other carriers
+ESCORT_ENGAGE = 900.0  # px: an escort breaks formation for an enemy this close
+ESCORT_MSL = [1e9]     # --escort-missile-range: escorts' salvos only inside this (px)
+CLASS_CN = {"battleship": "狗子号", "cruiser": "小狗子号", "destroyer": "柯基号"}
 N_ACT = len(ACTION_SHAPE)
 
 
@@ -87,7 +99,7 @@ def bb_team_plot(w, bbs, team):
         for p in w.planes:
             if w.ships[p.owner].team == s.team or math.hypot(p.x - s.x, p.y - s.y) > sight:
                 continue
-            if p.kind == "aew":          # orbits its carrier: no useful track to backtrack
+            if p.kind in ("aew", "helo"):   # orbits its carrier / no carrier: no useful track
                 continue
             sg = -1.0 if p.state in ("o", "out") else 1.0
             pts.append((p.x + sg * 700.0 * math.cos(p.heading),
@@ -101,7 +113,9 @@ def bb_fleet(env, me, memo, team, bbs):
     w = env._world
     s = w.ships[me]
     a = bb_hunter(w, me, memo)
+    escort = s.ship_class != "battleship"
     contact = any(o.team != s.team and not o.dead and w.can_see(me, k)
+                  and (not escort or math.hypot(o.x - s.x, o.y - s.y) <= ESCORT_ENGAGE)
                   for k, o in w.ships.items())
     if contact:
         return _mirror_inputs(env, me, a)
@@ -130,6 +144,21 @@ def bb_fleet(env, me, memo, team, bbs):
     dt_ = _wrap(tw - s.turret)
     a[2] = 0 if dt_ > 0.02 else (2 if dt_ < -0.02 else 1)
     a[0] = 2
+    if escort:                                        # keep station with the line
+        cal = sum(((w.ships[b].x - cx) * math.cos(ang) + (w.ships[b].y - cy) * math.sin(ang))
+                  for b in live) / len(live)
+        if along - cal > 60.0:
+            a[0] = 1
+        a[4] = 0 if not any(o.team != s.team and not o.dead
+                            and math.hypot(o.x - s.x, o.y - s.y) <= s.max_range
+                            for o in w.ships.values()) else a[4]
+        if not any(o.team != s.team and not o.dead and w.can_see(me, k_)
+                   and math.hypot(o.x - s.x, o.y - s.y) <= w.cfg.missile_speed
+                   * w.cfg.missile_max_flight * 0.85
+                   and math.hypot(o.x - s.x, o.y - s.y) <= ESCORT_MSL[0]
+                   for k_, o in w.ships.items()):
+            a[6] = 0                                  # salvos only at targets in missile reach
+        a[5] = 0
     return _mirror_inputs(env, me, a)
 
 
@@ -169,7 +198,7 @@ def cv_fleet(env, me, memo, team, cvs):
     if foes:
         memo["threats"] = [(o.x, o.y) for _, _, o in foes]
         memo["threat"] = True
-    cmd = _carrier_air_order(w, me, s)
+    cmd, lv = carrier_air_choice(w, me, s)
     mates = [w.ships[c] for c in cvs if c != me and not w.ships[c].dead]
     th = memo.get("threat")
     aim = s.heading
@@ -226,18 +255,20 @@ def cv_fleet(env, me, memo, team, cvs):
     tgt = team.get("target")
     if cmd == 1 and tgt is not None:
         o = w.ships[tgt]
-        if math.hypot(o.x - s.x, o.y - s.y) <= w.strike_radius() and w.can_see(me, tgt):
+        lo = s.air_loadout if s.air_loadout in ("antiship", "torpedo", "attack") else "antiship"
+        if math.hypot(o.x - s.x, o.y - s.y) <= w.strike_radius(lo) and w.can_see(me, tgt):
             aim = math.atan2(o.y - s.y, o.x - s.x)
             cmd = 3
     dt_ = _wrap(aim - s.turret)
     tur = 0 if dt_ > 0.03 else (2 if dt_ < -0.03 else 1)
-    a = np.array(([thr, turn, tur, 0, 0, 0, cmd] + [0] * N_ACT)[:N_ACT], dtype=np.int64)
+    a = np.array(([thr, turn, tur, lv, 0, 0, cmd] + [0] * N_ACT)[:N_ACT], dtype=np.int64)
     return _mirror_inputs(env, me, a)
 
 
 # ---------------------------------------------------------------------- match
-def make_env(n_bb, n_cv, map_size, timeout, record, rdir):
+def make_env(n_bb, n_cv, map_size, timeout, record, rdir, refit2=True):
     ships_mod.set_refit(True)
+    ships_mod.set_refit2(refit2)
     cfg = dataclasses.replace(MatchConfig(), shaping=False, action_repeat=1,
                               timeout_s=timeout, timeout_hp_win=False, map_size=map_size)
     agents = [f"bb{i}" for i in range(n_bb)] + [f"cv{i}" for i in range(n_cv)]
@@ -267,17 +298,46 @@ def spawns(n_bb, n_cv, m, gap, swap, rng):
     return out
 
 
+def fleet_classes(spec, n_bb):
+    """``battleship:1,cruiser:2,destroyer:2`` -> class per line slot; the
+    battleships go in the middle of the line, escorts on the wings."""
+    if not spec:
+        return ["battleship"] * n_bb
+    out = []
+    for part in spec.split(","):
+        c, n = part.split(":")
+        out += [c.strip()] * int(n)
+    big = [c for c in out if c == "battleship"]
+    esc = [c for c in out if c != "battleship"]
+    line = list(big)
+    for k, c in enumerate(esc):          # alternate wings: escort, BB(s), escort
+        if k % 2 == 0:
+            line.append(c)
+        else:
+            line.insert(0, c)
+    return line
+
+
 def play(job):
-    n_bb, n_cv, seed, swap, m, gap, timeout, record, rdir = job
-    env = make_env(n_bb, n_cv, m, timeout, record, rdir)
+    n_bb, n_cv, seed, swap, m, gap, timeout, record, rdir = job[:9]
+    fspec = job[9] if len(job) > 9 else None
+    refit2 = job[10] if len(job) > 10 else True
+    ESCORT_MSL[0] = job[11] if len(job) > 11 else 1e9
+    cls = fleet_classes(fspec, n_bb)
+    n_bb = len(cls)
+    env = make_env(n_bb, n_cv, m, timeout, record, rdir, refit2)
     bbs = [f"bb{i}" for i in range(n_bb)]
     cvs = [f"cv{i}" for i in range(n_cv)]
     rng = np.random.default_rng(seed)
-    opts = {"classes": {**{a: "battleship" for a in bbs}, **{a: "carrier" for a in cvs}},
+    cnt_cls = defaultdict(int)
+    names = {}
+    for a, c in zip(bbs, cls):
+        cnt_cls[c] += 1
+        names[a] = f"{CLASS_CN.get(c, c)}{cnt_cls[c]}"
+    opts = {"classes": {**{a: c for a, c in zip(bbs, cls)}, **{a: "carrier" for a in cvs}},
             "teams": {**{a: 0 for a in bbs}, **{a: 1 for a in cvs}},
             "spawns": spawns(n_bb, n_cv, m, gap, swap, rng),
-            "names": {**{a: f"狗子号{i + 1}" for i, a in enumerate(bbs)},
-                      **{a: f"鹈鹕号{i + 1}" for i, a in enumerate(cvs)}}}
+            "names": {**names, **{a: f"鹈鹕号{i + 1}" for i, a in enumerate(cvs)}}}
     env.reset(seed=seed, options=opts)
     w = env._world
     side_cv = sum(w.ships[c].x for c in cvs) / n_cv
@@ -287,6 +347,7 @@ def play(job):
     gun_on_cv = defaultdict(float)    # BB gun damage on carriers
     launched = defaultdict(int)
     lost = defaultdict(int)
+    sams = defaultdict(int)
     sinks = []
     orig = env._record_tick
 
@@ -301,6 +362,10 @@ def play(job):
                     gun_on_cv[ev["on"]] += float(ev["damage"])
             elif t == "plane_launch":
                 launched[ev.get("loadout", "antiship")] += len(ev["planes"])
+            elif t == "sam_launch" and ev.get("weapon"):
+                sams[ev["weapon"]] += 1
+            elif t == "helo_launch":
+                launched["helo"] += 1
             elif t == "aew_launch":
                 launched["aew"] += 1
             elif t == "plane_down":
@@ -361,7 +426,8 @@ def play(job):
     return {"n_bb": n_bb, "n_cv": n_cv, "seed": seed, "swap": swap, "result": res, "how": how,
             "t": round(w.t, 1), "bb_sunk": bb_dead, "cv_sunk": cv_dead,
             "hp_bb": round(hb, 3), "hp_cv": round(hc, 3), "sinks": sinks,
-            "launched": dict(launched), "lost": dict(lost),
+            "launched": dict(launched), "lost": dict(lost), "sams_fired": dict(sams),
+            "classes": cls,
             "planes_lost": sum(w.ships[c].planes_lost for c in cvs),
             "min_dist": round(min_d), "gun_on_cv": {c: round(v) for c, v in gun_on_cv.items()},
             "dmg": {k_: round(v) for k_, v in dmg.items()}, "peak_planes": peak_planes,
@@ -382,6 +448,7 @@ def summarize(rows):
             "cv_sunk_mean": round(sum(r["cv_sunk"] for r in rows) / n, 2),
             "launched_mean": {k: round(v, 1) for k, v in agg("launched").items()},
             "lost_mean": {k: round(v, 1) for k, v in agg("lost").items()},
+            "sams_mean": {k: round(v, 1) for k, v in agg("sams_fired").items()},
             "dmg_mean": {k: round(v) for k, v in agg("dmg").items()},
             "min_dist_min": min(r["min_dist"] for r in rows),
             "min_dist_mean": round(sum(r["min_dist"] for r in rows) / n),
@@ -406,10 +473,18 @@ def main():
     ap.add_argument("--jobs", type=int, default=4)
     ap.add_argument("--json", default=None)
     ap.add_argument("--record", default=None, metavar="DIR")
+    ap.add_argument("--fleet", default=None, metavar="CLS:N,...",
+                    help="mixed goz side, e.g. battleship:1,cruiser:2,destroyer:2 (overrides --bbs)")
+    ap.add_argument("--prerefit2", action="store_true",
+                    help="classes before modernization round 2 (no SAMs / helo / new loadouts)")
+    ap.add_argument("--escort-missile-range", type=float, default=1e9,
+                    help="escorts fire anti-ship salvos only at targets this close (default: "
+                         "anywhere in missile reach)")
     args = ap.parse_args()
     swaps = (False,) if args.no_swap else (False, True)
     jobs = [(args.bbs, args.cvs, args.seed_base + k, s, args.map_size, args.gap, args.timeout,
-             bool(args.record), args.record or "replays/fleet_carrier")
+             bool(args.record), args.record or "replays/fleet_carrier", args.fleet,
+             not args.prerefit2, args.escort_missile_range)
             for k in range(args.seeds) for s in swaps]
     t0 = time.time()
     if args.jobs > 1:

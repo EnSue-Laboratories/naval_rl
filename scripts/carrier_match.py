@@ -74,6 +74,8 @@ def play(job):
                 aa[f"{ev.get('agent')}:{ev.get('kind')}:{ev.get('weapon')}"] += 1
             elif t == "plane_lost":
                 aa[f"{ev.get('agent')}:{ev.get('kind')}:{ev.get('reason')}"] += 1
+            if t == "sam_launch" and ev.get("agent") in cnt and ev.get("weapon"):
+                cnt[ev["agent"]]["sam_" + ev["weapon"]] += 1
             if t in ("plane_launch", "missile_launch", "plane_land", "aew_launch", "torpedo_launch",
                      "sam_launch", "smoke", "decoy", "air_dc", "asw_contact", "nuke_launch",
                      "emp_launch") and ev.get("agent") in cnt:
@@ -152,7 +154,12 @@ def main():
     ap.add_argument("--names", default=None, metavar="CV,BB")
     ap.add_argument("--enemy-class", default="battleship",
                     help="ship_1's class (battleship; submarine / carrier with --bb scripted)")
+    ap.add_argument("--prerefit2", action="store_true",
+                    help="classes before modernization round 2 (no SAMs / helo / torpedo "
+                         "bombers / attack planes)")
     args = ap.parse_args()
+    if args.prerefit2:
+        os.environ["DUEL_PREREFIT2"] = "1"
     swaps = (False,) if args.no_swap else (False, True)
     names = tuple(args.names.split(",")) if args.names else None
     jobs = [(args.carrier, args.bb, args.seed_base + k, s, bool(args.record), args.record, names,

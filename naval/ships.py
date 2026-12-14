@@ -230,6 +230,17 @@ class ShipClass:
     air_wing: int = 0
     catapults: int = 1            # strike planes launched together every cfg.plane_launch_s
     aew: bool = False
+    # modernization round 2 (refit2, wpd 2026-12-13; ``set_refit2``): ship-to-air
+    # missiles (stock, range, launchers; ``sam_area`` = area air defence that
+    # also covers allies; ``sam_name`` = the weapon name in events), an ASW
+    # helicopter (柯基号) and the carrier's torpedo-bomber / attack loadouts
+    sam_stock: int = 0
+    sam_range: float = 0.0
+    sam_launchers: int = 0
+    sam_area: bool = False
+    sam_name: str = "ship_sam"
+    helo: int = 0
+    strike2: bool = False
 
     def stats(self, cfg: MatchConfig, loadout: Optional[Loadout] = None) -> Dict:
         """Flat stats dict for ``world.Ship`` (``loadout`` needed iff
@@ -358,6 +369,13 @@ class ShipClass:
             "air_wing": int(self.air_wing),
             "catapults": int(self.catapults),
             "aew": bool(self.aew),
+            "sam_stock": int(self.sam_stock),
+            "sam_range": float(self.sam_range),
+            "sam_launchers": int(self.sam_launchers),
+            "sam_area": bool(self.sam_area),
+            "sam_name": str(self.sam_name),
+            "helo": int(self.helo),
+            "strike2": bool(self.strike2),
             "broadside": (None if self.broadside is None else {
                 "cannons": self.broadside.cannons,
                 "shell_damage": self.broadside.shell_damage,
@@ -903,8 +921,51 @@ def set_refit(on: bool = True) -> None:
     registry (狗子号 8 MGs, 1 CIWS on 小狗子号 / 柯基号, 30 mm on 狗粮袋子号,
     no Gatlings / Phalanx / IFF; 猫猫号 8 kn submerged, no quiet running,
     15 s nuke countdown (cfg), no EMP, straight 20 px/s torpedoes)."""
-    for c in (BATTLESHIP, CRUISER, DESTROYER, SUPPLY, SUBMARINE):
-        SHIP_CLASSES[c.name] = c if on else PRE_REFIT[c.name]
+    _REFIT["on"] = bool(on)
+    _rebuild()
+
+
+#: refit2 additions (wpd 2026-12-13, all ADDED on top of the existing kit:
+#: no VLS cell, gun, tube or ASW item is traded away)
+REFIT2_EXTRAS: Dict[str, Dict] = {
+    # 狗子号: 32 SAMs, 1200 px, 2 launchers (<= 2 launches/s), self-defence
+    "battleship": dict(sam_stock=32, sam_range=1200.0, sam_launchers=2, sam_name="bb_sam"),
+    # 小狗子号: area air defence, 64 SAMs, 1500 px, covers allies; radar 1000
+    "cruiser": dict(sam_stock=64, sam_range=1500.0, sam_launchers=2, sam_area=True,
+                    sam_name="area_sam", radar_range=1000.0),
+    # 柯基号: short-range SAM 16 x 800 px + one ASW helicopter
+    "destroyer": dict(sam_stock=16, sam_range=800.0, sam_launchers=2, sam_name="sr_sam",
+                      helo=1),
+    # 鹈鹕号: torpedo-bomber and attack-plane loadouts
+    "carrier": dict(strike2=True),
+}
+_REFIT = {"on": True, "on2": True}
+
+
+def _rebuild() -> None:
+    base = {c.name: c for c in (BATTLESHIP, CRUISER, DESTROYER, SUPPLY, SUBMARINE, CARRIER)}
+    for name, c in base.items():
+        if not _REFIT["on"] and name in PRE_REFIT:
+            c = PRE_REFIT[name]
+        if _REFIT["on2"] and name in REFIT2_EXTRAS:
+            c = dataclasses.replace(c, **REFIT2_EXTRAS[name])
+        SHIP_CLASSES[name] = c
+
+
+def set_refit2(on: bool = True) -> None:
+    """Modernization round 2 (default: on): SAMs on 狗子号 / 小狗子号 (area) /
+    柯基号, the 柯基号 ASW helicopter, the carrier's torpedo-bomber and
+    attack-plane loadouts. ``False`` = the classes as before (old benchmarks
+    and checkpoints stay comparable). Independent of ``set_refit``."""
+    _REFIT["on2"] = bool(on)
+    _rebuild()
+
+
+def refit2_on() -> bool:
+    return _REFIT["on2"]
+
+
+_rebuild()
 
 
 def get_class(name: Optional[str]) -> ShipClass:

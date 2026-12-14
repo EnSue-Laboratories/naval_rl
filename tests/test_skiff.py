@@ -1,3 +1,4 @@
+import dataclasses
 """海盗快艇 (pirate skiff, wpd) + 狗子号 v2 heavy machine guns."""
 import math
 
@@ -212,7 +213,8 @@ def test_refit_stats_and_prerefit_switch():
         assert get_class("supply").gun.mounts == (16.0,)
     finally:
         ships.set_refit(True)
-    assert get_class("battleship") is ships.BATTLESHIP
+    assert get_class("battleship") == dataclasses.replace(
+        ships.BATTLESHIP, **ships.REFIT2_EXTRAS["battleship"])   # refit2 adds SAMs on top
 
 
 def test_gatlings_reach_250_and_reload_fast():

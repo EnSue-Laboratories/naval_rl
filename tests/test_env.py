@@ -429,7 +429,7 @@ def test_damage_control_halves_fire_duration():
 
 def test_part_damage_effects_and_repair():
     from naval.env import OBS_DIM
-    assert OBS_DIM == 259      # v12: + 12 carrier / aircraft features (v11 = 247)
+    assert OBS_DIM == 265      # v13: + 6 refit2 SAM / helo / loadout features (v12 = 259)
     env = _world_env(450.0, fire_chance=0.0, detonation_chance=0.0)
     s0 = env._world.ships["ship_0"]
     hold = np.array([1, 1, 1, 0, 0])
@@ -1149,7 +1149,7 @@ def test_missile_kinematics_and_homing():
     assert any(e["type"] == "missile_hit" for e in w.event_log), "homing should still hit"
 
 
-def test_missile_launch_needs_lock_and_vls_cooldown():
+def test_missile_launch_needs_lock_and_vls_cooldown(prerefit2):
     from naval.env import _VLS_BASE
     env = _cruiser_env(800.0)
     w = env._world
@@ -1269,7 +1269,7 @@ def _intercept_run(p):
     return env, w
 
 
-def test_auto_interception_kills_with_p1():
+def test_auto_interception_kills_with_p1(prerefit2):
     env, w = _intercept_run(1.0)
     log = w.event_log
     il = [e for e in log if e["type"] == "intercept_launch"]
@@ -1281,7 +1281,7 @@ def test_auto_interception_kills_with_p1():
     assert w.missiles == []
 
 
-def test_interceptor_waits_for_range_and_respects_cooldown():
+def test_interceptor_waits_for_range_and_respects_cooldown(prerefit2):
     env = _cruiser_env(800.0, opp="cruiser", intercept_p=0.0)
     w = env._world
     s0 = w.ships["ship_0"]
@@ -1405,7 +1405,7 @@ def test_adapter_loads_a_torpedo_era_checkpoint():
     assert torch.all(probs[:, 0] > 0.97)
 
 
-def test_missiles_reach_the_replay_sounds_and_crew_lines(tmp_path):
+def test_missiles_reach_the_replay_sounds_and_crew_lines(tmp_path, prerefit2):
     import sys
     from pathlib import Path
     sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "viewer"))
@@ -1468,7 +1468,7 @@ def test_missile_salvo_ripples_and_interceptors_fire_at_once(prerefit):
 
 
 
-def test_limited_interceptor_stock():
+def test_limited_interceptor_stock(prerefit2):
     env = _cruiser_env(700.0, opp="cruiser", 
                        intercept_cooldown=0.0, intercept_p=1.0, interceptor_stock=2)
     fire = np.array([1, 1, 1, 0, 0, 0, 3])   # option 3 = 4-missile salvo

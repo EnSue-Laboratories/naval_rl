@@ -75,6 +75,7 @@ def load_side(spec, ship_class, rng):
 
 def make_env(record=False, replays_dir="replays/duel"):
     ships_mod.set_refit(True)
+    ships_mod.set_refit2(os.environ.get("DUEL_PREREFIT2") != "1")   # modernization round 2
     if os.environ.get("DUEL_SUB_PREREFIT") == "1":   # --sub-prerefit: the old 猫猫号 rules
         ships_mod.SHIP_CLASSES["submarine"] = ships_mod.PRE_REFIT["submarine"]
     cfg = dataclasses.replace(MatchConfig(), shaping=False, action_repeat=1,

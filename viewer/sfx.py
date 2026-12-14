@@ -179,6 +179,13 @@ def tick_sounds(tick: dict, small_gun: Iterable[str] = ()) -> List[str]:
         names.append("gun_small")
     if "plane_down" in types:
         names.append("hit")
+    # refit2: 30 mm strafing runs, bombs going off, helicopter launches
+    if "strafe" in types:
+        names.append("ciws")
+    if "bomb_burst" in types:
+        names.append("big")
+    if "helo_launch" in types:
+        names.append("ping")
     if "ping" in types:
         names.append("ping")
     if "depth_charge_burst" in types or "asw_rocket_burst" in types or "air_dc_burst" in types:

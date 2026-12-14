@@ -3,7 +3,9 @@
 Fleet carrier video (scripts/fleet_carrier.py --record): 狗子号 fleet in
 orange vs the 鹈鹕号 group in teal, a legend + per-carrier air panels, and
 a tracking camera that zooms to keep every live ship in view (planes are
-fixed-size sprites, so they stay visible on the 4000 px sea)."""
+fixed-size sprites, so they stay visible on the 4000 px sea). Mixed goz
+fleets (--fleet) get a per-class legend with SAMs left; the title card lists
+the classes in the replay; --intro LINE replaces the default intro lines."""
 import json, os, subprocess, sys
 from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
@@ -24,6 +26,11 @@ argv = sys.argv[1:]
 card = []
 while "--card" in argv:
     k = argv.index("--card"); card.append(argv[k + 1]); del argv[k:k + 2]
+intro = []
+while "--intro" in argv:
+    k = argv.index("--intro"); intro.append(argv[k + 1]); del argv[k:k + 2]
+CN = {"battleship": "狗子号", "cruiser": "小狗子号", "destroyer": "柯基号", "carrier": "鹈鹕号"}
+LO = {"A": "反舰导弹", "S": "反潜", "F": "制空", "T": "鱼雷机", "K": "攻击机"}
 out, rp, a, b, sp, title, sub = argv[:7]
 a, b, sp = int(a), int(b), float(sp)
 fps = 30
@@ -61,11 +68,19 @@ def legend(v, tk):
     tot = lambda t: sum(1 for s in ships if team.get(s["agent"]) == t)  # noqa: E731
     up = sum(1 for pl in tk.get("planes") or () if pl[2] == "s")
     lost = sum(s["air"][2] for s in ships if s.get("air"))
-    lines = [(GOZ[0], f"■ 狗子号 战列舰 {alive(0)}/{tot(0)}"),
-             (PEL[0], f"■ 鹈鹕号 航母 {alive(1)}/{tot(1)}"),
-             (W, f"小鹈鹕 空中 {up} · 损失 {lost}"),
-             (W, f"t = {tk['t']:.0f} s")]
-    pw = 214
+    cls = lambda a: (v.replay["agents"].get(a) or {}).get("class", "")  # noqa: E731
+    lines = []
+    for c in ("battleship", "cruiser", "destroyer"):
+        mine = [s for s in ships if team.get(s["agent"]) == 0 and cls(s["agent"]) == c]
+        if not mine:
+            continue
+        live = [s for s in mine if not s["dead"]]
+        sam = sum(s.get("sam", 0) for s in live)
+        lines.append((GOZ[0], f"■ {CN[c]} {len(live)}/{len(mine)} · SAM {sam}"))
+    lines += [(PEL[0], f"■ 鹈鹕号 航母 {alive(1)}/{tot(1)}"),
+              (W, f"小鹈鹕 空中 {up} · 损失 {lost}"),
+              (W, f"t = {tk['t']:.0f} s")]
+    pw = 250
     panel = pygame.Surface((pw, 8 + 22 * len(lines)), pygame.SRCALPHA); panel.fill((0, 0, 0, 165))
     screen.blit(panel, (8, 26))
     for n, (c, l) in enumerate(lines):
@@ -88,7 +103,9 @@ def air_panels(v, tk):
             screen.blit(tiny.render(f"{name} 已沉没", True, (255, 120, 110)), (x0, top + 6))
             continue
         up = sum(1 for pl in tk.get("planes") or () if pl[1] == cv["agent"] and pl[2] == "s")
-        screen.blit(tiny.render(f"{name} · 空中 {up} · 甲板 {air[0]}", True, col), (x0, top + 6))
+        lo = LO.get(air[6] if len(air) > 6 else "A", "")
+        screen.blit(tiny.render(f"{name} · 空中 {up} · 甲板 {air[0]} · {lo}", True, col),
+                    (x0, top + 6))
         aew = "预警机 在空" if air[3] else "预警机 补发"
         screen.blit(tiny.render(f"损失 {air[2]}/240 · {aew}", True, W), (x0, top + 30))
 
@@ -96,18 +113,28 @@ def air_panels(v, tk):
 screen.fill((8, 20, 32))
 center(pygame.font.Font(cjk, 40), title, 170, W)
 center(mid, sub, 240, GOLD)
-center(small, "橙 = 狗子号 战列舰 ×5 (scripted 猎手, 横队推进)", 320, GOZ[0])
-center(small, "青 = 鹈鹕号 航母 ×3 (每艘 240 小鹈鹕 · 4 弹射器)", 356, PEL[0])
-center(small, "规则不变 · 地图 4000 · 间距 2400 · 1200 s", 392, (190, 205, 220))
-screen.blit(pelican_bike(PEL[0], 120, 1, False, True), (WIN_W // 2 - 130, 470))
-screen.blit(pelican_bike(PEL[1], 140, -1, True, False), (WIN_W // 2 + 10, 462))
+_rp0 = json.load(open(rp))
+_cnt = {}
+for _a, _v in _rp0["agents"].items():
+    _cnt[_v.get("class", "")] = _cnt.get(_v.get("class", ""), 0) + 1
+_goz = " + ".join(f"{CN[c]} ×{_cnt[c]}" for c in ("battleship", "cruiser", "destroyer") if c in _cnt)
+lines0 = intro or [f"橙 = {_goz} (scripted, 横队推进)",
+                   f"青 = 鹈鹕号 航母 ×{_cnt.get('carrier', 0)} (每艘 240 小鹈鹕 · 4 弹射器)",
+                   "地图 4000 · 间距 2400"]
+for _k, _l in enumerate(lines0):
+    center(small, _l, 320 + 36 * _k, GOZ[0] if _k == 0 else PEL[0] if _k == 1 else (190, 205, 220))
+_y0 = 320 + 36 * len(lines0) + 40
+screen.blit(pelican_bike(PEL[0], 110, 1, False, True), (WIN_W // 2 - 250, _y0))
+screen.blit(pelican_bike(PEL[1], 110, 1, False, False, "torpedo"), (WIN_W // 2 - 120, _y0))
+screen.blit(pelican_bike(PEL[2], 110, -1, False, False, "bombs"), (WIN_W // 2 + 10, _y0))
+screen.blit(pelican_bike(GOZ[0], 110, -1, False, False, "helo", 1), (WIN_W // 2 + 140, _y0))
 emit(int(fps * 4.0))
 
 rep = json.load(open(rp))
 v = Viewer(rep)
 v._draw_fleet_overlay = lambda *_: None
 v.show_radar = True
-v.plane_icon_w = 22
+v.plane_icon_w = int(os.environ.get("PLANE_ICON_W", "22"))   # px per sprite
 if hasattr(v, "set_voice_speed"):
     v.set_voice_speed(sp)
 step = sp / (fps * rep["config"]["dt"])

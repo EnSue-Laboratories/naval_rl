@@ -62,7 +62,9 @@ WAKE_TICKS = 60      # wake trail length
 LINE_SECONDS = 2.5   # crew line subtitle stays this many game seconds
 DMG_TICKS = 16       # floating damage numbers
 PART_LABEL = {"engine": "ENGINE", "rudder": "RUDDER", "turret": "TURRET",
-              "radar": "RADAR", "flooding": "FLOOD"}
+              "radar": "RADAR", "flooding": "FLOOD", "gatling": "GATLING",
+              "phalanx": "PHALANX"}
+SAM_WEAPONS = ("bb_sam", "area_sam", "sr_sam")   # refit2 ship SAMs (aa_fire weapons)
 M_PER_PX = 1.3       # world scale (see naval/config.py) for the knots readout
 KN_PER_MS = 1.94384
 POST_TICKS = 50      # keep animating this long after the last tick (sinking)
@@ -435,6 +437,27 @@ class Viewer:
         """Missiles: a small light body with a fading grey smoke trail;
         interceptors: thinner, white, with a short bright trail."""
         for m in tick.get("missiles", ()):
+            if m.get("kind") == "ssam":         # refit2 ship SAM: team-tinted long trail
+                life = INT_TRAIL_TICKS * 3
+                hist = self.msl_hist.get(m["id"], ())
+                pts = [(i, x, y) for i, x, y in hist if self.i - life <= i <= self.i]
+                col = self._col(m["owner"], OUTLINE)
+                for (i0, x0, y0), (i1, x1, y1) in zip(pts, pts[1:]):
+                    a = int(230 * (1 - (self.i - i1) / life))
+                    if a > 0:
+                        pygame.draw.line(fx, (245, 248, 255, a), P(x0, y0), P(x1, y1), 2)
+                        pygame.draw.line(fx, col + (a // 2,), P(x0, y0), P(x1, y1), 1)
+                h = m["heading"]
+                ch, sh = math.cos(h), math.sin(h)
+                x, y = m["x"], m["y"]
+                body = [P(x + lx * ch - ly * sh, y + lx * sh + ly * ch)
+                        for lx, ly in ((7, 0), (4.5, 1.2), (-7, 1.2), (-7, -1.2), (4.5, -1.2))]
+                pygame.draw.polygon(fx, (255, 255, 255, 255), body)
+                nx, ny = P(x + 5 * ch, y + 5 * sh)
+                pygame.draw.circle(fx, col + (255,), (int(nx), int(ny)), 2)
+                tail = P(x - 9 * ch, y - 9 * sh)
+                pygame.draw.circle(fx, (255, 210, 120, 240), (int(tail[0]), int(tail[1])), 2)
+                continue
             intc = m.get("kind") in ("interceptor", "sam")
             life = INT_TRAIL_TICKS if intc else MSL_TRAIL_TICKS
             hist = self.msl_hist.get(m["id"], ())
@@ -1352,6 +1375,12 @@ class Viewer:
             if age < PING_TICKS // 2:
                 self._ring_label(fx, x, y, max(rr, 30.0), "PING", SONAR_COLOR)
         for c in tick.get("charges", ()):
+            if c["kind"] == "bomb":              # 攻击机 bomb falling: shrinking shadow
+                x, y = P(c["x"], c["y"])
+                f = max(0.0, min(1.0, c["t_left"] / float(self.cfg.get("plane_bomb_fuse", 1.0))))
+                pygame.draw.circle(fx, (20, 20, 24, 120), (int(x), int(y)), int(2 + 5 * f))
+                pygame.draw.circle(fx, (40, 40, 46, 255), (int(x - 4 * f), int(y - 10 * f)), 3)
+                continue
             if c["kind"] in ("depth_charge", "air_dc"):   # a dark can sinking, bubbles
                 x, y = P(c["x"], c["y"])
                 pygame.draw.circle(fx, (30, 35, 40, 220), (int(x), int(y)), 3)
@@ -1391,6 +1420,21 @@ class Viewer:
                     self._ring_label(fx, x, y, 14.0, "DECOY" if ev["type"] == "torpedo_end"
                                      else "TORP KILL", col)
         for j, k, ev, age in self._recent(SPLASH_TICKS * 2):
+            if ev["type"] == "bomb_burst":       # bomb: fireball on a hull, else a splash
+                f = age / (SPLASH_TICKS * 2)
+                x, y = P(ev["x"], ev["y"])
+                if ev.get("hit"):
+                    pygame.draw.circle(fx, (255, 150, 50, int(230 * (1 - f))), (int(x), int(y)),
+                                       int(6 + 20 * f))
+                    pygame.draw.circle(fx, (255, 240, 170, int(250 * (1 - f))), (int(x), int(y)),
+                                       int(3 + 8 * f))
+                    if age < SPLASH_TICKS:
+                        self._ring_label(fx, x, y, 22.0, "BOMB", (255, 190, 90))
+                else:
+                    hgt = 16 * math.sin(min(1.0, f * 2.0) * math.pi)
+                    pygame.draw.ellipse(fx, (240, 248, 255, int(220 * (1 - f))),
+                                        (x - 4, y - hgt - 2, 8, hgt + 4))
+                continue
             if ev["type"] not in ("depth_charge_burst", "asw_rocket_burst", "air_dc_burst"):
                 continue
             f = age / (SPLASH_TICKS * 2)
@@ -1790,13 +1834,16 @@ class Viewer:
                 elif wpn == "aam":                             # air-to-air missile
                     pygame.draw.line(fx, (255, 255, 255, a), (x0, y0), (x1, y1), 1)
                     pygame.draw.circle(fx, (255, 230, 150, a), (int(x1), int(y1)), 3)
+                elif wpn in SAM_WEAPONS:                       # ship SAM reaches its plane
+                    r = _rng(j, k)
+                    self._draw_intercept(fx, x1, y1, age * 2, r, bool(ev.get("kill")))
                 elif wpn in ("mg", "ciws"):
                     col = (255, 160, 60) if wpn == "mg" else (255, 250, 210)
                     r = _rng(j, k)
                     for _ in range(2):
                         ox, oy = (r.random() - 0.5) * 14, (r.random() - 0.5) * 14
                         pygame.draw.line(fx, col + (a,), (x0, y0), (x1 + ox, y1 + oy), 1)
-            elif typ == "plane_down":
+            if typ == "plane_down":
                 f = age / PLANE_DOWN_TICKS
                 x, y = P(ev["x"], ev["y"])
                 y += 18 * f                                    # falling
@@ -1813,6 +1860,18 @@ class Viewer:
                     fx_, fy_ = x + math.cos(ang) * sp * f, y + math.sin(ang) * sp * f + 10 * f
                     pygame.draw.line(fx, (245, 245, 250, int(230 * (1 - f))), (fx_, fy_),
                                      (fx_ + 3, fy_ - 1), 1)
+            elif typ == "strafe" and age < AA_TICKS:           # 30 mm strafing burst
+                x0, y0 = P(ev["x"], ev["y"])
+                x1, y1 = P(ev["sx"], ev["sy"])
+                a = int(240 * (1 - age / AA_TICKS))
+                r = _rng(j, k)
+                for _ in range(3):
+                    ox, oy = (r.random() - 0.5) * 16, (r.random() - 0.5) * 16
+                    pygame.draw.line(fx, (255, 230, 80, a), (x0, y0), (x1 + ox, y1 + oy), 1)
+                    pygame.draw.circle(fx, (255, 200, 90, a), (int(x1 + ox), int(y1 + oy)), 2)
+            if typ == "plane_down" and ev.get("weapon") in SAM_WEAPONS and age < 14:
+                x, y = P(ev["x"], ev["y"])
+                self._ring_label(fx, x, y, 16.0, "SAM", (200, 235, 255))
             elif typ == "asw_contact" and age < 20:            # sonobuoy contact ring
                 x, y = P(ev["x"], ev["y"])
                 pygame.draw.circle(fx, SONAR_COLOR + (int(220 * (1 - age / 20)),),
@@ -1839,8 +1898,12 @@ class Viewer:
                 r = int(14 + 3 * math.sin(self._vi * 0.4))
                 pygame.draw.circle(fx, (150, 220, 255, 120), (int(sx), int(sy)), r, 1)
             facing = 1 if math.cos(h) >= 0 else -1
+            lo = pl[8] if len(pl) > 8 else "A"
+            payload = ("torpedo" if lo == "T" else "bombs" if lo == "K" else
+                       "helo" if kind == "h" else "")
             spr = pelican_bike(tuple(col), int(iw * (1.25 if kind == "a" else 1.0)), facing,
-                               kind == "a", len(pl) > 7 and pl[7] > 0)
+                               kind == "a", len(pl) > 7 and pl[7] > 0 and not payload,
+                               payload, (self._vi // 2) % 2 if kind == "h" else 0)
             fx.blit(spr, (int(sx - spr.get_width() / 2), int(sy - spr.get_height() / 2)))
             lo = pl[8] if len(pl) > 8 else "A"
             if kind == "s" and lo in ("S", "F"):              # loadout tag above the sprite

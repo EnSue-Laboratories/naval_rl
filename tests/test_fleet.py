@@ -575,7 +575,7 @@ def test_pirate_waves_respawn_as_pirates_and_scripted_captain_plays_mirrored():
 
 
 
-def test_destroyer_point_defense_intercepts_with_a_limited_stock():
+def test_destroyer_point_defense_intercepts_with_a_limited_stock(prerefit2):
     """wpd: 柯基号 gets 8 self-defence interceptors (no VLS, no anti-ship
     missiles), auto-fired under the cruiser's rules."""
     from naval.ships import get_class

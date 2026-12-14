@@ -302,6 +302,73 @@ AEW_ORBIT_R = 150.0            # px
 AEW_SPEED = 100.0              # px/s
 AEW_RELAUNCH_S = 120.0         # s
 
+# ---- modernization round 2 ("refit2", wpd 2026-12-13; ships.set_refit2) ------
+# Ship-to-air missiles (SAM, automatic with IFF, a class stock): a ready
+# launcher (SAM_COOLDOWN s each) fires at the most urgent enemy aircraft in
+# range that no SAM chases yet (armed strike planes first); with no aircraft
+# to shoot, at an enemy anti-ship missile aimed at the ship (area SAM: at any
+# ally in range) with SAM_P_MISSILE. Guidance needs the radar (knocked out:
+# eyes only). Self-defence SAMs engage aircraft that target the ship, fly at
+# it, or come within SAM_SELF_R; area SAMs any aircraft in range.
+SAM_SPEED = 400.0              # px/s
+SAM_TURN_RATE = 4.0            # rad/s
+SAM_P_AIR = 0.7                # kill chance vs aircraft (planes, AEW, helicopters)
+SAM_P_MISSILE = 0.5            # kill chance vs an anti-ship missile
+SAM_COOLDOWN = 1.0             # s per launcher (2 launchers -> 2 launches/s)
+SAM_RADIUS = 10.0              # px: reaches its target
+SAM_SELF_R = 600.0             # px: any aircraft this close is a threat to the ship
+# 鱼雷机 torpedo bomber (carrier loadout "torpedo"): drop tanks, one air-dropped
+# torpedo released within PLANE_TORP_DROP px of the target (low and close:
+# inside Phalanx / Gatling reach), a homing torpedo (decoys / ATTs can stop
+# it, Phalanx cannot); a hit floods the ship for PLANE_TORP_FLOOD_S
+PLANE_TORP_RANGE = 2800.0      # px per sortie
+PLANE_TORP_DROP = 300.0        # px
+PLANE_TORP_DAMAGE = 300.0
+PLANE_TORP_SPEED = 30.0        # px/s
+PLANE_TORP_RUN = 600.0         # px
+PLANE_TORP_FLOOD_S = 30.0      # s of flooding (cfg.flood_dps; damage control halves it)
+PLANE_TORP_FLOOD_DPS = 4.0     # HP/s while that flooding lasts (cfg.flood_dps = ordinary)
+# 攻击机 attack plane (loadout "attack"): 30 mm cannon (PLANE_GUN_RANGE, one
+# burst per PLANE_GUN_BURST s while pointed at the target: ~40 hull damage
+# per pass on an armoured BB, deadly to boats; each burst may knock out an
+# exposed Gatling / Phalanx mount or the radar) + PLANE_BOMBS bombs dropped
+# from overhead (cannot be intercepted; big fire / part chances); a second
+# strafing pass, then home.
+PLANE_ATTACK_RANGE = 3000.0    # px per sortie
+PLANE_GUN_RANGE = 300.0        # px
+PLANE_GUN_DAMAGE = 8.0         # per burst (30 mm: the belt halves it)
+PLANE_GUN_BURST = 0.2          # s
+PLANE_GUN_BURSTS = 24          # bursts per sortie (two passes)
+PLANE_GUN_ARC = 0.35           # rad: fires only pointed this close at the target
+PLANE_BOMBS = 2
+PLANE_BOMB_DAMAGE = 200.0
+PLANE_BOMB_RADIUS = 6.0        # px beyond the hull beam
+PLANE_BOMB_FUSE = 1.0          # s falling
+PLANE_BOMB_SPREAD = 12.0       # px (std, per bomb)
+PLANE_BOMB_DROP_R = 30.0       # px from the predicted spot: release
+PLANE_BOMB_EFFECT = 2.0        # x fire / part / detonation chances
+PLANE_PART_MG_P = 0.04         # per cannon burst: one Gatling mount out
+PLANE_PART_CIWS_P = 0.03       # ... one Phalanx mount out
+PLANE_PART_RADAR_P = 0.02      # ... the radar out (PART_DURATION)
+AA_PART_DOWN_S = 90.0          # s a shot-up Gatling / Phalanx mount stays out
+PLANE_EXTEND = 350.0           # px: run out after a pass before turning back
+# 柯基号 ASW helicopter (scripted): patrols near its destroyer (<= HELO_LEASH),
+# dipping sonar finds submerged subs within HELO_DETECT (shared with the
+# team), drops HELO_TORPS light homing torpedoes, returns and rearms.
+HELO_SPEED = 60.0              # px/s
+HELO_TURN_RATE = 3.0           # rad/s
+HELO_LEASH = 1200.0            # px from its destroyer
+HELO_STATION = 350.0           # px out towards the threat when idle
+HELO_DETECT = 300.0            # px
+HELO_TORPS = 2
+HELO_TORP_DAMAGE = 120.0
+HELO_TORP_SPEED = 30.0         # px/s, homing
+HELO_TORP_RUN = 500.0          # px
+HELO_DROP_R = 150.0            # px from the sub: drop
+HELO_DROP_COOLDOWN = 4.0       # s
+HELO_REARM_S = 30.0            # s on deck
+HELO_LAND_R = 30.0             # px
+
 # ---- anti-submarine warfare 反潜 (柯基号 destroyer) ---------------------------
 # Active sonar PING: for PING_REVEAL s the pinging ship sees every submerged
 # submarine within PING_RANGE; but every submarine within PING_HEARD hears it
@@ -560,6 +627,51 @@ class MatchConfig:
     aew_orbit_r: float = AEW_ORBIT_R
     aew_speed: float = AEW_SPEED
     aew_relaunch_s: float = AEW_RELAUNCH_S
+    sam_speed: float = SAM_SPEED
+    sam_turn_rate: float = SAM_TURN_RATE
+    sam_p_air: float = SAM_P_AIR
+    sam_p_missile: float = SAM_P_MISSILE
+    sam_cooldown: float = SAM_COOLDOWN
+    sam_radius: float = SAM_RADIUS
+    sam_self_r: float = SAM_SELF_R
+    plane_torp_range: float = PLANE_TORP_RANGE
+    plane_torp_drop: float = PLANE_TORP_DROP
+    plane_torp_damage: float = PLANE_TORP_DAMAGE
+    plane_torp_speed: float = PLANE_TORP_SPEED
+    plane_torp_run: float = PLANE_TORP_RUN
+    plane_torp_flood_s: float = PLANE_TORP_FLOOD_S
+    plane_torp_flood_dps: float = PLANE_TORP_FLOOD_DPS
+    plane_attack_range: float = PLANE_ATTACK_RANGE
+    plane_gun_range: float = PLANE_GUN_RANGE
+    plane_gun_damage: float = PLANE_GUN_DAMAGE
+    plane_gun_burst: float = PLANE_GUN_BURST
+    plane_gun_bursts: int = PLANE_GUN_BURSTS
+    plane_gun_arc: float = PLANE_GUN_ARC
+    plane_bombs: int = PLANE_BOMBS
+    plane_bomb_damage: float = PLANE_BOMB_DAMAGE
+    plane_bomb_radius: float = PLANE_BOMB_RADIUS
+    plane_bomb_fuse: float = PLANE_BOMB_FUSE
+    plane_bomb_spread: float = PLANE_BOMB_SPREAD
+    plane_bomb_drop_r: float = PLANE_BOMB_DROP_R
+    plane_bomb_effect: float = PLANE_BOMB_EFFECT
+    plane_part_mg_p: float = PLANE_PART_MG_P
+    plane_part_ciws_p: float = PLANE_PART_CIWS_P
+    plane_part_radar_p: float = PLANE_PART_RADAR_P
+    aa_part_down_s: float = AA_PART_DOWN_S
+    plane_extend: float = PLANE_EXTEND
+    helo_speed: float = HELO_SPEED
+    helo_turn_rate: float = HELO_TURN_RATE
+    helo_leash: float = HELO_LEASH
+    helo_station: float = HELO_STATION
+    helo_detect: float = HELO_DETECT
+    helo_torps: int = HELO_TORPS
+    helo_torp_damage: float = HELO_TORP_DAMAGE
+    helo_torp_speed: float = HELO_TORP_SPEED
+    helo_torp_run: float = HELO_TORP_RUN
+    helo_drop_r: float = HELO_DROP_R
+    helo_drop_cooldown: float = HELO_DROP_COOLDOWN
+    helo_rearm_s: float = HELO_REARM_S
+    helo_land_r: float = HELO_LAND_R
     ping_range: float = PING_RANGE
     ping_heard: float = PING_HEARD
     ping_reveal: float = PING_REVEAL

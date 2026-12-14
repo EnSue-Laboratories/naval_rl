@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 
 from naval.config import MatchConfig
-from naval.env import OBS_DIM, OBS_DIM_V11, NavalParallelEnv, _AIR_BASE
+from naval.env import OBS_DIM, OBS_DIM_V11, OBS_DIM_V12, NavalParallelEnv, _AIR_BASE
 from naval.ships import get_class, knots_to_px
 from naval.world import Plane
 
@@ -177,7 +177,7 @@ def test_recall_brings_strike_planes_home_armed():
     assert len(_ev(env, "plane_land")) == 4 and not _ev(env, "plane_launch")[1:]
 
 
-def test_planes_shot_down_are_lost_for_the_match():
+def test_planes_shot_down_are_lost_for_the_match(prerefit2):
     env = _env("battleship", gap=1200.0)
     w = env._world
     cv, bb = w.ships["ship_0"], w.ships["ship_1"]
@@ -211,8 +211,8 @@ def test_planes_lost_when_the_carrier_sinks():
     assert not w.planes and cv.planes_lost == 4 and len(_ev(env, "plane_lost")) == 5
 
 
-def test_obs_v12_carrier_features_and_compat():
-    assert OBS_DIM == OBS_DIM_V11 + 12 == 259
+def test_obs_v12_carrier_features_and_compat(prerefit2):
+    assert OBS_DIM_V12 == OBS_DIM_V11 + 12 == 259 and OBS_DIM == OBS_DIM_V12 + 6 == 265
     env = _env("battleship", gap=1200.0)
     obs, *_ = env.step({"ship_0": STRIKE, "ship_1": HOLD})
     o0, o1 = obs["ship_0"], obs["ship_1"]
@@ -222,7 +222,7 @@ def test_obs_v12_carrier_features_and_compat():
     assert o0[_AIR_BASE + 5] == 1.0 and o0[_AIR_BASE + 6] > 0.9
     assert o0[_AIR_BASE + 9] == 1.0 and o0[_AIR_BASE + 10] == o0[_AIR_BASE + 11] == 0.0
     assert np.all(o1[_AIR_BASE:_AIR_BASE + 7] == 0.0)   # the battleship has no air wing
-    assert np.all(o1[_AIR_BASE + 9:] == 0.0)
+    assert np.all(o1[_AIR_BASE + 9:OBS_DIM_V12] == 0.0)
     _run(env, 60, STRIKE)
     obs, *_ = env.step({"ship_0": STRIKE, "ship_1": HOLD})
     assert obs["ship_1"][_AIR_BASE + 7] > 0.0 and obs["ship_1"][_AIR_BASE + 8] > 0.0
@@ -253,7 +253,7 @@ def test_replay_records_planes_and_air_state(tmp_path):
     assert rep["agents"]["ship_0"]["class"] == "carrier"
 
 
-def test_scripted_carrier_kites_and_strikes_a_hunting_battleship():
+def test_scripted_carrier_kites_and_strikes_a_hunting_battleship(prerefit2):
     from naval.scripted import bb_hunter_env, carrier_captain_env
     cfg = _cfg(fire_chance=0.25, detonation_chance=0.03, part_damage=True)
     env = _env("battleship", gap=1800.0, cfg=cfg, seed=11)

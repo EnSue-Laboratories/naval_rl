@@ -125,7 +125,12 @@ OBS_DIM_V11 = OBS_DIM_V10 + _DIM_EMP  # = 247 (before the aircraft carrier)
 # do not blow up the obs) + enemy aircraft near (appended; zeros for every
 # other class; older checkpoints get zero weights via load_compatible)
 _DIM_AIR = 12
-OBS_DIM = OBS_DIM_V11 + _DIM_AIR      # = 259
+OBS_DIM_V12 = OBS_DIM_V11 + _DIM_AIR  # = 259 (before modernization round 2)
+# v13 (refit2 2026-12-13): own SAMs left, ASW helicopter state, the carrier's
+# torpedo-bomber / attack-plane loadouts (appended; zeros when absent; older
+# checkpoints get zero weights via load_compatible)
+_DIM_REFIT2 = 6
+OBS_DIM = OBS_DIM_V12 + _DIM_REFIT2   # = 265
 SEARCH_GRID = 8                       # map split into SEARCH_GRID^2 cells for search memory
 
 OBS_DOC = """\
@@ -232,6 +237,11 @@ index  dim  meaning (normalized, float32)
 254     enemy aircraft within own sight / 20 (any class)             [0, 1]
 255     nearest such aircraft: 1 - distance / 1000 (0 = none / far) [0, 1]
 256:258 own selected loadout one-hot: anti-ship, anti-sub, fighter (carrier) [0, 1]
+259     v13 (refit2): own ship-to-air missiles left / stock (0 = none) [0, 1]
+260     own ASW helicopter airborne                                  [0, 1]
+261     own ASW helicopter on deck: 1 = ready, else rearm progress   [0, 1]
+262     own ASW helicopter lost                                      [0, 1]
+263:264 own selected loadout: torpedo bomber, attack plane (carrier) [0, 1]
 """
 
 OBS_LOW = np.full(OBS_DIM, -3.0, dtype=np.float32)
@@ -317,6 +327,7 @@ _EMP_BASE = OBS_DIM_V10                                    # 245: EMP (refit sub
 OBS_LOW[_EMP_BASE:OBS_DIM] = 0.0
 OBS_HIGH[_EMP_BASE:OBS_DIM] = 1.0
 _AIR_BASE = OBS_DIM_V11                                    # 247: carrier air wing
+_R2_BASE = OBS_DIM_V12                                     # 259: refit2 SAM / helo
 for _k in range(FLEET_SLOTS):
     _b = _FLEET_BASE + _DIM_FLEET * _k
     OBS_LOW[_b:_b + 2] = 0.0
@@ -983,7 +994,18 @@ class NavalParallelEnv(ParallelEnv):
             o[_AIR_BASE + 3] = up / n
             o[_AIR_BASE + 4] = s.planes_lost / n
             o[_AIR_BASE + 6] = s.launch_t / max(cfg.plane_launch_s, 1e-6)
-            o[_AIR_BASE + 9 + ("antiship", "asw", "fighter").index(s.air_loadout)] = 1.0
+            if s.air_loadout in ("torpedo", "attack"):
+                o[_R2_BASE + 4 + ("torpedo", "attack").index(s.air_loadout)] = 1.0
+            else:
+                o[_AIR_BASE + 9 + ("antiship", "asw", "fighter").index(s.air_loadout)] = 1.0
+        # v13 (refit2): SAMs left, ASW helicopter
+        if s.sam_stock > 0:
+            o[_R2_BASE] = s.sam_left / float(s.sam_stock)
+        if s.helo:
+            o[_R2_BASE + 1] = 1.0 if s.helo_up else 0.0
+            o[_R2_BASE + 3] = 1.0 if s.helo_lost else 0.0
+            if not s.helo_up and not s.helo_lost:
+                o[_R2_BASE + 2] = 1.0 - s.helo_t / max(cfg.helo_rearm_s, 1e-6)
         o[_AIR_BASE + 5] = 1.0 if s.aew_up else 0.0
         if w.planes:
             sight = s.sight(cfg)
@@ -1506,7 +1528,8 @@ class NavalParallelEnv(ParallelEnv):
             if s.air_wing or s.aew:  # carrier: deck ready / rearming, lost, AEW up
                 ships[-1]["air"] = [s.deck_ready, len(s.rearm), s.planes_lost,
                                     int(s.aew_up), round(s.aew_t, 1), s.air_cmd,
-                                    {"antiship": "A", "asw": "S", "fighter": "F"}[s.air_loadout]]
+                                    {"antiship": "A", "asw": "S", "fighter": "F",
+                                     "torpedo": "T", "attack": "K"}[s.air_loadout]]
             if s.bs is not None:    # broadsides: s until port / starboard are loaded
                 ships[-1]["bs"] = [round(t, 1) for t in s.bs_left]
             if s.boarding and s.board_t:   # boarding in progress: s alongside the prize
@@ -1516,6 +1539,13 @@ class NavalParallelEnv(ParallelEnv):
             if s.v2_head:           # 狗子号 v2: big launchers, smoke left
                 ships[-1]["big"] = [round(t, 1) for t in s.big_left]
                 ships[-1]["smoke"] = s.smoke_left
+            if s.sam_stock:         # refit2: SAMs left
+                ships[-1]["sam"] = s.sam_left
+            if s.helo:              # refit2 helicopter: 1 up / 0 deck / -1 lost
+                ships[-1]["helo"] = -1 if s.helo_lost else int(s.helo_up)
+            if any(s.mg_down) or any(t > 30.0 for t in s.ciws_left):   # shot-up AA mounts
+                ships[-1]["aa_out"] = [sum(1 for t in s.mg_down if t > 0.0),
+                                       sum(1 for t in s.ciws_left if t > 30.0)]
             if s.asw:               # ASW kit cooldowns + active-ping reveal time
                 ships[-1]["ping_cd"] = round(s.ping_cd, 2)
                 ships[-1]["ping_t"] = round(s.ping_t, 2)
@@ -1538,12 +1568,13 @@ class NavalParallelEnv(ParallelEnv):
              "y": round(m.y, 2), "heading": round(m.heading, 4)}
             for m in w.missiles
         ]
-        # aircraft: [id, owner, kind (s strike / a AEW), x, y, heading, state
+        # aircraft: [id, owner, kind (s strike / a AEW / h helicopter), x, y, heading, state
         # (o out / h home / r orbit), ammo aboard, loadout (A anti-ship / S
-        # anti-sub / F fighter)]
+        # anti-sub / F fighter / T torpedo bomber / K attack plane)]
         planes = [[p.id, p.owner, p.kind[0], round(p.x, 1), round(p.y, 1),
                    round(p.heading, 2), p.state[0] if p.state != "orbit" else "r", p.missiles,
-                   {"antiship": "A", "asw": "S", "fighter": "F"}.get(p.loadout, "A")]
+                   {"antiship": "A", "asw": "S", "fighter": "F", "torpedo": "T",
+                    "attack": "K"}.get(p.loadout, "A")]
                   for p in w.planes]
         return {"i": i, "t": round(w.t, 3), "ships": ships, "shells": shells,
                 **({"planes": planes} if planes else {}),
