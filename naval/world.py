@@ -221,6 +221,7 @@ class Plane:
     leg: str = ""             # attack plane: "" (running in) | "extend" (running out)
     lx: float = 0.0           # attack plane: extend point
     ly: float = 0.0
+    iff_held: bool = False    # attack plane: bombs held off a friendly hull (logged once)
 
 
 def sail_factor(cfg, heading: float, wind: float) -> float:
@@ -592,6 +593,11 @@ class World:
         # names a live enemy in ``a``'s sight, that enemy is ``a``'s primary
         # target (observation block, aim) and its missile lock
         self.target_hint = None
+        # 缉私 mode with aircraft (env sets it): (cx, cy, r) of the protected
+        # zone. Carrier planes then sort targets for the swarm (see
+        # ``air_target``), re-pick from where the plane is, and attack planes
+        # hold their bombs near friendly hulls. None = stock behaviour.
+        self.smuggle_zone = None
         # wind (sailing ships): direction it blows toward; env.reset may set it
         self.wind: float = float(cfg.wind_dir) if cfg.wind_dir is not None else math.pi
         classes = classes or {}
@@ -998,12 +1004,19 @@ class World:
             rng, stand = cfg.plane_attack_range, 0.0
         return (rng - cfg.plane_bingo_pad - turn) / 2.0 + stand - 30.0
 
-    def air_target(self, a: str, aim: bool = False, lo: str = "antiship") -> Optional[str]:
+    def air_target(self, a: str, aim: bool = False, lo: str = "antiship",
+                   origin: Optional[Tuple[float, float]] = None) -> Optional[str]:
         """Strike target for carrier ``a``: a live surface enemy it sees,
         within strike radius. ``aim``: the one nearest the turret bearing;
         else the nearest whose HP is not yet covered by the missiles already
         on their way (planes with missiles + missiles in flight, x 0.3 for
-        what gets through), falling back to the nearest."""
+        what gets through), falling back to the nearest.
+
+        缉私 mode (``smuggle_zone`` set): attack planes go for skiffs first
+        (30 mm vs small boats), the nearest to ``origin`` (the plane when it
+        re-picks, else the carrier); anti-ship / torpedo planes go for the
+        motherships first, the one closest to the zone (most urgent); the
+        other kind only when none of the preferred is in reach."""
         s = self.ships[a]
         cfg = self.cfg
         reach = self.strike_radius(lo)
@@ -1016,6 +1029,17 @@ class World:
                 cands.append((d, t, ts))
         if not cands:
             return None
+        zone = self.smuggle_zone
+        if zone is not None and not aim:
+            small = lo == "attack"
+            pref = [c for c in cands if (c[2].ship_class == "skiff") == small]
+            cands = pref or cands
+            if small and origin is not None:
+                cands = [(math.hypot(c[2].x - origin[0], c[2].y - origin[1]), c[1], c[2])
+                         for c in cands]
+            elif not small:
+                cands = [(math.hypot(c[2].x - zone[0], c[2].y - zone[1]), c[1], c[2])
+                         for c in cands]
         if aim:
             return min(cands, key=lambda c: (abs(_wrap(math.atan2(c[2].y - s.y, c[2].x - s.x)
                                                        - s.turret)), c[0], c[1]))[1]
@@ -1171,7 +1195,8 @@ class World:
                 else:
                     t = self.ships.get(p.target)
                     if t is None or t.dead or t.submerged:
-                        nt = self.air_target(p.owner, lo=p.loadout)
+                        nt = self.air_target(p.owner, lo=p.loadout,
+                                             origin=(p.x, p.y) if self.smuggle_zone else None)
                         if nt is None:
                             p.state = "home"
                         else:
@@ -1378,17 +1403,22 @@ class World:
             if math.hypot(p.lx - p.x, p.ly - p.y) > 40.0:
                 return p.lx, p.ly
             p.leg = ""
-        if p.passes >= 2 or (p.gun <= 0 and p.missiles <= 0):
+        if self._attack_done(p):
             p.state = "home"
             return None
         lead = cfg.plane_bomb_fuse
         ax, ay = t.x + t.vx * lead, t.y + t.vy * lead
         off = abs(_wrap(math.atan2(t.y - p.y, t.x - p.x) - p.heading))
-        if p.gun > 0 and d <= cfg.plane_gun_range and off <= cfg.plane_gun_arc and p.cd <= 0.0:
-            self._strafe(p, t, events)
-            p.gun -= 1
-            p.cd = cfg.plane_gun_burst
-        if p.missiles > 0 and math.hypot(ax - p.x, ay - p.y) <= cfg.plane_bomb_drop_r:
+        if p.gun > 0 and p.cd <= 0.0:
+            ts = t if (d <= cfg.plane_gun_range and off <= cfg.plane_gun_arc) else None
+            if ts is None and self.smuggle_zone is not None:
+                ts = self._strafe_alt(p)     # swarm: any skiff in the gun's cone
+            if ts is not None:
+                self._strafe(p, ts, events)
+                p.gun -= 1
+                p.cd = cfg.plane_gun_burst
+        if (p.missiles > 0 and math.hypot(ax - p.x, ay - p.y) <= cfg.plane_bomb_drop_r
+                and not self._bomb_iff_hold(p, ax, ay, events)):
             for _ in range(p.missiles):
                 self._charge_id += 1
                 bx = ax + self.rng.normal() * cfg.plane_bomb_spread
@@ -1405,11 +1435,65 @@ class World:
             m = cfg.map_size
             p.lx = min(max(p.x + math.cos(p.heading) * cfg.plane_extend, 0.0), m)
             p.ly = min(max(p.y + math.sin(p.heading) * cfg.plane_extend, 0.0), m)
-            if p.passes >= 2 or (p.gun <= 0 and p.missiles <= 0):
+            if self._attack_done(p):
                 p.state = "home"
                 return None
+            if self.smuggle_zone is not None:   # swarm: next pass on the nearest skiff
+                nt = self.air_target(p.owner, lo="attack", origin=(p.x, p.y))
+                if nt is not None:
+                    p.target = nt
             return p.lx, p.ly
         return ax, ay
+
+    SMUGGLE_MAX_PASSES = 6
+
+    def _attack_done(self, p: "Plane") -> bool:
+        """Attack plane out of things to do: guns and bombs spent, or two
+        passes flown (缉私 mode: while 30 mm is left, up to
+        SMUGGLE_MAX_PASSES passes over the swarm; fuel / bingo still rule)."""
+        if p.gun <= 0 and p.missiles <= 0:
+            return True
+        if self.smuggle_zone is not None and p.gun > 0:
+            return p.passes >= self.SMUGGLE_MAX_PASSES
+        return p.passes >= 2
+
+    def _strafe_alt(self, p: "Plane") -> Optional["Ship"]:
+        """缉私 mode: the nearest enemy skiff inside the 30 mm cone (range +
+        arc) -- enemies only (IFF), never a friendly hull."""
+        cfg = self.cfg
+        team = self.ships[p.owner].team
+        best, bd = None, math.inf
+        for o in self.ships.values():
+            if o.dead or o.team == team or o.submerged or o.ship_class != "skiff":
+                continue
+            d = math.hypot(o.x - p.x, o.y - p.y)
+            if d > cfg.plane_gun_range or d >= bd:
+                continue
+            if abs(_wrap(math.atan2(o.y - p.y, o.x - p.x) - p.heading)) <= cfg.plane_gun_arc:
+                best, bd = o, d
+        return best
+
+    def _bomb_iff_hold(self, p: "Plane", ax: float, ay: float, events: List[dict]) -> bool:
+        """缉私 mode only (``smuggle_zone``): an attack plane keeps its bombs
+        while a friendly hull lies within reach of the bomb pattern (beam +
+        burst radius + 3 sigma of the spread) around the aim point -- the
+        skiffs swarm our ships, the 30 mm (hit-scan on the target) still
+        fires."""
+        if self.smuggle_zone is None:
+            return False
+        cfg = self.cfg
+        team = self.ships[p.owner].team
+        pad = cfg.plane_bomb_radius + 3.0 * cfg.plane_bomb_spread
+        for o in self.ships.values():
+            if o.dead or o.team != team or o.submerged:
+                continue
+            if _hull_dist(o, ax, ay, cfg) <= o.hull_beam + pad:
+                if not p.iff_held:
+                    events.append({"type": "bomb_iff_hold", "agent": p.owner,
+                                   "plane": p.id, "near": o.agent})
+                    p.iff_held = True
+                return True
+        return False
 
     def _strafe(self, p: "Plane", ts: "Ship", events: List[dict]) -> None:
         """One 30 mm burst (hit-scan): hull damage (the belt halves it) and a

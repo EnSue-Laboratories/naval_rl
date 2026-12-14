@@ -123,12 +123,20 @@ def options(env, fleet, seed, zone, args):
     cx, cy, r = zone
     # the fleet: a screen between the zone and the east, BB in the middle
     line_x = cx + r + args.screen
-    order = sorted(range(len(fleet)), key=lambda i: {"battleship": 0, "cruiser": 1,
-                                                     "destroyer": 2, "submarine": 3,
-                                                     "supply": 4}.get(fleet[i], 5))
+    # carriers (鹈鹕号) stay out of the screen layout: they start on the zone
+    # centre and keep station behind the fleet (scripted), the other ships
+    # spawn exactly as without them
+    cvs = [i for i, c in enumerate(fleet) if c == "carrier"]
+    for j, i in enumerate(cvs):
+        classes[f"f{i}"], teams[f"f{i}"] = "carrier", 0
+        spawns[f"f{i}"] = ((cx, cy + 160.0 * (j - (len(cvs) - 1) / 2.0)), 0.0)
+    core = [c for c in fleet if c != "carrier"]
+    order = sorted((i for i in range(len(fleet)) if fleet[i] != "carrier"),
+                   key=lambda i: {"battleship": 0, "cruiser": 1, "destroyer": 2,
+                                  "submarine": 3, "supply": 4}.get(fleet[i], 5))
     ys = [cy + d for d in (0, -220, 220, -440, 440, -650, 650, 0)]
-    cnt = {c: fleet.count(c) for c in set(fleet)}
-    big = (len(fleet) > 8 or cnt.get("submarine", 0) > 1 or cnt.get("supply", 0) > 2
+    cnt = {c: core.count(c) for c in set(core)}
+    big = (len(core) > 8 or cnt.get("submarine", 0) > 1 or cnt.get("supply", 0) > 2
            or sum(cnt.get(c, 0) for c in ("battleship", "cruiser", "destroyer")) > 7)
     if big:
         spawns.update(big_fleet_spawns(fleet, order, zone, line_x, m))
@@ -273,6 +281,51 @@ def run(args):
                 ciws_msl[cls_of[e["agent"]]] += 1
             elif e["type"] == "torpedo_hold" and e.get("agent") in cls_of:
                 torp_hold[cls_of[e["agent"]]] += 1
+        # skiff kills by class:weapon; aircraft (鹈鹕号): launches, losses,
+        # bombs, strafing, friendly fire by the air wing
+        skiff_set = set(env._smuggle["skiffs"])
+        skiff_kw = defaultdict(int)
+        air = {"launched": defaultdict(int), "lost_by": defaultdict(int),
+               "lost_other": defaultdict(int), "strafes": 0, "strafe_on_skiff": 0,
+               "bombs": 0, "bomb_hits": defaultdict(int), "bomb_iff_holds": 0,
+               "ff_hits": defaultdict(float), "dmg_moth": defaultdict(float),
+               "dmg_skiff": defaultdict(float), "aew_lost": 0}
+        cv = {a for a, c in cls_of.items() if c == "carrier"}
+        for e in w.event_log:
+            t_ = e["type"]
+            if t_ == "sink" and e["agent"] in skiff_set:
+                kw = e.get("weapon") or e.get("battery") or e.get("cause") or "?"
+                skiff_kw[f"{cls_of.get(e.get('by'), e.get('by'))}:{kw}"] += 1
+            if not cv:
+                continue
+            if t_ == "plane_launch" and e.get("agent") in cv:
+                air["launched"][e.get("loadout")] += len(e.get("planes") or ())
+            elif t_ == "plane_down" and e.get("agent") in cv:
+                by = e.get("by")
+                cl = cls_of.get(by) or (w.ships[by].ship_class if by in w.ships else by)
+                air["lost_by"][f"{e.get('kind')}:{cl}:{e.get('weapon')}"] += 1
+                air["aew_lost"] += e.get("kind") == "aew"
+            elif t_ == "plane_lost" and e.get("agent") in cv:
+                air["lost_other"][e.get("reason")] += 1
+            elif t_ == "strafe" and e.get("agent") in cv:
+                air["strafes"] += 1
+                air["strafe_on_skiff"] += e.get("on") in skiff_set
+            elif t_ == "bomb_drop" and e.get("agent") in cv:
+                air["bombs"] += 1
+            elif t_ == "bomb_burst" and e.get("agent") in cv:
+                for h in e.get("hit") or ["miss"]:
+                    air["bomb_hits"]["own" if h in cls_of else "skiff" if h in skiff_set
+                                     else "mothership" if h in moth else h] += 1
+            elif t_ == "bomb_iff_hold" and e.get("agent") in cv:
+                air["bomb_iff_holds"] += 1
+            elif t_ == "hit" and e.get("by") in cv:
+                wk = e.get("weapon") or e.get("battery") or e.get("cause") or "?"
+                if e.get("on") in cls_of:
+                    air["ff_hits"][f"{cls_of[e['on']]}:{wk}"] += float(e.get("damage", 0.0))
+                elif e.get("on") in moth:
+                    air["dmg_moth"][wk] += float(e.get("damage", 0.0))
+                elif e.get("on") in skiff_set:
+                    air["dmg_skiff"][wk] += float(e.get("damage", 0.0))
         for e in w.event_log:
             if e["type"] == "sink" and e["agent"] in cls_of:
                 by = e.get("by")
@@ -319,7 +372,12 @@ def run(args):
                "boardings": mt.get("boardings"),
                "hp_end": {f"{a}:{cls_of[a]}": round(max(0.0, w.ships[a].hp))
                           for a in cls_of},
-               "mothership_hp_end": {a: round(max(0.0, w.ships[a].hp)) for a in moth}}
+               "mothership_hp_end": {a: round(max(0.0, w.ships[a].hp)) for a in moth},
+               "skiff_kills": dict(skiff_kw)}
+        if cv:
+            row["air"] = {k: (({kk: round(vv) for kk, vv in v.items()})
+                              if isinstance(v, defaultdict) else v) for k, v in air.items()}
+            row["air"]["planes_lost"] = sum(w.ships[a].planes_lost for a in cv)
         rows.append(row)
         print(json.dumps(row, ensure_ascii=False), flush=True)
         if args.record and env.last_replay_path:

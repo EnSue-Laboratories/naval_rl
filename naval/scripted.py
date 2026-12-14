@@ -900,8 +900,118 @@ CARRIER_SUB_KITE = 1600.0      # px from a known sub / torpedo datum (torpedo ru
 
 
 def carrier_captain_env(env, me: str, memo: dict) -> np.ndarray:
-    """``carrier_captain`` inside ``env``, east-side mirroring pre-applied."""
+    """``carrier_captain`` inside ``env``, east-side mirroring pre-applied
+    (缉私 zone defence: ``smuggle_carrier_captain``)."""
+    sm = getattr(env, "_smuggle", None)
+    if sm and not sm.get("duel") and env._world.ships[me].team != sm["team"]:
+        memo["zone"] = sm["zone"]
+        return _mirror_inputs(env, me, smuggle_carrier_captain(env._world, me, memo))
     return _mirror_inputs(env, me, carrier_captain(env._world, me, memo))
+
+
+# 缉私 (smuggle mode) carrier: zone defence behind the fleet
+SMUG_CV_KEEP = 450.0       # px from any known enemy ship (mothership MG 200, RPG 120, AK 80)
+SMUG_CV_X = (220.0, 800.0)  # station strip: from the map edge margin to behind the screen
+SMUG_CV_GRID = 40.0        # px between candidate station points
+SMUG_CV_HOME_DX = 350.0    # home point: zone centre + this far east (strike reach ~1240 px
+                           # covers nearly the whole map from there), still behind the screen
+SMUG_CV_ZONE_W = 0.25      # score per px from the home point
+SMUG_CV_OWN_R = 140.0      # px: keep clear of own ships (no collisions)
+SMUG_CV_SWITCH = 40.0      # score gain needed to move the station (no dithering)
+SMUG_CV_ATTACK_SHARE = 0.5  # launches that go to attack planes while both kinds are in reach
+
+
+def _smug_station_score(w, s, x, y, foes, zone):
+    hx, hy = zone[0] + SMUG_CV_HOME_DX, zone[1]
+    near = min((math.hypot(o.x - x, o.y - y) for o in foes), default=1e9)
+    sc = min(near, SMUG_CV_KEEP + 150.0) - SMUG_CV_ZONE_W * math.hypot(x - hx, y - hy)
+    if near < SMUG_CV_KEEP:
+        sc -= 3.0 * (SMUG_CV_KEEP - near)
+    for o in w.ships.values():
+        if o is s or o.dead or o.team != s.team or o.submerged:
+            continue
+        dd = math.hypot(o.x - x, o.y - y)
+        if dd < SMUG_CV_OWN_R:
+            sc -= 2.0 * (SMUG_CV_OWN_R - dd)
+    return sc
+
+
+def smuggle_air_choice(w, me: str, s):
+    """(missile head, range level) for the 缉私 carrier: attack planes (30 mm
+    + bombs) against the skiff swarm while some skiff in reach has no attack
+    plane on it, anti-ship missiles against the motherships; with both in
+    reach launches are shared SMUG_CV_ATTACK_SHARE : rest by count. Without
+    the refit2 loadouts: anti-ship only. Strike (1) once the loadout is set."""
+    skiffs = mothers = 0
+    r_att, r_as = w.strike_radius("attack"), w.strike_radius("antiship")
+    for k, o in w.ships.items():
+        if o.dead or o.team == s.team or o.submerged or not w.can_see(me, k):
+            continue
+        d = math.hypot(o.x - s.x, o.y - s.y)
+        if o.ship_class == "skiff":
+            skiffs += d <= r_att
+        elif d <= r_as:
+            mothers += 1
+    att_up = sum(1 for p in w.planes if p.owner == me and p.kind == "strike"
+                 and p.loadout == "attack" and p.state == "out" and (p.gun > 0 or p.missiles > 0))
+    need_att = s.strike2 and skiffs > att_up
+    if need_att and mothers:
+        n_a = s.air_launched.get("attack", 0)
+        n_s = s.air_launched.get("antiship", 0)
+        want = "attack" if n_a * (1.0 - SMUG_CV_ATTACK_SHARE) <= n_s * SMUG_CV_ATTACK_SHARE else "antiship"
+    elif need_att:
+        want = "attack"
+    elif mothers:
+        want = "antiship"
+    elif skiffs and s.strike2:
+        want = "attack"           # every skiff covered: one more pair of guns on them
+    else:
+        return 0, 0               # nothing in reach: hold the deck
+    if s.air_loadout != want:
+        return 4, _STRIKE2_LEVEL[want] if s.strike2 else 0
+    return 1, 0
+
+
+def smuggle_carrier_captain(w, me: str, memo: dict) -> np.ndarray:
+    """鹈鹕号 in 缉私 zone defence: the hull stays home -- on a station in
+    the strip between the map edge and the fleet's screen, near a home point
+    SMUG_CV_HOME_DX px east of the zone centre (planes reach most of the
+    map from there), at least SMUG_CV_KEEP px from every enemy it knows of (AEW sees
+    them all: out of mothership-MG / skiff AK / RPG reach) and clear of own
+    ships; the AEW flies by itself. Air: ``smuggle_air_choice`` (attack
+    planes on skiffs, anti-ship missiles on the most urgent motherships)."""
+    s = w.ships[me]
+    cfg = w.cfg
+    m = cfg.map_size
+    n = len(ACTION_SHAPE)
+    zone = memo["zone"]
+    foes = [o for k, o in w.ships.items()
+            if o.team != s.team and not o.dead and not o.submerged and w.can_see(me, k)]
+    lo, hi = CARRIER_MARGIN, m - CARRIER_MARGIN
+    best, bsc = None, -math.inf
+    x = SMUG_CV_X[0]
+    while x <= SMUG_CV_X[1] + 1e-6:
+        y = lo
+        while y <= hi + 1e-6:
+            sc = _smug_station_score(w, s, x, y, foes, zone)
+            if sc > bsc:
+                best, bsc = (x, y), sc
+            y += SMUG_CV_GRID
+        x += SMUG_CV_GRID
+    cur = memo.get("station")
+    if cur is not None:
+        csc = _smug_station_score(w, s, cur[0], cur[1], foes, zone)
+        if csc + SMUG_CV_SWITCH >= bsc:
+            best = cur
+    memo["station"] = best
+    tx, ty = best
+    thr, turn = _steer(s, tx, ty, stop_r=50.0)
+    near = min((math.hypot(o.x - s.x, o.y - s.y) for o in foes), default=1e9)
+    if near < SMUG_CV_KEEP:
+        thr = 2
+    cmd, lv = smuggle_air_choice(w, me, s)
+    a = [thr, turn, 1, lv, 0, 0, cmd] + [0] * (n - 7)
+    return np.array(a[:n], dtype=np.int64)
 
 
 def carrier_captain(w, me: str, memo: dict) -> np.ndarray:

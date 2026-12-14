@@ -1217,6 +1217,7 @@ class NavalParallelEnv(ParallelEnv):
         sight / radar), first launch at once."""
         if not spec:
             self._smuggle = None
+            self._world.smuggle_zone = None
             return
         w = self._world
         team = int(spec.get("team", 1))
@@ -1251,6 +1252,8 @@ class NavalParallelEnv(ParallelEnv):
         # their guns / missiles on the most urgent mothership they can see
         # (closest to the zone); MGs, CIWS and secondaries still pick skiffs
         w.target_hint = self._smuggle_hint if spec.get("priority") else None
+        # carrier planes: swarm-aware targeting + bomb IFF (no effect without planes)
+        w.smuggle_zone = None if self._smuggle["duel"] else (cx, cy, r)
 
     def _smuggle_hint(self, a: str) -> Optional[str]:
         sm, w = self._smuggle, self._world
