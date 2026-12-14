@@ -38,8 +38,9 @@ from naval import ships as ships_mod  # noqa: E402
 from naval.config import MatchConfig  # noqa: E402
 from naval.env import ACTION_SHAPE, NavalParallelEnv  # noqa: E402
 
-GAP = 600.0
-TIMEOUT_S = 300.0
+GAP = float(os.environ.get("DUEL_GAP", 600.0))
+TIMEOUT_S = float(os.environ.get("DUEL_TIMEOUT", 300.0))
+MAP_SIZE = float(os.environ.get("DUEL_MAP", 0.0))   # 0 = MatchConfig default
 ACTION_REPEAT = 5
 DRAW_EPS = 0.01
 CLS = {"ship_0": "submarine", "ship_1": "battleship"}
@@ -78,6 +79,8 @@ def make_env(record=False, replays_dir="replays/duel"):
         ships_mod.SHIP_CLASSES["submarine"] = ships_mod.PRE_REFIT["submarine"]
     cfg = dataclasses.replace(MatchConfig(), shaping=False, action_repeat=1,
                               timeout_s=TIMEOUT_S, timeout_hp_win=False)
+    if MAP_SIZE > 0:
+        cfg = dataclasses.replace(cfg, map_size=MAP_SIZE)
     return NavalParallelEnv(cfg, record_replays=record, replays_dir=replays_dir)
 
 
@@ -169,7 +172,18 @@ def main():
     ap.add_argument("--sub-prerefit", action="store_true",
                     help="猫猫号 without its 2026-12-13 refit (8 kn submerged, no quiet "
                          "running / EMP, 15 s nuke, straight torpedoes); 狗子号 stays refit")
+    ap.add_argument("--map-size", type=float, default=None, help="sea size (default 1000)")
+    ap.add_argument("--gap", type=float, default=None, help="spawn gap (default 600)")
+    ap.add_argument("--timeout", type=float, default=None, help="sim seconds (default 300)")
     args = ap.parse_args()
+    for k, v in (("DUEL_MAP", args.map_size), ("DUEL_GAP", args.gap), ("DUEL_TIMEOUT", args.timeout)):
+        if v is not None:
+            os.environ[k] = str(v)
+    if args.map_size or args.gap or args.timeout:       # this process too
+        global GAP, TIMEOUT_S, MAP_SIZE
+        GAP = float(os.environ.get("DUEL_GAP", GAP))
+        TIMEOUT_S = float(os.environ.get("DUEL_TIMEOUT", TIMEOUT_S))
+        MAP_SIZE = float(os.environ.get("DUEL_MAP", MAP_SIZE))
     if args.sub_prerefit:
         os.environ["DUEL_SUB_PREREFIT"] = "1"
     swaps = (False,) if args.no_swap else (False, True)
