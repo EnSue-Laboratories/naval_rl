@@ -11,7 +11,8 @@ All lengths are in "world units" on a square sea of size ``map_size``
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+import os
+from dataclasses import dataclass, field
 from typing import Optional, Dict, Tuple
 
 # ---- map / time ---------------------------------------------------------
@@ -243,7 +244,16 @@ TORPEDO_SEEK_TURN = 0.25       # rad/s (turn circle ~120 px radius at 30 px/s)
 PLANE_SPEED = 150.0            # px/s
 PLANE_TURN_RATE = 2.0          # rad/s (turn circle 75 px radius)
 PLANE_RANGE = 2000.0           # px flown per sortie, out and back
-PLANE_LAUNCH_S = 8.0           # s between two launches
+PLANE_LAUNCH_S = 2.0           # s between two launches (all catapults fire together);
+                               # wpd 2026-12-13: 8 -> 2 s (4 planes per 2 s). Override per
+                               # match with MatchConfig(plane_launch_s=...) or, for whole
+                               # benchmark runs (worker processes too), the environment
+                               # variable NAVAL_PLANE_LAUNCH_S (scripts: --launch-s)
+
+
+def _plane_launch_s() -> float:
+    v = os.environ.get("NAVAL_PLANE_LAUNCH_S")
+    return float(v) if v else PLANE_LAUNCH_S
 PLANE_REARM_S = 20.0           # s on deck after landing before it is ready again
 PLANE_MISSILES = 2             # anti-ship missiles per strike plane
 PLANE_MISSILE_DAMAGE = 150.0
@@ -595,7 +605,7 @@ class MatchConfig:
     plane_speed: float = PLANE_SPEED
     plane_turn_rate: float = PLANE_TURN_RATE
     plane_range: float = PLANE_RANGE
-    plane_launch_s: float = PLANE_LAUNCH_S
+    plane_launch_s: float = field(default_factory=_plane_launch_s)
     plane_rearm_s: float = PLANE_REARM_S
     plane_missiles: int = PLANE_MISSILES
     plane_missile_damage: float = PLANE_MISSILE_DAMAGE

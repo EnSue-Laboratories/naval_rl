@@ -45,6 +45,7 @@ team hull-HP fraction (sum hp / sum max hp, sunk = 0) wins, |diff| < 0.01
 from __future__ import annotations
 
 import argparse
+import os
 import dataclasses
 import json
 import math
@@ -480,7 +481,11 @@ def main():
     ap.add_argument("--escort-missile-range", type=float, default=1e9,
                     help="escorts fire anti-ship salvos only at targets this close (default: "
                          "anywhere in missile reach)")
+    ap.add_argument("--launch-s", type=float, default=None,
+                    help="carrier catapult launch interval in s (default cfg: 2; old: 8)")
     args = ap.parse_args()
+    if args.launch_s is not None:
+        os.environ["NAVAL_PLANE_LAUNCH_S"] = str(args.launch_s)
     swaps = (False,) if args.no_swap else (False, True)
     jobs = [(args.bbs, args.cvs, args.seed_base + k, s, args.map_size, args.gap, args.timeout,
              bool(args.record), args.record or "replays/fleet_carrier", args.fleet,

@@ -1016,7 +1016,7 @@ def smuggle_carrier_captain(w, me: str, memo: dict) -> np.ndarray:
 
 def carrier_captain(w, me: str, memo: dict) -> np.ndarray:
     """鹈鹕号's scripted captain (the planes fly themselves): strike orders
-    always on (the engine picks the target and launches 4 per 8 s; the
+    always on (the engine picks the target and launches 4 per plane_launch_s; the
     loadout follows the threat, see ``_carrier_air_order``), and
     the hull kites — it holds CARRIER_KITE px (or 90 px inside the strike
     radius, if that is shorter: 1150 px with the stock planes) from the nearest surface

@@ -102,18 +102,42 @@ def test_aew_does_not_see_a_submerged_sub():
     assert w.can_see("ship_0", "ship_1")
 
 
-def test_launch_cadence_four_catapults_every_8s():
+def test_launch_cadence_four_catapults_every_2s():
+    """wpd 2026-12-13: catapult interval 8 -> 2 s (4 planes per 2 s)."""
     env = _env("target", gap=1200.0)
+    w = env._world
+    cv = w.ships["ship_0"]
+    assert w.cfg.plane_launch_s == 2.0
+    _run(env, 5, STRIKE)
+    assert sum(len(e["planes"]) for e in _ev(env, "plane_launch")) == 4
+    assert cv.deck_ready == 236
+    _run(env, 10, STRIKE)                              # 1.5 s after the first: still 4
+    assert len(_ev(env, "plane_launch")) == 1
+    _run(env, 10, STRIKE)                              # 2 s after the first: 4 more
+    assert len(_ev(env, "plane_launch")) == 2 and cv.deck_ready == 232
+    _run(env, 40, STRIKE)                              # 4 and 6 s after the first: 8 more
+    assert len(_ev(env, "plane_launch")) == 4 and cv.deck_ready == 224
+    assert _book(cv, w) == 240
+
+
+def test_launch_cadence_old_8s_interval_still_configurable():
+    env = _env("target", gap=1200.0, cfg=_cfg(plane_launch_s=8.0))
     w = env._world
     cv = w.ships["ship_0"]
     _run(env, 5, STRIKE)
     assert sum(len(e["planes"]) for e in _ev(env, "plane_launch")) == 4
-    assert cv.deck_ready == 236
     _run(env, 70, STRIKE)                              # 7.5 s: still 4
     assert len(_ev(env, "plane_launch")) == 1
     _run(env, 10, STRIKE)                              # 8 s after the first: 4 more
     assert len(_ev(env, "plane_launch")) == 2 and cv.deck_ready == 232
     assert _book(cv, w) == 240
+
+
+def test_launch_interval_env_override(monkeypatch):
+    monkeypatch.setenv("NAVAL_PLANE_LAUNCH_S", "4")
+    assert MatchConfig().plane_launch_s == 4.0
+    monkeypatch.delenv("NAVAL_PLANE_LAUNCH_S")
+    assert MatchConfig().plane_launch_s == 2.0
 
 
 def test_no_launch_on_hold_or_out_of_strike_radius():
@@ -167,7 +191,7 @@ def test_bingo_fuel_turns_home_without_release():
 
 
 def test_recall_brings_strike_planes_home_armed():
-    env = _env("target", gap=1150.0)
+    env = _env("target", gap=1150.0, cfg=_cfg(plane_launch_s=8.0))   # one launch in 3 s
     w = env._world
     _run(env, 30, STRIKE)
     _run(env, 2, RECALL)
@@ -240,7 +264,8 @@ def test_obs_v12_carrier_features_and_compat(prerefit2):
 
 
 def test_replay_records_planes_and_air_state(tmp_path):
-    env = NavalParallelEnv(_cfg(timeout_s=12.0), record_replays=True, replays_dir=str(tmp_path))
+    env = NavalParallelEnv(_cfg(timeout_s=12.0, plane_launch_s=8.0), record_replays=True,
+                           replays_dir=str(tmp_path))
     env.reset(seed=1, options={"classes": {"ship_0": "carrier", "ship_1": "target"},
                                "gap": 1200.0})
     _run(env, 200, STRIKE)

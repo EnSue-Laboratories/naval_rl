@@ -877,7 +877,7 @@ CARRIER = ShipClass(
     sonar_range=300.0,            # hull sonar: hears torpedoes within 300 px
     decoys=6,
     air_wing=240,                 # wpd 2026-12-13: 240 小鹈鹕 (draft said 24)
-    catapults=4,                  # 4 per 8 s: the whole wing is up in 8 min
+    catapults=4,                  # 4 per cfg.plane_launch_s (2 s: the whole wing is up in 2 min)
     aew=True,
 )
 

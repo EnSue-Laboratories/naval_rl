@@ -157,7 +157,11 @@ def main():
     ap.add_argument("--prerefit2", action="store_true",
                     help="classes before modernization round 2 (no SAMs / helo / torpedo "
                          "bombers / attack planes)")
+    ap.add_argument("--launch-s", type=float, default=None,
+                    help="carrier catapult launch interval in s (default cfg: 2; old: 8)")
     args = ap.parse_args()
+    if args.launch_s is not None:
+        os.environ["NAVAL_PLANE_LAUNCH_S"] = str(args.launch_s)
     if args.prerefit2:
         os.environ["DUEL_PREREFIT2"] = "1"
     swaps = (False,) if args.no_swap else (False, True)

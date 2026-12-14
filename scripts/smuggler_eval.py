@@ -440,7 +440,11 @@ def main():
     ap.add_argument("--record", action="store_true")
     ap.add_argument("--replays-dir", default="replays/smuggle")
     ap.add_argument("--out", default=None)
+    ap.add_argument("--launch-s", type=float, default=None,
+                    help="carrier catapult launch interval in s (default cfg: 2; old: 8)")
     args = ap.parse_args()
+    if args.launch_s is not None:
+        os.environ["NAVAL_PLANE_LAUNCH_S"] = str(args.launch_s)
     if args.max_leaks is None:
         args.max_leaks = max(1, round(3 * args.motherships / 10))
     if args.timeout is None:

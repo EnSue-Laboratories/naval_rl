@@ -116,7 +116,9 @@ def test_smuggle_carrier_captain_stays_back_and_picks_loadouts():
           "s0": ("smuggler", 1, 1500.0, 1000.0, math.pi),
           "k0": ("skiff", 1, 1980.0, 20.0, math.pi)}
     # the mothership puts its skiff out at once (first launch), then no more
-    env = _env(sp, cfg=_cfg(action_repeat=5),
+    # (old 8 s catapult cadence: with 2 s the mothership is sunk in the first
+    # 20 s, before the close-aboard check below)
+    env = _env(sp, cfg=_cfg(action_repeat=5, plane_launch_s=8.0),
                smuggle={"team": 1, "ships": {"s0": 0.0}, "skiffs": ["k0"],
                         "zone": ZONE, "launch_every": 1e9, "launch_n": 1})
     w = env._world
