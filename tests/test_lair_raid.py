@@ -36,9 +36,9 @@ def _raid_env(skiffs=30, n=20, every=10.0, total=50, win_steam=False):
 
 def test_lair_class_is_a_stationary_fort():
     st = get_class("lair").stats(MatchConfig())
-    assert st["max_hp"] == 8000.0 and st["thrust"] == 0.0
+    assert st["max_hp"] == 20000.0 and st["thrust"] == 0.0
     assert st["torpedo_armor"] == 0.0 and st["shell_armor"] == 0.7
-    assert len(st["mg_mounts"]) == 6
+    assert len(st["mg_mounts"]) == 10 and st["radar_range"] == 1000.0
 
 
 def test_lair_pours_out_waves_into_free_slots_and_stays_put():
@@ -98,3 +98,28 @@ def test_raid_captains_run():
                 for a in env.possible_agents if not env._world.ships[a].dead}
         env.step(acts)
     assert env._world.ships["f0"].x > 300.0          # the guide advances on the lair
+
+
+def test_multi_exit_launch_fans_out_round_the_bow():
+    env = _raid_env(skiffs=30, n=10, total=10)
+    env._smuggle["raid"].update(exits=5, arc=__import__("math").radians(60.0),
+                                launched=0, waves=0)
+    for k in env._smuggle["skiffs"]:
+        env._world.ships[k].dead = True
+    env._tick({"f0": HOLD})
+    w = env._world
+    lair = w.ships["lair"]
+    bear = sorted(round(math.degrees(math.atan2(w.ships[k].y - lair.y, w.ships[k].x - lair.x)
+                                     % (2 * math.pi)))
+                  for k in env._smuggle["skiffs"] if not w.ships[k].dead)
+    assert len(bear) == 10 and bear[0] <= 135 and bear[-1] >= 225   # +-60 deg round west
+
+
+def test_raid_skiffs_draw_own_target_and_waypoint():
+    from naval.scripted import skiff_captain_env
+    env = _raid_env()
+    env._tick({"f0": HOLD})
+    k = next(a for a in env._smuggle["skiffs"] if not env._world.ships[a].dead)
+    memo = {}
+    skiff_captain_env(env, k, memo)
+    assert memo["prey"] == "f0" and memo.get("via") is not None

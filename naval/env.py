@@ -1267,6 +1267,9 @@ class NavalParallelEnv(ParallelEnv):
             "n": int(rd.get("launch_n", 20)), "total": int(rd.get("total", 500)),
             "first": float(rd.get("first", 0.0)), "waves": 0, "launched": 0,
             "win_steam": bool(rd.get("win_steam", False)), "dead_t": None,
+            # harbour exits: ``exits`` mouths spread over +-``arc_deg`` deg
+            # around the lair's bow (1 = the old single west face)
+            "exits": int(rd.get("exits", 1)), "arc": math.radians(float(rd.get("arc_deg", 0.0))),
             "pos": (w.ships[rd["lair"]].x, w.ships[rd["lair"]].y)}
         # optional target priority (wpd's fleet models were trained to fight
         # the nearest ship, which here is a swarm of skiffs): fleet ships put
@@ -1434,13 +1437,24 @@ class NavalParallelEnv(ParallelEnv):
                 break
             if not w.ships[b].dead:
                 continue
-            # out of the harbour mouth on the west face, fanned along it
             j = rd["launched"]
-            y = lair.y + ((j * 37) % 90 - 45.0) * lair.hull_beam / 45.0
-            x = lair.x - lair.hull_half_len - 15.0 - 12.0 * (n % 3)
+            hd = lair.heading
+            if rd["exits"] > 1:
+                # several harbour mouths round the bow: skiff j leaves by exit j % exits
+                e = j % rd["exits"]
+                hd = lair.heading + rd["arc"] * (2.0 * e / (rd["exits"] - 1) - 1.0)
+                r_ = lair.hull_half_len + 20.0 + 14.0 * ((j // rd["exits"]) % 3)
+                side = ((j // (3 * rd["exits"])) % 3 - 1) * 14.0
+                x = lair.x + r_ * math.cos(hd) - side * math.sin(hd)
+                y = lair.y + r_ * math.sin(hd) + side * math.cos(hd)
+            else:
+                # out of the harbour mouth on the west face, fanned along it
+                y = lair.y + ((j * 37) % 90 - 45.0) * lair.hull_beam / 45.0
+                x = lair.x - lair.hull_half_len - 15.0 - 12.0 * (n % 3)
+                hd = math.pi
             m = self.cfg.map_size
             x, y = min(max(x, 5.0), m - 5.0), min(max(y, 5.0), m - 5.0)
-            w.spawn_ship(b, "skiff", None, x, y, math.pi, sm["team"])
+            w.spawn_ship(b, "skiff", None, x, y, hd, sm["team"])
             self._classes[b] = "skiff"
             sm["skiff_owner"][b] = rd["lair"]
             sm["skiffs_launched"] += 1

@@ -2,7 +2,8 @@
     [--title TEXT] [--card LINE]...
 
 捅海盗老窝 video (scripts/lair_raid.py --record): one replay cut into
-segments (sim seconds T0..T1 at SPEED x), each with its own camera:
+segments (sim seconds T0..T1 at SPEED x), each with its own camera (round 2 uses
+only "wide": the fixed full-map view, wpd):
 
   lair   fixed on the lair (skiffs pouring out of the harbour)
   fleet  frames our live ships (the approach)
@@ -89,14 +90,19 @@ CN = {"battleship": "狗子号", "cruiser": "小狗子号", "destroyer": "柯基
 # title card
 screen.fill((8, 20, 32))
 center(big, title, 170, W_)
-center(mid, "舰队进攻海盗老窝：老窝每10秒放出20艘快艇", 250, GOLD)
-center(small, "守军：海盗老窝 8000血 (机枪巢+岸炮) · 蒸汽战列舰×6 · 走私母船×20 (各10艇)", 300, W_)
+LAIR_MAX = float(((agents.get("lair") or {}).get("stats") or {}).get("max_hp", 8000.0))
+N_ST = sum(1 for c in cls.values() if c == "steam")
+N_MO = sum(1 for c in cls.values() if c == "smuggler")
+center(mid, os.environ.get("INTRO", "舰队进攻海盗老窝：老窝每10秒放出20艘快艇"), 250, GOLD)
+center(small, os.environ.get("DEFENCE", f"守军：海盗老窝 {LAIR_MAX:.0f}血 (机枪巢+岸炮) · "
+                                        f"蒸汽战列舰×{N_ST} · 走私母船×{N_MO} (各10艇)"), 300, W_)
 center(small, "我方：" + " · ".join(f"{CN[c]}" + (f"×{n}" if n > 1 else "")
                                   for c, n in ((c, sum(1 for a in cls if team[a] == 0
                                                        and cls[a] == c))
                                                for c in CN) if n), 335, (150, 200, 255))
 center(small, "老窝被摧毁 = 舰队胜；舰队全灭或 1500 秒超时 = 海盗胜", 370, W_)
-center(tiny, f"seed {rep['seed']} · 全部脚本指挥 · 快艇放大1.8倍+红圈显示", 410, (140, 150, 160))
+center(tiny, os.environ.get("NOTE", f"seed {rep['seed']} · 全部脚本指挥 · 快艇放大1.8倍+红圈显示"),
+       410, (140, 150, 160))
 emit(int(fps * 3.0))
 
 v = Viewer(rep)
@@ -136,7 +142,7 @@ def hud(tk, cap):
     lines = [(W_, f"t = {tk['t']:.0f} s"),
              ((150, 200, 255), f"我方舰艇 {own}/{ownt} · 小鹈鹕空中 {up}"),
              ((255, 140, 120), f"快艇 海上 {sk} · 放出 {la} · 击沉 {su}"),
-             ((255, 190, 120), f"蒸汽战列舰 {st}/6 · 走私母船 {mo}/20")]
+             ((255, 190, 120), f"蒸汽战列舰 {st}/{N_ST} · 走私母船 {mo}/{N_MO}")]
     panel = pygame.Surface((260, 10 + 21 * len(lines) + 26), pygame.SRCALPHA)
     panel.fill((0, 0, 0, 165))
     screen.blit(panel, (8, 8))
@@ -145,7 +151,7 @@ def hud(tk, cap):
     y = 14 + 21 * len(lines)
     screen.blit(tiny.render("海盗老窝", True, GOLD), (16, y))
     pygame.draw.rect(screen, (60, 60, 60), (86, y + 3, 170, 11))
-    pygame.draw.rect(screen, (220, 70, 60), (86, y + 3, int(170 * lair_hp / 8000.0), 11))
+    pygame.draw.rect(screen, (220, 70, 60), (86, y + 3, int(170 * lair_hp / LAIR_MAX), 11))
     if cap:
         img = mid.render(cap, True, GOLD)
         bar = pygame.Surface((img.get_width() + 24, img.get_height() + 10), pygame.SRCALPHA)

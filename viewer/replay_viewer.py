@@ -881,7 +881,7 @@ class Viewer:
             B = float(stats.get("draw_beam") or stats.get("hull_beam", 3.0))
             if self.skiff_halo and not s["dead"]:
                 pygame.draw.circle(fx, (255, 70, 60, 150), (int(x), int(y)),
-                                   max(5, int((L + 6) * k * scale)), 2)
+                                   max(6, int((L + 6) * k * scale)), 2)
             local = [(L + 4, 0), (L - 2, B), (-L, B), (-L, -B), (L - 2, -B)]
             color = tuple(int(0.55 * w_ + 0.45 * c) for w_, c in zip((40, 44, 52), color))
         elif cls == "freighter":   # 金饭碗号: fat gold-painted hull, blunt bow

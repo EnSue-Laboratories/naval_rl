@@ -748,14 +748,24 @@ def skiff_captain(w, me: str, memo: dict) -> np.ndarray:
     def dist(o):
         return math.hypot(o.x - s.x, o.y - s.y)
 
+    via = memo.get("via")       # raid: a flank waypoint first (see skiff_captain_env)
+    if via is not None:
+        if math.hypot(via[0] - s.x, via[1] - s.y) < 120.0 or any(dist(o) < 250.0 for o in foes):
+            memo["via"] = None
+        else:
+            thr, turn = _steer(s, via[0], via[1])
+            return np.array([thr, turn, 1] + [0] * (n - 3), dtype=np.int64)
     # wpd: 狗子号 first, then the gold freighter / the most damaged in sight;
     # a crippled ship close by is always grabbed (boarding opportunity)
     prize = [o for o in foes if o.hp < cfg.board_hp_frac * o.max_hp and dist(o) < 120.0]
     bb = [o for o in foes if o.ship_class == "battleship"]
     gold = [o for o in foes if o.ship_class == "freighter"]
     vis = [o for o in foes if dist(o) <= s.sight(cfg)]
+    prey = w.ships.get(memo.get("prey")) if memo.get("prey") else None
     if prize:
         t = min(prize, key=dist)
+    elif prey is not None and not prey.dead and not prey.submerged:
+        t = prey                 # raid: this skiff's own target
     elif bb:
         t = min(bb, key=dist)
     elif gold:
@@ -795,7 +805,30 @@ def skiff_captain(w, me: str, memo: dict) -> np.ndarray:
 
 
 def skiff_captain_env(env, me: str, memo: dict) -> np.ndarray:
-    """``skiff_captain`` inside ``env``, east-side mirroring pre-applied."""
+    """``skiff_captain`` inside ``env``, east-side mirroring pre-applied.
+    Raid mode (wpd round 2: 从各个方向来): each newly launched skiff draws
+    its own target (any of our ships) and a flank waypoint 500-900 px from
+    our fleet's centre at a bearing up to +-115 deg off its own approach,
+    so the swarm comes from many directions instead of one blob."""
+    sm = getattr(env, "_smuggle", None)
+    if sm and sm.get("raid"):
+        w = env._world
+        s = w.ships[me]
+        if memo.get("obj") is not s:          # a new boat in this slot
+            memo.clear()
+            memo["obj"] = s
+            own = sorted(k for k, o in w.ships.items()
+                         if o.team != s.team and not o.dead and not o.submerged)
+            if own:
+                rng = np.random.default_rng(sum(map(ord, me)) * 7919 + int(w.t * 10))
+                memo["prey"] = own[int(rng.integers(len(own)))]
+                cx = sum(w.ships[k].x for k in own) / len(own)
+                cy = sum(w.ships[k].y for k in own) / len(own)
+                th = math.atan2(s.y - cy, s.x - cx) + rng.uniform(-2.0, 2.0)
+                r = rng.uniform(500.0, 900.0)
+                m = w.cfg.map_size
+                memo["via"] = (min(max(cx + r * math.cos(th), 40.0), m - 40.0),
+                               min(max(cy + r * math.sin(th), 40.0), m - 40.0))
     return _mirror_inputs(env, me, skiff_captain(env._world, me, memo))
 
 

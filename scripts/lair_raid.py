@@ -1,11 +1,13 @@
 #!/usr/bin/env python
 """捅海盗老窝 (wpd 2026-12-14): the fleet raids the pirates' home base.
 
-Map 4000. The lair (海盗老窝, stationary, 8000 HP, MG nests + coastal guns)
-sits on the east side and pours out skiffs (``--lair-n`` every
-``--lair-every`` s into free skiff slots, ``--lair-total`` over the match,
-while it stands). Guarding the approach: 6 steam battleships (蒸汽战列舰)
-in a picket line and ``--motherships`` smuggling motherships (each
+Map 4000. The lair (海盗老窝, stationary, 20000 HP, 10 MG nests + 8 coastal
+guns 900 px, radar 1000) sits on the east side and pours out skiffs
+(``--lair-n`` every ``--lair-every`` s into free skiff slots, ``--lair-total``
+over the match, while it stands) from ``--exits`` harbour mouths over
++-``--arc`` deg; each skiff takes its own target and a flank waypoint.
+Guarding the approach: ``--steam`` steam battleships (蒸汽战列舰, 12)
+in a wide picket line and ``--motherships`` smuggling motherships (each
 launches its 10 skiffs once it detects us, as in fleet50). The fleet starts
 on the west side, all scripted (naval.scripted.raid_fleet_env): warships
 advance on the lair in formation, the carrier follows and runs the air
@@ -42,12 +44,11 @@ FLEET = ["battleship", "cruiser", "cruiser", "destroyer", "destroyer", "submarin
          "supply", "supply", "carrier"]
 NAMES = {"battleship": "狗子号", "cruiser": "小狗子号", "destroyer": "柯基号",
          "submarine": "猫猫号", "supply": "狗粮袋子号", "carrier": "鹈鹕号"}
-N_STEAM = 6
 
 
 def build(args, fleet):
     agents = ([f"f{i}" for i in range(len(fleet))] + ["lair"]
-              + [f"b{i}" for i in range(N_STEAM)]
+              + [f"b{i}" for i in range(args.steam)]
               + [f"s{i}" for i in range(args.motherships)]
               + [f"k{i}" for i in range(args.skiffs)])
     cfg = MatchConfig(shaping=False, action_repeat=5, timeout_s=args.timeout,
@@ -78,11 +79,14 @@ def options(env, fleet, seed, args):
     classes["lair"], teams["lair"] = "lair", 1
     spawns["lair"] = ((lair_x, cy), math.pi)
     names["lair"] = "海盗老窝"
-    # 6 steam battleships: a picket line 700 px in front of the lair
-    for j in range(N_STEAM):
+    # steam battleships: a picket line 700 px in front of the lair, spread
+    # over most of the map's height (two staggered rows)
+    ns = args.steam
+    gap = min(300.0, (m - 500.0) / max(1, ns - 1))
+    for j in range(ns):
         a = f"b{j}"
         classes[a], teams[a] = "steam", 1
-        spawns[a] = ((lair_x - 700.0 - 60.0 * (j % 2), cy + (j - (N_STEAM - 1) / 2) * 300.0),
+        spawns[a] = ((lair_x - 700.0 - 120.0 * (j % 2), cy + (j - (ns - 1) / 2) * gap),
                      math.pi)
         names[a] = f"蒸汽{j + 1}"
     # motherships: scattered over the approach, 500..1500 px west of the lair
@@ -102,7 +106,8 @@ def options(env, fleet, seed, args):
                         "skiffs": skiffs, "zone": (lair_x, cy, 0.0), "max_leaks": 999,
                         "launch_every": 15.0, "launch_n": 5, "launch_cap": 10,
                         "launch_first": 5, "launch_on_detect": True, "priority": True,
-                        "raid": {"lair": "lair", "steam": [f"b{j}" for j in range(N_STEAM)],
+                        "raid": {"lair": "lair", "steam": [f"b{j}" for j in range(args.steam)],
+                                 "exits": args.exits, "arc_deg": args.arc,
                                  "launch_every": args.lair_every, "launch_n": args.lair_n,
                                  "total": args.lair_total, "win_steam": args.win_steam}}}
 
@@ -145,7 +150,7 @@ def run(args):
         mt = res.get("metrics") or {}
         sm = mt.get("smuggle") or {}
         rd = sm.get("raid") or {}
-        steam = {f"b{j}" for j in range(N_STEAM)}
+        steam = {f"b{j}" for j in range(args.steam)}
         moth = {f"s{j}" for j in range(args.motherships)}
         skiffs = set(env._smuggle["skiffs"])
         cv = {a for a, c in cls_of.items() if c == "carrier"}
@@ -224,10 +229,13 @@ def main():
     ap.add_argument("--seed-base", type=int, default=85300)
     ap.add_argument("--map-size", type=float, default=4000.0)
     ap.add_argument("--motherships", type=int, default=20)
-    ap.add_argument("--skiffs", type=int, default=200, help="skiff slots (max afloat)")
-    ap.add_argument("--lair-every", type=float, default=10.0)
-    ap.add_argument("--lair-n", type=int, default=20)
-    ap.add_argument("--lair-total", type=int, default=500)
+    ap.add_argument("--steam", type=int, default=12, help="steam battleships")
+    ap.add_argument("--skiffs", type=int, default=300, help="skiff slots (max afloat)")
+    ap.add_argument("--lair-every", type=float, default=8.0)
+    ap.add_argument("--lair-n", type=int, default=30)
+    ap.add_argument("--lair-total", type=int, default=1000)
+    ap.add_argument("--exits", type=int, default=5, help="harbour exits")
+    ap.add_argument("--arc", type=float, default=60.0, help="exits spread over +- deg")
     ap.add_argument("--win-steam", action="store_true",
                     help="the fleet must also sink every steam battleship")
     ap.add_argument("--no-carrier", action="store_true")
