@@ -219,7 +219,9 @@ QUIET_SONAR_MULT = 0.6
 EMP_RADIUS = 300.0             # px
 EMP_TIME = 15.0                # s
 EMP_SUB_TIME = 7.0             # s for a ship submerged at the pulse
-EMP_INTERCEPT_P = 0.7          # per interceptor / Phalanx attempt
+EMP_INTERCEPT_P = None         # None = same as an ordinary missile (wpd 2026-12-13:
+#                                拦截率跟普通导弹一样): interceptor INTERCEPT_P,
+#                                Phalanx the ship's ciws_missile_p
 EMP_SPEED_MULT = 0.5
 # homing torpedoes (refit sub): each tick the seeker picks the nearest enemy
 # hull or enemy decoy within TORPEDO_SEEK_RANGE and +-TORPEDO_SEEK_CONE_DEG of
@@ -444,7 +446,7 @@ class MatchConfig:
     emp_radius: float = EMP_RADIUS
     emp_time: float = EMP_TIME
     emp_sub_time: float = EMP_SUB_TIME
-    emp_intercept_p: float = EMP_INTERCEPT_P
+    emp_intercept_p: Optional[float] = EMP_INTERCEPT_P
     emp_speed_mult: float = EMP_SPEED_MULT
     torpedo_seek_range: float = TORPEDO_SEEK_RANGE
     torpedo_seek_cone_deg: float = TORPEDO_SEEK_CONE_DEG

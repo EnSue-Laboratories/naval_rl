@@ -1634,7 +1634,8 @@ class World:
             events.append({"type": "ciws_fire", "agent": a, "owner": m.owner, "missile": m.id,
                            "x": round(s.x, 2), "y": round(s.y, 2),
                            "sx": round(m.x, 2), "sy": round(m.y, 2)})
-            p = self.cfg.emp_intercept_p if m.kind == "emp" else s.ciws_missile_p
+            p = (self.cfg.emp_intercept_p if m.kind == "emp" and self.cfg.emp_intercept_p is not None
+                 else s.ciws_missile_p)
             if self.rng.random() < p:
                 gone.add(m.id)
                 events.append({"type": "ciws_kill", "agent": a, "owner": m.owner,
@@ -2095,7 +2096,8 @@ class World:
                         ev = {"agent": m.owner, "id": m.id, "missile": tm.id,
                               "missile_owner": tm.owner,
                               "x": round(tm.x, 2), "y": round(tm.y, 2)}
-                        p = cfg.emp_intercept_p if tm.kind == "emp" else cfg.intercept_p
+                        p = (cfg.emp_intercept_p if tm.kind == "emp" and cfg.emp_intercept_p is not None
+                             else cfg.intercept_p)
                         if self.rng.random() < p:
                             gone.add(tm.id)
                             events.append({"type": "intercept_kill", **ev})
