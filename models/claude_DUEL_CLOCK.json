@@ -1,0 +1,29 @@
+{
+ "start": 1797215261.177759,
+ "deadline": 1797217061.177759,
+ "start_local": "2026-12-13 20:27:41 CST",
+ "deadline_local": "2026-12-13 20:57:41 CST",
+ "frozen_at": "2026-12-13 20:57:45 CST",
+ "files": {
+  "models/claude_bb/TRAINING.md": {
+   "mtime_local": "2026-12-13 20:52:05 CST",
+   "before_deadline": true,
+   "sha256": "24069213dedf78be"
+  },
+  "models/claude_bb/policy.pt": {
+   "mtime_local": "2026-12-13 20:51:29 CST",
+   "before_deadline": true,
+   "sha256": "7800676233c3d18b"
+  },
+  "models/claude_sub/TRAINING.md": {
+   "mtime_local": "2026-12-13 20:52:05 CST",
+   "before_deadline": true,
+   "sha256": "51ca7b043b54dc3a"
+  },
+  "models/claude_sub/policy.pt": {
+   "mtime_local": "2026-12-13 20:40:09 CST",
+   "before_deadline": true,
+   "sha256": "3578f54965fd1522"
+  }
+ }
+}

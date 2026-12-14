@@ -1,0 +1,415 @@
+{
+ "sub": "duelists/claude_sub.py",
+ "bb": "ckpt:/Users/iine/dev/naval_models/battleship_iter_0070.pt",
+ "gap": 600.0,
+ "timeout_s": 300.0,
+ "rows": [
+  {
+   "seed": 80000,
+   "swap": false,
+   "result": "BB",
+   "how": "sink",
+   "t": 72.0,
+   "hp_sub": 0.0,
+   "hp_bb": 1.0,
+   "dmg_sub": {},
+   "dmg_bb": {
+    "asw_rocket": 720
+   },
+   "cnt_sub": {
+    "torpedo_launch": 37,
+    "decoy": 3
+   },
+   "cnt_bb": {
+    "torpedo_launch": 10,
+    "decoy": 2,
+    "asw_rocket": 8
+   },
+   "errors": {
+    "ship_0": 0,
+    "ship_1": 0
+   }
+  },
+  {
+   "seed": 80000,
+   "swap": true,
+   "result": "D",
+   "how": "timeout_close",
+   "t": 300.0,
+   "hp_sub": 1.0,
+   "hp_bb": 1.0,
+   "dmg_sub": {},
+   "dmg_bb": {},
+   "cnt_sub": {
+    "torpedo_launch": 128,
+    "decoy": 1
+   },
+   "cnt_bb": {
+    "torpedo_launch": 35,
+    "decoy": 6
+   },
+   "errors": {
+    "ship_0": 0,
+    "ship_1": 0
+   }
+  },
+  {
+   "seed": 80001,
+   "swap": false,
+   "result": "BB",
+   "how": "timeout_hp",
+   "t": 300.0,
+   "hp_sub": 0.569,
+   "hp_bb": 1.0,
+   "dmg_sub": {},
+   "dmg_bb": {
+    "asw_rocket": 480
+   },
+   "cnt_sub": {
+    "torpedo_launch": 122
+   },
+   "cnt_bb": {
+    "torpedo_launch": 44,
+    "decoy": 2,
+    "asw_rocket": 4,
+    "smoke": 1
+   },
+   "errors": {
+    "ship_0": 0,
+    "ship_1": 0
+   }
+  },
+  {
+   "seed": 80001,
+   "swap": true,
+   "result": "D",
+   "how": "timeout_close",
+   "t": 300.0,
+   "hp_sub": 1.0,
+   "hp_bb": 1.0,
+   "dmg_sub": {},
+   "dmg_bb": {},
+   "cnt_sub": {
+    "torpedo_launch": 114,
+    "decoy": 1
+   },
+   "cnt_bb": {
+    "torpedo_launch": 23
+   },
+   "errors": {
+    "ship_0": 0,
+    "ship_1": 0
+   }
+  },
+  {
+   "seed": 80002,
+   "swap": false,
+   "result": "D",
+   "how": "timeout_close",
+   "t": 300.0,
+   "hp_sub": 1.0,
+   "hp_bb": 1.0,
+   "dmg_sub": {},
+   "dmg_bb": {},
+   "cnt_sub": {
+    "torpedo_launch": 124,
+    "decoy": 1
+   },
+   "cnt_bb": {
+    "torpedo_launch": 32,
+    "decoy": 1
+   },
+   "errors": {
+    "ship_0": 0,
+    "ship_1": 0
+   }
+  },
+  {
+   "seed": 80002,
+   "swap": true,
+   "result": "BB",
+   "how": "timeout_hp",
+   "t": 300.0,
+   "hp_sub": 0.514,
+   "hp_bb": 0.881,
+   "dmg_sub": {
+    "torpedo": 168
+   },
+   "dmg_bb": {
+    "asw_rocket": 480
+   },
+   "cnt_sub": {
+    "torpedo_launch": 125,
+    "decoy": 1
+   },
+   "cnt_bb": {
+    "torpedo_launch": 44,
+    "decoy": 3,
+    "asw_rocket": 4
+   },
+   "errors": {
+    "ship_0": 0,
+    "ship_1": 0
+   }
+  },
+  {
+   "seed": 80003,
+   "swap": false,
+   "result": "D",
+   "how": "timeout_close",
+   "t": 300.0,
+   "hp_sub": 1.0,
+   "hp_bb": 1.0,
+   "dmg_sub": {},
+   "dmg_bb": {},
+   "cnt_sub": {
+    "torpedo_launch": 128,
+    "decoy": 1
+   },
+   "cnt_bb": {
+    "torpedo_launch": 36,
+    "decoy": 4
+   },
+   "errors": {
+    "ship_0": 0,
+    "ship_1": 0
+   }
+  },
+  {
+   "seed": 80003,
+   "swap": true,
+   "result": "BB",
+   "how": "timeout_hp",
+   "t": 300.0,
+   "hp_sub": 0.575,
+   "hp_bb": 0.937,
+   "dmg_sub": {
+    "torpedo": 84
+   },
+   "dmg_bb": {
+    "asw_rocket": 480
+   },
+   "cnt_sub": {
+    "torpedo_launch": 146
+   },
+   "cnt_bb": {
+    "torpedo_launch": 42,
+    "decoy": 6,
+    "asw_rocket": 4
+   },
+   "errors": {
+    "ship_0": 0,
+    "ship_1": 0
+   }
+  },
+  {
+   "seed": 80004,
+   "swap": false,
+   "result": "BB",
+   "how": "sink",
+   "t": 42.8,
+   "hp_sub": 0.0,
+   "hp_bb": 1.0,
+   "dmg_sub": {},
+   "dmg_bb": {
+    "asw_rocket": 600
+   },
+   "cnt_sub": {
+    "torpedo_launch": 28
+   },
+   "cnt_bb": {
+    "torpedo_launch": 8,
+    "asw_rocket": 8,
+    "decoy": 1
+   },
+   "errors": {
+    "ship_0": 0,
+    "ship_1": 0
+   }
+  },
+  {
+   "seed": 80004,
+   "swap": true,
+   "result": "BB",
+   "how": "sink",
+   "t": 47.6,
+   "hp_sub": 0.0,
+   "hp_bb": 1.0,
+   "dmg_sub": {},
+   "dmg_bb": {
+    "asw_rocket": 600
+   },
+   "cnt_sub": {
+    "torpedo_launch": 24
+   },
+   "cnt_bb": {
+    "torpedo_launch": 8,
+    "asw_rocket": 8,
+    "decoy": 1
+   },
+   "errors": {
+    "ship_0": 0,
+    "ship_1": 0
+   }
+  },
+  {
+   "seed": 80005,
+   "swap": false,
+   "result": "SUB",
+   "how": "sink",
+   "t": 22.3,
+   "hp_sub": 1.0,
+   "hp_bb": 0.0,
+   "dmg_sub": {
+    "torpedo": 84
+   },
+   "dmg_bb": {},
+   "cnt_sub": {
+    "torpedo_launch": 16
+   },
+   "cnt_bb": {
+    "torpedo_launch": 3,
+    "decoy": 1
+   },
+   "errors": {
+    "ship_0": 0,
+    "ship_1": 0
+   }
+  },
+  {
+   "seed": 80005,
+   "swap": true,
+   "result": "BB",
+   "how": "sink",
+   "t": 53.4,
+   "hp_sub": 0.0,
+   "hp_bb": 1.0,
+   "dmg_sub": {},
+   "dmg_bb": {
+    "asw_rocket": 600
+   },
+   "cnt_sub": {
+    "torpedo_launch": 37,
+    "decoy": 3
+   },
+   "cnt_bb": {
+    "torpedo_launch": 8,
+    "decoy": 3,
+    "asw_rocket": 8
+   },
+   "errors": {
+    "ship_0": 0,
+    "ship_1": 0
+   }
+  },
+  {
+   "seed": 80006,
+   "swap": false,
+   "result": "D",
+   "how": "timeout_close",
+   "t": 300.0,
+   "hp_sub": 1.0,
+   "hp_bb": 1.0,
+   "dmg_sub": {},
+   "dmg_bb": {},
+   "cnt_sub": {
+    "torpedo_launch": 131,
+    "decoy": 3
+   },
+   "cnt_bb": {
+    "torpedo_launch": 31,
+    "decoy": 1
+   },
+   "errors": {
+    "ship_0": 0,
+    "ship_1": 0
+   }
+  },
+  {
+   "seed": 80006,
+   "swap": true,
+   "result": "SUB",
+   "how": "timeout_hp",
+   "t": 300.0,
+   "hp_sub": 1.0,
+   "hp_bb": 0.888,
+   "dmg_sub": {
+    "torpedo": 168
+   },
+   "dmg_bb": {},
+   "cnt_sub": {
+    "torpedo_launch": 130,
+    "decoy": 1
+   },
+   "cnt_bb": {
+    "torpedo_launch": 34,
+    "decoy": 2
+   },
+   "errors": {
+    "ship_0": 0,
+    "ship_1": 0
+   }
+  },
+  {
+   "seed": 80007,
+   "swap": false,
+   "result": "BB",
+   "how": "sink",
+   "t": 63.7,
+   "hp_sub": 0.0,
+   "hp_bb": 0.818,
+   "dmg_sub": {
+    "torpedo": 252
+   },
+   "dmg_bb": {
+    "asw_rocket": 720
+   },
+   "cnt_sub": {
+    "torpedo_launch": 35,
+    "decoy": 2
+   },
+   "cnt_bb": {
+    "torpedo_launch": 11,
+    "decoy": 4,
+    "asw_rocket": 8
+   },
+   "errors": {
+    "ship_0": 0,
+    "ship_1": 0
+   }
+  },
+  {
+   "seed": 80007,
+   "swap": true,
+   "result": "BB",
+   "how": "timeout_hp",
+   "t": 300.0,
+   "hp_sub": 0.609,
+   "hp_bb": 0.818,
+   "dmg_sub": {
+    "torpedo": 252
+   },
+   "dmg_bb": {
+    "asw_rocket": 480
+   },
+   "cnt_sub": {
+    "torpedo_launch": 137,
+    "decoy": 1
+   },
+   "cnt_bb": {
+    "torpedo_launch": 41,
+    "decoy": 7,
+    "asw_rocket": 4
+   },
+   "errors": {
+    "ship_0": 0,
+    "ship_1": 0
+   }
+  }
+ ],
+ "tally": {
+  "BB": 9,
+  "D": 5,
+  "SUB": 2
+ }
+}

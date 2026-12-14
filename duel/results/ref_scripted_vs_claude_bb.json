@@ -1,0 +1,349 @@
+{
+ "sub": "scripted",
+ "bb": "duelists/claude_bb.py",
+ "gap": 600.0,
+ "timeout_s": 300.0,
+ "rows": [
+  {
+   "seed": 80000,
+   "swap": false,
+   "result": "BB",
+   "how": "sink",
+   "t": 33.7,
+   "hp_sub": 0.0,
+   "hp_bb": 1.0,
+   "dmg_sub": {},
+   "dmg_bb": {
+    "asw_rocket": 600
+   },
+   "cnt_sub": {},
+   "cnt_bb": {
+    "asw_rocket": 8
+   },
+   "errors": {
+    "ship_0": 0,
+    "ship_1": 0
+   }
+  },
+  {
+   "seed": 80000,
+   "swap": true,
+   "result": "BB",
+   "how": "sink",
+   "t": 33.7,
+   "hp_sub": 0.0,
+   "hp_bb": 1.0,
+   "dmg_sub": {},
+   "dmg_bb": {
+    "asw_rocket": 600
+   },
+   "cnt_sub": {},
+   "cnt_bb": {
+    "asw_rocket": 8
+   },
+   "errors": {
+    "ship_0": 0,
+    "ship_1": 0
+   }
+  },
+  {
+   "seed": 80001,
+   "swap": false,
+   "result": "BB",
+   "how": "sink",
+   "t": 33.7,
+   "hp_sub": 0.0,
+   "hp_bb": 1.0,
+   "dmg_sub": {},
+   "dmg_bb": {
+    "asw_rocket": 600
+   },
+   "cnt_sub": {},
+   "cnt_bb": {
+    "asw_rocket": 8
+   },
+   "errors": {
+    "ship_0": 0,
+    "ship_1": 0
+   }
+  },
+  {
+   "seed": 80001,
+   "swap": true,
+   "result": "BB",
+   "how": "sink",
+   "t": 33.7,
+   "hp_sub": 0.0,
+   "hp_bb": 1.0,
+   "dmg_sub": {},
+   "dmg_bb": {
+    "asw_rocket": 600
+   },
+   "cnt_sub": {},
+   "cnt_bb": {
+    "asw_rocket": 8
+   },
+   "errors": {
+    "ship_0": 0,
+    "ship_1": 0
+   }
+  },
+  {
+   "seed": 80002,
+   "swap": false,
+   "result": "BB",
+   "how": "sink",
+   "t": 34.9,
+   "hp_sub": 0.0,
+   "hp_bb": 1.0,
+   "dmg_sub": {},
+   "dmg_bb": {
+    "asw_rocket": 720
+   },
+   "cnt_sub": {},
+   "cnt_bb": {
+    "asw_rocket": 8
+   },
+   "errors": {
+    "ship_0": 0,
+    "ship_1": 0
+   }
+  },
+  {
+   "seed": 80002,
+   "swap": true,
+   "result": "BB",
+   "how": "sink",
+   "t": 34.9,
+   "hp_sub": 0.0,
+   "hp_bb": 1.0,
+   "dmg_sub": {},
+   "dmg_bb": {
+    "asw_rocket": 720
+   },
+   "cnt_sub": {},
+   "cnt_bb": {
+    "asw_rocket": 8
+   },
+   "errors": {
+    "ship_0": 0,
+    "ship_1": 0
+   }
+  },
+  {
+   "seed": 80003,
+   "swap": false,
+   "result": "BB",
+   "how": "sink",
+   "t": 35.2,
+   "hp_sub": 0.0,
+   "hp_bb": 1.0,
+   "dmg_sub": {},
+   "dmg_bb": {
+    "asw_rocket": 600
+   },
+   "cnt_sub": {},
+   "cnt_bb": {
+    "asw_rocket": 8
+   },
+   "errors": {
+    "ship_0": 0,
+    "ship_1": 0
+   }
+  },
+  {
+   "seed": 80003,
+   "swap": true,
+   "result": "BB",
+   "how": "sink",
+   "t": 35.2,
+   "hp_sub": 0.0,
+   "hp_bb": 1.0,
+   "dmg_sub": {},
+   "dmg_bb": {
+    "asw_rocket": 600
+   },
+   "cnt_sub": {},
+   "cnt_bb": {
+    "asw_rocket": 8
+   },
+   "errors": {
+    "ship_0": 0,
+    "ship_1": 0
+   }
+  },
+  {
+   "seed": 80004,
+   "swap": false,
+   "result": "BB",
+   "how": "sink",
+   "t": 34.6,
+   "hp_sub": 0.0,
+   "hp_bb": 1.0,
+   "dmg_sub": {},
+   "dmg_bb": {
+    "asw_rocket": 600
+   },
+   "cnt_sub": {},
+   "cnt_bb": {
+    "asw_rocket": 8
+   },
+   "errors": {
+    "ship_0": 0,
+    "ship_1": 0
+   }
+  },
+  {
+   "seed": 80004,
+   "swap": true,
+   "result": "BB",
+   "how": "sink",
+   "t": 34.6,
+   "hp_sub": 0.0,
+   "hp_bb": 1.0,
+   "dmg_sub": {},
+   "dmg_bb": {
+    "asw_rocket": 600
+   },
+   "cnt_sub": {},
+   "cnt_bb": {
+    "asw_rocket": 8
+   },
+   "errors": {
+    "ship_0": 0,
+    "ship_1": 0
+   }
+  },
+  {
+   "seed": 80005,
+   "swap": false,
+   "result": "BB",
+   "how": "sink",
+   "t": 36.6,
+   "hp_sub": 0.0,
+   "hp_bb": 1.0,
+   "dmg_sub": {},
+   "dmg_bb": {
+    "asw_rocket": 600
+   },
+   "cnt_sub": {},
+   "cnt_bb": {
+    "asw_rocket": 8
+   },
+   "errors": {
+    "ship_0": 0,
+    "ship_1": 0
+   }
+  },
+  {
+   "seed": 80005,
+   "swap": true,
+   "result": "BB",
+   "how": "sink",
+   "t": 36.6,
+   "hp_sub": 0.0,
+   "hp_bb": 1.0,
+   "dmg_sub": {},
+   "dmg_bb": {
+    "asw_rocket": 600
+   },
+   "cnt_sub": {},
+   "cnt_bb": {
+    "asw_rocket": 8
+   },
+   "errors": {
+    "ship_0": 0,
+    "ship_1": 0
+   }
+  },
+  {
+   "seed": 80006,
+   "swap": false,
+   "result": "BB",
+   "how": "sink",
+   "t": 33.8,
+   "hp_sub": 0.0,
+   "hp_bb": 1.0,
+   "dmg_sub": {},
+   "dmg_bb": {
+    "asw_rocket": 600
+   },
+   "cnt_sub": {},
+   "cnt_bb": {
+    "asw_rocket": 8
+   },
+   "errors": {
+    "ship_0": 0,
+    "ship_1": 0
+   }
+  },
+  {
+   "seed": 80006,
+   "swap": true,
+   "result": "BB",
+   "how": "sink",
+   "t": 33.8,
+   "hp_sub": 0.0,
+   "hp_bb": 1.0,
+   "dmg_sub": {},
+   "dmg_bb": {
+    "asw_rocket": 600
+   },
+   "cnt_sub": {},
+   "cnt_bb": {
+    "asw_rocket": 8
+   },
+   "errors": {
+    "ship_0": 0,
+    "ship_1": 0
+   }
+  },
+  {
+   "seed": 80007,
+   "swap": false,
+   "result": "BB",
+   "how": "sink",
+   "t": 34.2,
+   "hp_sub": 0.0,
+   "hp_bb": 1.0,
+   "dmg_sub": {},
+   "dmg_bb": {
+    "asw_rocket": 720
+   },
+   "cnt_sub": {},
+   "cnt_bb": {
+    "asw_rocket": 8
+   },
+   "errors": {
+    "ship_0": 0,
+    "ship_1": 0
+   }
+  },
+  {
+   "seed": 80007,
+   "swap": true,
+   "result": "BB",
+   "how": "sink",
+   "t": 34.2,
+   "hp_sub": 0.0,
+   "hp_bb": 1.0,
+   "dmg_sub": {},
+   "dmg_bb": {
+    "asw_rocket": 720
+   },
+   "cnt_sub": {},
+   "cnt_bb": {
+    "asw_rocket": 8
+   },
+   "errors": {
+    "ship_0": 0,
+    "ship_1": 0
+   }
+  }
+ ],
+ "tally": {
+  "BB": 16,
+  "SUB": 0,
+  "D": 0
+ }
+}

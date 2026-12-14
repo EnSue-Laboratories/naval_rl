@@ -1,0 +1,17 @@
+seed 80000 swap 0: BB  sink          t=  72.0  hp sub 0.00 bb 1.00  sub dmg {}  bb dmg {'asw_rocket': 720}
+seed 80000 swap 1: D   timeout_close t= 300.0  hp sub 1.00 bb 1.00  sub dmg {}  bb dmg {}
+seed 80001 swap 0: BB  timeout_hp    t= 300.0  hp sub 0.57 bb 1.00  sub dmg {}  bb dmg {'asw_rocket': 480}
+seed 80001 swap 1: D   timeout_close t= 300.0  hp sub 1.00 bb 1.00  sub dmg {}  bb dmg {}
+seed 80002 swap 0: D   timeout_close t= 300.0  hp sub 1.00 bb 1.00  sub dmg {}  bb dmg {}
+seed 80002 swap 1: BB  timeout_hp    t= 300.0  hp sub 0.51 bb 0.88  sub dmg {'torpedo': 168}  bb dmg {'asw_rocket': 480}
+seed 80003 swap 0: D   timeout_close t= 300.0  hp sub 1.00 bb 1.00  sub dmg {}  bb dmg {}
+seed 80003 swap 1: BB  timeout_hp    t= 300.0  hp sub 0.57 bb 0.94  sub dmg {'torpedo': 84}  bb dmg {'asw_rocket': 480}
+seed 80004 swap 0: BB  sink          t=  42.8  hp sub 0.00 bb 1.00  sub dmg {}  bb dmg {'asw_rocket': 600}
+seed 80004 swap 1: BB  sink          t=  47.6  hp sub 0.00 bb 1.00  sub dmg {}  bb dmg {'asw_rocket': 600}
+seed 80005 swap 0: SUB sink          t=  22.3  hp sub 1.00 bb 0.00  sub dmg {'torpedo': 84}  bb dmg {}
+seed 80005 swap 1: BB  sink          t=  53.4  hp sub 0.00 bb 1.00  sub dmg {}  bb dmg {'asw_rocket': 600}
+seed 80006 swap 0: D   timeout_close t= 300.0  hp sub 1.00 bb 1.00  sub dmg {}  bb dmg {}
+seed 80006 swap 1: SUB timeout_hp    t= 300.0  hp sub 1.00 bb 0.89  sub dmg {'torpedo': 168}  bb dmg {}
+seed 80007 swap 0: BB  sink          t=  63.7  hp sub 0.00 bb 0.82  sub dmg {'torpedo': 252}  bb dmg {'asw_rocket': 720}
+seed 80007 swap 1: BB  timeout_hp    t= 300.0  hp sub 0.61 bb 0.82  sub dmg {'torpedo': 252}  bb dmg {'asw_rocket': 480}
+SUB 2 - BB 9 - D 5   (16 matches, 3s)

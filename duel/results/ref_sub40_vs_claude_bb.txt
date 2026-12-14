@@ -1,0 +1,17 @@
+seed 80000 swap 0: BB  sink          t=  26.8  hp sub 0.00 bb 1.00  sub dmg {}  bb dmg {'asw_rocket': 600}
+seed 80000 swap 1: BB  sink          t=  15.8  hp sub 0.00 bb 1.00  sub dmg {}  bb dmg {'asw_rocket': 480, 'main_guns': 150}
+seed 80001 swap 0: BB  sink          t=  16.8  hp sub 0.00 bb 1.00  sub dmg {}  bb dmg {'asw_rocket': 480, 'main_guns': 150}
+seed 80001 swap 1: BB  sink          t=   6.4  hp sub 0.00 bb 1.00  sub dmg {}  bb dmg {'secondary': 300, 'missile': 450}
+seed 80002 swap 0: BB  sink          t=  26.4  hp sub 0.00 bb 1.00  sub dmg {}  bb dmg {'asw_rocket': 600}
+seed 80002 swap 1: BB  sink          t=  23.2  hp sub 0.00 bb 1.00  sub dmg {}  bb dmg {'asw_rocket': 480, 'secondary': 150}
+seed 80003 swap 0: BB  sink          t=  27.7  hp sub 0.00 bb 1.00  sub dmg {}  bb dmg {'asw_rocket': 480, 'secondary': 150}
+seed 80003 swap 1: BB  sink          t=  25.7  hp sub 0.00 bb 1.00  sub dmg {}  bb dmg {'asw_rocket': 480, 'secondary': 150}
+seed 80004 swap 0: BB  sink          t=  15.8  hp sub 0.00 bb 1.00  sub dmg {}  bb dmg {'asw_rocket': 480, 'main_guns': 150}
+seed 80004 swap 1: BB  sink          t=  27.1  hp sub 0.00 bb 1.00  sub dmg {}  bb dmg {'asw_rocket': 720}
+seed 80005 swap 0: BB  sink          t=  26.6  hp sub 0.00 bb 1.00  sub dmg {}  bb dmg {'asw_rocket': 600}
+seed 80005 swap 1: BB  sink          t=  26.6  hp sub 0.00 bb 1.00  sub dmg {}  bb dmg {'asw_rocket': 600}
+seed 80006 swap 0: BB  sink          t=  26.7  hp sub 0.00 bb 1.00  sub dmg {}  bb dmg {'asw_rocket': 600}
+seed 80006 swap 1: BB  sink          t=  26.7  hp sub 0.00 bb 1.00  sub dmg {}  bb dmg {'asw_rocket': 600}
+seed 80007 swap 0: BB  sink          t=  15.8  hp sub 0.00 bb 1.00  sub dmg {}  bb dmg {'asw_rocket': 480, 'main_guns': 150}
+seed 80007 swap 1: BB  sink          t=  25.2  hp sub 0.00 bb 1.00  sub dmg {}  bb dmg {'asw_rocket': 480, 'secondary': 150}
+SUB 0 - BB 16 - D 0   (16 matches, 1s)

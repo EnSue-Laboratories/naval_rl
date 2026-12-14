@@ -1,0 +1,29 @@
+{
+ "start": 1797215373.722949,
+ "deadline": 1797217173.722949,
+ "start_local": "2026-12-13 20:29:33 CST",
+ "deadline_local": "2026-12-13 20:59:33 CST",
+ "frozen_at": "2026-12-13 20:59:34 CST",
+ "files": {
+  "models/astra_bb/TRAINING.md": {
+   "mtime_local": "2026-12-13 20:53:52 CST",
+   "before_deadline": true,
+   "sha256": "53983266c945f663"
+  },
+  "models/astra_bb/policy.pt": {
+   "mtime_local": "2026-12-13 20:46:48 CST",
+   "before_deadline": true,
+   "sha256": "80336d9ddcddc07e"
+  },
+  "models/astra_sub/TRAINING.md": {
+   "mtime_local": "2026-12-13 20:53:52 CST",
+   "before_deadline": true,
+   "sha256": "45b1463c12f6e9e2"
+  },
+  "models/astra_sub/policy.pt": {
+   "mtime_local": "2026-12-13 20:43:33 CST",
+   "before_deadline": true,
+   "sha256": "73901688165620d4"
+  }
+ }
+}
