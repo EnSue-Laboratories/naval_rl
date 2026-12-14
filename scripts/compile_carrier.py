@@ -15,9 +15,11 @@ from pelican import pelican_bike
 
 VIEW = 1550.0
 argv = sys.argv[1:]
-card = []
+card, intro = [], []
 while "--card" in argv:
     k = argv.index("--card"); card.append(argv[k + 1]); del argv[k:k + 2]
+while "--intro" in argv:      # first = title, rest = lines (default: the class sheet)
+    k = argv.index("--intro"); intro.append(argv[k + 1]); del argv[k:k + 2]
 out, segs = argv[0], argv[1:]
 fps = 30
 pygame.init()
@@ -45,28 +47,32 @@ def center(font, txt, y, col):
     screen.blit(img, (WIN_W // 2 - img.get_width() // 2, y))
 
 def air_panel(v, tick):
-    cv = next((s for s in tick["ships"] if s.get("air")), None)
-    if cv is None:
-        return
+    for n, cv in enumerate(s for s in tick["ships"] if s.get("air") and not s["dead"]):
+        one_panel(v, tick, cv, 30 + 128 * n)
+
+
+def one_panel(v, tick, cv, top):
     air = cv["air"]
     up = sum(1 for pl in tick.get("planes") or () if pl[1] == cv["agent"] and pl[2] == "s")
     col = v._col(cv["agent"])
     pw, ph = 236, 112
     panel = pygame.Surface((pw, ph), pygame.SRCALPHA); panel.fill((0, 0, 0, 160))
-    screen.blit(panel, (WIN_W - pw - 8, 30))
-    screen.blit(pelican_bike(tuple(col), 46, 1, False, True), (WIN_W - pw, 36))
+    screen.blit(panel, (WIN_W - pw - 8, top))
+    screen.blit(pelican_bike(tuple(col), 46, 1, False, True), (WIN_W - pw, top + 6))
     x0 = WIN_W - pw + 58
-    screen.blit(tiny.render(f"小鹈鹕 空中 {up}", True, W), (x0, 36))
-    screen.blit(tiny.render(f"甲板 {air[0]} (+{air[1]} 挂弹)", True, W), (x0, 58))
-    screen.blit(tiny.render(f"损失 {air[2]} / 240", True, (255, 150, 120) if air[2] else W), (x0, 80))
+    lo = {"A": "反舰", "S": "反潜", "F": "制空"}.get(air[6] if len(air) > 6 else "A", "反舰")
+    screen.blit(tiny.render(f"小鹈鹕 空中 {up} · {lo}", True, col), (x0, top + 6))
+    screen.blit(tiny.render(f"甲板 {air[0]} (+{air[1]} 挂弹)", True, W), (x0, top + 28))
+    screen.blit(tiny.render(f"损失 {air[2]} / 240", True, (255, 150, 120) if air[2] else W),
+                (x0, top + 50))
     aew = ("预警机 在空 · 全图视野" if air[3] else "预警机 起飞中" if air[4] <= 0
            else f"预警机 被击落 · {air[4]:.0f}s 后补")
     screen.blit(tiny.render(aew, True, (150, 220, 255) if air[3] else (255, 150, 120)),
-                (WIN_W - pw, 112))
+                (WIN_W - pw, top + 82))
 
 screen.fill((8, 20, 32))
-center(pygame.font.Font(cjk, 44), "鹈鹕号 航空母舰 (wpd 2026-12-13)", 150, W)
-for i, l in enumerate(["1800 血 · 30 节 · 转向笨重 · 4 密集阵 + 8 加特林 · 无主炮无导弹",
+center(pygame.font.Font(cjk, 44), intro[0] if intro else "鹈鹕号 航空母舰 (wpd 2026-12-13)", 150, W)
+for i, l in enumerate(intro[1:] or ["1800 血 · 30 节 · 转向笨重 · 4 密集阵 + 8 加特林 · 无主炮无导弹",
                        "小鹈鹕 ×240 · 4 弹射器每 8 秒 4 架 · 每架 2 枚反舰导弹 (150)",
                        "防区外 450 px 发射 · 航程 2000 px 往返 · 落舰 20 s 挂弹",
                        "预警机：全图看见水面舰艇 (潜艇除外) · 被击落 120 s 后补"]):
@@ -89,7 +95,6 @@ for seg in segs:
     v.plane_icon_w = 24
     if hasattr(v, "set_voice_speed"):
         v.set_voice_speed(sp)
-    scale = WIN_W / VIEW
     step = sp / (fps * rep["config"]["dt"])
     last = min(b, v.n - 1)
     sub_rep = dict(rep); sub_rep["ticks"] = rep["ticks"][a:last + 1]
@@ -106,12 +111,17 @@ for seg in segs:
         live = [s for s in tk["ships"] if not s["dead"]] or tk["ships"]
         cx = sum(s["x"] for s in live) / len(live)
         cy = sum(s["y"] for s in live) / len(live)
+        span = max([abs(s["x"] - cx) for s in live] + [abs(s["y"] - cy) for s in live]) * 2
+        want = min(M, max(VIEW, span * 1.25 + 300.0))       # zoom out to keep both in view
         if cam is None:
-            cam = [cx, cy]
+            cam = [cx, cy, want]
         cam[0] += (cx - cam[0]) * 0.05
         cam[1] += (cy - cam[1]) * 0.05
-        x0 = min(max(cam[0] - VIEW / 2, 0.0), M - VIEW)
-        y0 = min(max(cam[1] - VIEW / 2, 0.0), M - VIEW)
+        cam[2] += (want - cam[2]) * 0.05
+        view = cam[2]
+        scale = WIN_W / view
+        x0 = min(max(cam[0] - view / 2, 0.0), M - view)
+        y0 = min(max(cam[1] - view / 2, 0.0), M - view)
         v.cam = (x0, y0)
         v.draw(screen, scale)
         air_panel(v, tk)

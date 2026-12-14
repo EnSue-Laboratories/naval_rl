@@ -263,6 +263,36 @@ PLANE_CIWS_P = 0.3
 PLANE_MG_P = 0.02
 PLANE_FLAK_P = 0.15
 PLANE_SAM_RANGE = 400.0        # px (= the missile-defence intercept range)
+# phase 2 loadouts (selected by the carrier, missile head 4 / 5 / 6):
+# anti-sub 反潜 小鹈鹕: flies to the team's last sub contact (else a screen
+# station PLANE_ASW_SCREEN px out from the carrier), searches there with its
+# sonobuoys / MAD (submerged subs within PLANE_ASW_DETECT px; a surfaced sub
+# by eye / radar within plane_sight), shares the contact (the carrier's side
+# sees the sub for PLANE_ASW_SPOT_S s) and drops PLANE_ASW_CHARGES air-
+# dropped depth bombs on it (PLANE_ASW_DAMAGE within PLANE_ASW_RADIUS of the
+# predicted spot after PLANE_ASW_FUSE s; submerged subs only, like charges).
+PLANE_ASW_RANGE = 3600.0       # px per sortie: drop tanks instead of missiles (a
+                               # sub datum ~1600 px out is reachable with time to search)
+PLANE_ASW_DETECT = 300.0       # px
+PLANE_ASW_SCREEN = 450.0       # px from the carrier when there is no contact
+PLANE_ASW_CHARGES = 2
+PLANE_ASW_DAMAGE = 150.0
+PLANE_ASW_RADIUS = 60.0        # px
+PLANE_ASW_FUSE = 1.5           # s
+PLANE_ASW_DROP_R = 40.0        # px from the aim point: drop
+PLANE_ASW_COOLDOWN = 3.0       # s between drops
+PLANE_ASW_SPOT_S = 10.0        # s the team keeps a sub contact after the plane loses it
+# fighter 制空 小鹈鹕: combat air patrol PLANE_CAP_R px out from the carrier
+# towards the threat; it chases enemy aircraft within PLANE_FIGHTER_DETECT
+# and fires air-to-air missiles (PLANE_AAMS per sortie, one per
+# PLANE_AAM_COOLDOWN s, PLANE_AAM_P kill chance within PLANE_AAM_RANGE).
+PLANE_CAP_R = 350.0            # px
+PLANE_FIGHTER_DETECT = 700.0   # px
+PLANE_FIGHTER_LEASH = 1000.0   # px from its carrier: no chase beyond (no running into enemy CAP)
+PLANE_AAMS = 4
+PLANE_AAM_RANGE = 220.0        # px
+PLANE_AAM_P = 0.6
+PLANE_AAM_COOLDOWN = 2.0       # s
 # AEW plane 预警机: one per carrier, airborne from the start, orbits the
 # carrier at AEW_ORBIT_R. While it is up the carrier sees every SURFACE ship
 # on the map (a satellite-like link; submerged subs still need sonar). Shot
@@ -510,6 +540,23 @@ class MatchConfig:
     plane_mg_p: float = PLANE_MG_P
     plane_flak_p: float = PLANE_FLAK_P
     plane_sam_range: float = PLANE_SAM_RANGE
+    plane_asw_range: float = PLANE_ASW_RANGE
+    plane_asw_detect: float = PLANE_ASW_DETECT
+    plane_asw_screen: float = PLANE_ASW_SCREEN
+    plane_asw_charges: int = PLANE_ASW_CHARGES
+    plane_asw_damage: float = PLANE_ASW_DAMAGE
+    plane_asw_radius: float = PLANE_ASW_RADIUS
+    plane_asw_fuse: float = PLANE_ASW_FUSE
+    plane_asw_drop_r: float = PLANE_ASW_DROP_R
+    plane_asw_cooldown: float = PLANE_ASW_COOLDOWN
+    plane_asw_spot_s: float = PLANE_ASW_SPOT_S
+    plane_cap_r: float = PLANE_CAP_R
+    plane_fighter_detect: float = PLANE_FIGHTER_DETECT
+    plane_fighter_leash: float = PLANE_FIGHTER_LEASH
+    plane_aams: int = PLANE_AAMS
+    plane_aam_range: float = PLANE_AAM_RANGE
+    plane_aam_p: float = PLANE_AAM_P
+    plane_aam_cooldown: float = PLANE_AAM_COOLDOWN
     aew_orbit_r: float = AEW_ORBIT_R
     aew_speed: float = AEW_SPEED
     aew_relaunch_s: float = AEW_RELAUNCH_S

@@ -1352,7 +1352,7 @@ class Viewer:
             if age < PING_TICKS // 2:
                 self._ring_label(fx, x, y, max(rr, 30.0), "PING", SONAR_COLOR)
         for c in tick.get("charges", ()):
-            if c["kind"] == "depth_charge":     # a dark can sinking, rings of bubbles
+            if c["kind"] in ("depth_charge", "air_dc"):   # a dark can sinking, bubbles
                 x, y = P(c["x"], c["y"])
                 pygame.draw.circle(fx, (30, 35, 40, 220), (int(x), int(y)), 3)
                 pygame.draw.circle(fx, (220, 235, 250, 120), (int(x), int(y)), 6, 1)
@@ -1391,7 +1391,7 @@ class Viewer:
                     self._ring_label(fx, x, y, 14.0, "DECOY" if ev["type"] == "torpedo_end"
                                      else "TORP KILL", col)
         for j, k, ev, age in self._recent(SPLASH_TICKS * 2):
-            if ev["type"] not in ("depth_charge_burst", "asw_rocket_burst"):
+            if ev["type"] not in ("depth_charge_burst", "asw_rocket_burst", "air_dc_burst"):
                 continue
             f = age / (SPLASH_TICKS * 2)
             x, y = P(ev["x"], ev["y"])
@@ -1400,7 +1400,7 @@ class Viewer:
             pygame.draw.circle(fx, (235, 245, 255, int(200 * (1 - f))), (int(x), int(y)),
                                max(2, int(rad * (0.3 + 0.9 * f))), 2)
             r = _rng(j, k)
-            spots = 1 if ev["type"] == "depth_charge_burst" else 6
+            spots = 6 if ev["type"] == "asw_rocket_burst" else 1
             for _ in range(spots):     # white water columns
                 ang, dd = r.random() * 6.283, r.random() * rad * (0.0 if spots == 1 else 0.8)
                 cx, cy = x + math.cos(ang) * dd, y + math.sin(ang) * dd
@@ -1787,6 +1787,9 @@ class Viewer:
                         pygame.draw.circle(fx, (40, 40, 44, a), (int(x1 + ox), int(y1 + oy)),
                                            int(3 + 3 * age))
                     pygame.draw.circle(fx, (255, 200, 90, a), (int(x1), int(y1)), 3)
+                elif wpn == "aam":                             # air-to-air missile
+                    pygame.draw.line(fx, (255, 255, 255, a), (x0, y0), (x1, y1), 1)
+                    pygame.draw.circle(fx, (255, 230, 150, a), (int(x1), int(y1)), 3)
                 elif wpn in ("mg", "ciws"):
                     col = (255, 160, 60) if wpn == "mg" else (255, 250, 210)
                     r = _rng(j, k)
@@ -1810,6 +1813,10 @@ class Viewer:
                     fx_, fy_ = x + math.cos(ang) * sp * f, y + math.sin(ang) * sp * f + 10 * f
                     pygame.draw.line(fx, (245, 245, 250, int(230 * (1 - f))), (fx_, fy_),
                                      (fx_ + 3, fy_ - 1), 1)
+            elif typ == "asw_contact" and age < 20:            # sonobuoy contact ring
+                x, y = P(ev["x"], ev["y"])
+                pygame.draw.circle(fx, SONAR_COLOR + (int(220 * (1 - age / 20)),),
+                                   (int(x), int(y)), int(8 + 2 * age), 2)
             elif typ in ("plane_launch", "aew_launch") and age < 10:
                 x, y = P(ev["x"], ev["y"])
                 pygame.draw.circle(fx, (235, 240, 245, int(160 * (1 - age / 10))),
@@ -1835,6 +1842,10 @@ class Viewer:
             spr = pelican_bike(tuple(col), int(iw * (1.25 if kind == "a" else 1.0)), facing,
                                kind == "a", len(pl) > 7 and pl[7] > 0)
             fx.blit(spr, (int(sx - spr.get_width() / 2), int(sy - spr.get_height() / 2)))
+            lo = pl[8] if len(pl) > 8 else "A"
+            if kind == "s" and lo in ("S", "F"):              # loadout tag above the sprite
+                tc = SONAR_COLOR if lo == "S" else (255, 225, 90)
+                pygame.draw.circle(fx, tc + (230,), (int(sx), int(sy - spr.get_height() / 2 - 3)), 3)
 
     def _draw_supply_deck(self, world, s, color, W, L, B, tb, P):
         """Cargo ship deck: crates amidships, bridge aft, one twin 30 mm
@@ -2067,7 +2078,8 @@ class Viewer:
             if air and not s["dead"]:                 # 鹈鹕号: air wing + AEW
                 up = sum(1 for pl in tick.get("planes") or () if pl[1] == s["agent"]
                          and pl[2] == "s")
-                cargo += (f" AIR up {up} deck {air[0]}+{air[1]} lost {air[2]}"
+                lo = {"A": "ASHM", "S": "ASW", "F": "FTR"}.get(air[6] if len(air) > 6 else "A")
+                cargo += (f" AIR {lo} up {up} deck {air[0]}+{air[1]} lost {air[2]}"
                           + (" AEW ON" if air[3] else " AEW LAUNCH" if air[4] <= 0
                              else f" AEW OFF {air[4]:.0f}s"))
             if st_.get("satellite"):

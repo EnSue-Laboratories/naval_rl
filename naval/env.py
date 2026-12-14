@@ -124,8 +124,8 @@ OBS_DIM_V11 = OBS_DIM_V10 + _DIM_EMP  # = 247 (before the aircraft carrier)
 # v12 (鹈鹕号 carrier 2026-12-13): own air wing as fractions (so 240 planes
 # do not blow up the obs) + enemy aircraft near (appended; zeros for every
 # other class; older checkpoints get zero weights via load_compatible)
-_DIM_AIR = 9
-OBS_DIM = OBS_DIM_V11 + _DIM_AIR      # = 256
+_DIM_AIR = 12
+OBS_DIM = OBS_DIM_V11 + _DIM_AIR      # = 259
 SEARCH_GRID = 8                       # map split into SEARCH_GRID^2 cells for search memory
 
 OBS_DOC = """\
@@ -231,6 +231,7 @@ index  dim  meaning (normalized, float32)
 253     s until the next launch / plane_launch_s (0 = can launch)    [0, 1]
 254     enemy aircraft within own sight / 20 (any class)             [0, 1]
 255     nearest such aircraft: 1 - distance / 1000 (0 = none / far) [0, 1]
+256:258 own selected loadout one-hot: anti-ship, anti-sub, fighter (carrier) [0, 1]
 """
 
 OBS_LOW = np.full(OBS_DIM, -3.0, dtype=np.float32)
@@ -982,6 +983,7 @@ class NavalParallelEnv(ParallelEnv):
             o[_AIR_BASE + 3] = up / n
             o[_AIR_BASE + 4] = s.planes_lost / n
             o[_AIR_BASE + 6] = s.launch_t / max(cfg.plane_launch_s, 1e-6)
+            o[_AIR_BASE + 9 + ("antiship", "asw", "fighter").index(s.air_loadout)] = 1.0
         o[_AIR_BASE + 5] = 1.0 if s.aew_up else 0.0
         if w.planes:
             sight = s.sight(cfg)
@@ -1503,7 +1505,8 @@ class NavalParallelEnv(ParallelEnv):
                 ships[-1]["emp"] = round(s.emp_t, 2)
             if s.air_wing or s.aew:  # carrier: deck ready / rearming, lost, AEW up
                 ships[-1]["air"] = [s.deck_ready, len(s.rearm), s.planes_lost,
-                                    int(s.aew_up), round(s.aew_t, 1), s.air_cmd]
+                                    int(s.aew_up), round(s.aew_t, 1), s.air_cmd,
+                                    {"antiship": "A", "asw": "S", "fighter": "F"}[s.air_loadout]]
             if s.bs is not None:    # broadsides: s until port / starboard are loaded
                 ships[-1]["bs"] = [round(t, 1) for t in s.bs_left]
             if s.boarding and s.board_t:   # boarding in progress: s alongside the prize
@@ -1536,9 +1539,11 @@ class NavalParallelEnv(ParallelEnv):
             for m in w.missiles
         ]
         # aircraft: [id, owner, kind (s strike / a AEW), x, y, heading, state
-        # (o out / h home / r orbit), missiles aboard]
+        # (o out / h home / r orbit), ammo aboard, loadout (A anti-ship / S
+        # anti-sub / F fighter)]
         planes = [[p.id, p.owner, p.kind[0], round(p.x, 1), round(p.y, 1),
-                   round(p.heading, 2), p.state[0] if p.state != "orbit" else "r", p.missiles]
+                   round(p.heading, 2), p.state[0] if p.state != "orbit" else "r", p.missiles,
+                   {"antiship": "A", "asw": "S", "fighter": "F"}.get(p.loadout, "A")]
                   for p in w.planes]
         return {"i": i, "t": round(w.t, 3), "ships": ships, "shells": shells,
                 **({"planes": planes} if planes else {}),

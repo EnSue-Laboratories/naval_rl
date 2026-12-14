@@ -212,7 +212,7 @@ def test_planes_lost_when_the_carrier_sinks():
 
 
 def test_obs_v12_carrier_features_and_compat():
-    assert OBS_DIM == OBS_DIM_V11 + 9 == 256
+    assert OBS_DIM == OBS_DIM_V11 + 12 == 259
     env = _env("battleship", gap=1200.0)
     obs, *_ = env.step({"ship_0": STRIKE, "ship_1": HOLD})
     o0, o1 = obs["ship_0"], obs["ship_1"]
@@ -220,7 +220,9 @@ def test_obs_v12_carrier_features_and_compat():
     assert o0[_AIR_BASE] == 1.0 and o0[_AIR_BASE + 1] == pytest.approx(236 / 240)
     assert o0[_AIR_BASE + 3] == pytest.approx(4 / 240) and o0[_AIR_BASE + 4] == 0.0
     assert o0[_AIR_BASE + 5] == 1.0 and o0[_AIR_BASE + 6] > 0.9
+    assert o0[_AIR_BASE + 9] == 1.0 and o0[_AIR_BASE + 10] == o0[_AIR_BASE + 11] == 0.0
     assert np.all(o1[_AIR_BASE:_AIR_BASE + 7] == 0.0)   # the battleship has no air wing
+    assert np.all(o1[_AIR_BASE + 9:] == 0.0)
     _run(env, 60, STRIKE)
     obs, *_ = env.step({"ship_0": STRIKE, "ship_1": HOLD})
     assert obs["ship_1"][_AIR_BASE + 7] > 0.0 and obs["ship_1"][_AIR_BASE + 8] > 0.0
@@ -292,3 +294,110 @@ def test_viewer_draws_carrier_and_planes(tmp_path):
     v.cam = (800.0, 800.0)
     v.draw(screen, replay_viewer.WIN_W / 1500.0)
     assert v.plane_hist
+
+
+# ---------------------------------------------------------------------------
+# phase 2: anti-sub and fighter loadouts
+# ---------------------------------------------------------------------------
+ASW_SEL = np.array([1, 1, 1, 0, 0, 0, 5])
+FTR_SEL = np.array([1, 1, 1, 0, 0, 0, 6])
+SUB_DOWN = np.array([1, 1, 1, 0, 1, 0, 0])      # submarine: fire = 1 = stay submerged
+
+
+def test_loadout_select_and_obs_one_hot():
+    env = _env("target", gap=1200.0)
+    w = env._world
+    cv = w.ships["ship_0"]
+    obs, *_ = env.step({"ship_0": ASW_SEL, "ship_1": HOLD})
+    assert cv.air_loadout == "asw" and not _ev(env, "plane_launch")   # selecting is not launching
+    assert obs["ship_0"][_AIR_BASE + 10] == 1.0 and obs["ship_0"][_AIR_BASE + 9] == 0.0
+    env.step({"ship_0": STRIKE, "ship_1": HOLD})
+    ev = _ev(env, "plane_launch")
+    assert ev and ev[0]["loadout"] == "asw" and len(ev[0]["planes"]) == 4
+    assert all(p.missiles == w.cfg.plane_asw_charges and p.fuel == w.cfg.plane_asw_range
+               for p in w.planes if p.kind == "strike")
+    obs, *_ = env.step({"ship_0": FTR_SEL, "ship_1": HOLD})
+    assert cv.air_loadout == "fighter" and obs["ship_0"][_AIR_BASE + 11] == 1.0
+
+
+def test_asw_planes_find_share_and_bomb_a_submerged_sub():
+    env = _env("submarine", gap=700.0, submerged={"ship_1": True})
+    w = env._world
+    sub = w.ships["ship_1"]
+    sub.quiet_speed = 0.0
+    assert not w.can_see("ship_0", "ship_1")       # 700 px: beyond the carrier's 300 sonar
+    env.step({"ship_0": ASW_SEL, "ship_1": SUB_DOWN})
+    hp0 = sub.hp
+    for _ in range(900):
+        if not env.agents:
+            break
+        env.step({"ship_0": STRIKE, "ship_1": SUB_DOWN})
+        if _ev(env, "air_dc_burst"):
+            break
+    con = _ev(env, "asw_contact")
+    assert con and con[0]["on"] == "ship_1"
+    assert _ev(env, "air_dc")
+    _run(env, 30, STRIKE, SUB_DOWN)
+    assert sub.hp < hp0 or sub.dead
+    hits = [e for e in _ev(env, "hit") if e.get("weapon") == "air_dc"]
+    assert hits and hits[0]["by"] == "ship_0"
+
+
+def test_asw_contact_lets_the_carrier_see_the_sub_then_ages_out():
+    env = _env("submarine", gap=1200.0, submerged={"ship_1": True})
+    w = env._world
+    _run(env, 2, HOLD, SUB_DOWN)
+    assert not w.can_see("ship_0", "ship_1")
+    w.air_spot[0] = {"ship_1": w.t + 3.0}
+    assert w.can_see("ship_0", "ship_1")
+    assert not w.can_see("ship_1", "ship_0") or w.ships["ship_1"].sonar_range >= 1200.0
+    _run(env, 40, HOLD, SUB_DOWN)
+    assert not w.can_see("ship_0", "ship_1") and not w.air_spot.get(0)
+
+
+def test_torpedo_datum_backtracks_to_the_launch_point():
+    from naval.world import Torpedo
+    env = _env("submarine", gap=1500.0, submerged={"ship_1": True})
+    w = env._world
+    cv = w.ships["ship_0"]
+    w._torp_id += 1
+    tp = Torpedo(w._torp_id, "ship_1", cv.x + 250.0, cv.y, math.pi, 30.0, run=900.0)
+    w.torpedoes.append(tp)
+    env.step({"ship_0": HOLD, "ship_1": SUB_DOWN})
+    dx, dy, _ = w.sub_datum[0]
+    assert dx == pytest.approx(cv.x + 250.0 - 30.0 * 0.1 + 900.0 + 3.0, abs=8.0)
+    assert dy == pytest.approx(cv.y, abs=1.0)
+    x, y = w._asw_station("ship_0", cv)                  # anti-sub planes go there
+    assert math.hypot(x - dx, y - dy) <= 151.0
+
+
+def test_fighters_shoot_down_enemy_strike_planes():
+    cfg = _cfg()
+    env = NavalParallelEnv(cfg, record_replays=False)
+    env.reset(seed=4, options={"classes": {"ship_0": "carrier", "ship_1": "carrier"},
+                               "gap": 1150.0})
+    w = env._world
+    env.step({"ship_0": FTR_SEL, "ship_1": HOLD})
+    for _ in range(140):
+        env.step({"ship_0": STRIKE, "ship_1": STRIKE if w.t > 4.0 else HOLD})
+    aam = [e for e in _ev(env, "aa_fire") if e["weapon"] == "aam"]
+    assert aam and all(e["agent"] == "ship_0" for e in aam)
+    downs = [e for e in _ev(env, "plane_down") if e.get("weapon") == "aam"]
+    assert downs and all(e["agent"] == "ship_1" and e["by"] == "ship_0" for e in downs)
+    assert w.ships["ship_1"].planes_lost == len([e for e in downs if e["kind"] == "strike"])
+    for p in w.planes:
+        if p.loadout == "fighter":
+            assert p.missiles >= 0
+
+
+def test_scripted_carrier_switches_to_asw_against_a_sub():
+    from naval.scripted import carrier_captain_env
+    env = _env("submarine", gap=1500.0, submerged={"ship_1": True})
+    memo = {}
+    acts = []
+    for k in range(40):
+        a = carrier_captain_env(env, "ship_0", memo)
+        acts.append(int(a[6]))
+        env.step({"ship_0": a, "ship_1": SUB_DOWN})
+    assert acts[0] == 5 and 1 in acts                       # select anti-sub, then launch
+    assert all(e["loadout"] == "asw" for e in _ev(env, "plane_launch"))

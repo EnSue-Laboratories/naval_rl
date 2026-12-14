@@ -1,5 +1,6 @@
 #!/usr/bin/env python
-"""1v1 carrier duel: 鹈鹕号 (aircraft carrier) vs 狗子号 (battleship).
+"""1v1 carrier duel: 鹈鹕号 (aircraft carrier) vs 狗子号 (battleship), or with
+``--enemy-class submarine|carrier --bb scripted`` vs 猫猫号 / another 鹈鹕号.
 
     python scripts/carrier_match.py --carrier scripted --bb hunter \\
         --seeds 8 --seed-base 90000 --json out.json
@@ -11,7 +12,8 @@ battleship, which holds course (automatic weapons only).
 
 Defaults (carrier matches use a bigger sea): map 3000, gap 1800, 900 s,
 refit on, decisions every 5 ticks. ship_0 = carrier, ship_1 = battleship;
-each seed is played normal + swapped. A sink wins, both sunk = draw,
+each seed is played normal + swapped (result "BB" = the enemy, whatever
+its class). A sink wins, both sunk = draw,
 timeout -> higher hull-HP fraction wins (|diff| < 0.01 = draw).
 """
 from __future__ import annotations
@@ -43,14 +45,16 @@ CLS = {"ship_0": "carrier", "ship_1": "battleship"}
 
 
 def play(job):
-    c_spec, bb_spec, seed, swap, record, rdir, names = job
+    c_spec, bb_spec, seed, swap, record, rdir, names = job[:7]
+    if len(job) > 7:
+        CLS["ship_1"] = job[7]
     torch.set_num_threads(1)
     torch.manual_seed(seed * 2 + int(swap))
     env = dm.make_env(record, rdir or "replays/carrier")
     rng = {a: np.random.default_rng(seed * 10 + i) for i, a in enumerate(CLS)}
     sides = {"ship_0": dm.load_side(c_spec, "carrier", rng["ship_0"]),
              "ship_1": ("hunter" if bb_spec == "hunter"
-                        else dm.load_side(bb_spec, "battleship", rng["ship_1"]))}
+                        else dm.load_side(bb_spec, CLS["ship_1"], rng["ship_1"]))}
     opts = {"classes": dict(CLS), "swap_sides": swap, "gap": dm.GAP}
     if names:
         opts["names"] = {"ship_0": names[0], "ship_1": names[1]}
@@ -67,14 +71,17 @@ def play(job):
                 w = ev.get("weapon") or ev.get("battery") or "main_guns"
                 dmg[ev["by"]][w] += float(ev["damage"])
             elif t == "plane_down":
-                aa[f"{ev.get('kind')}:{ev.get('weapon')}"] += 1
+                aa[f"{ev.get('agent')}:{ev.get('kind')}:{ev.get('weapon')}"] += 1
             elif t == "plane_lost":
-                aa[f"{ev.get('kind')}:{ev.get('reason')}"] += 1
+                aa[f"{ev.get('agent')}:{ev.get('kind')}:{ev.get('reason')}"] += 1
             if t in ("plane_launch", "missile_launch", "plane_land", "aew_launch", "torpedo_launch",
-                     "sam_launch", "smoke", "decoy") and ev.get("agent") in cnt:
+                     "sam_launch", "smoke", "decoy", "air_dc", "asw_contact", "nuke_launch",
+                     "emp_launch") and ev.get("agent") in cnt:
                 k = t
                 if t == "missile_launch" and "plane" in ev:
                     k = "air_missile_launch"
+                if t == "plane_launch":
+                    k = "launch_" + ev.get("loadout", "antiship")
                 cnt[ev["agent"]][k] += len(ev["planes"]) if t == "plane_launch" else 1
         return _orig(events)
     env._record_tick = tap
@@ -123,6 +130,7 @@ def play(job):
             "hp_cv": round(hp["ship_0"], 3), "hp_bb": round(hp["ship_1"], 3),
             "sink_by": (sink or {}).get("weapon") or (sink or {}).get("cause"),
             "planes_lost": cv.planes_lost, "aew_up_end": bool(cv.aew_up),
+            "enemy_planes_lost": w.ships["ship_1"].planes_lost,
             "aa": dict(aa),
             "dmg_cv": {k: round(v) for k, v in dmg["ship_0"].items()},
             "dmg_bb": {k: round(v) for k, v in dmg["ship_1"].items()},
@@ -142,11 +150,13 @@ def main():
     ap.add_argument("--json", default=None)
     ap.add_argument("--record", default=None, metavar="DIR")
     ap.add_argument("--names", default=None, metavar="CV,BB")
+    ap.add_argument("--enemy-class", default="battleship",
+                    help="ship_1's class (battleship; submarine / carrier with --bb scripted)")
     args = ap.parse_args()
     swaps = (False,) if args.no_swap else (False, True)
     names = tuple(args.names.split(",")) if args.names else None
-    jobs = [(args.carrier, args.bb, args.seed_base + k, s, bool(args.record), args.record, names)
-            for k in range(args.seeds) for s in swaps]
+    jobs = [(args.carrier, args.bb, args.seed_base + k, s, bool(args.record), args.record, names,
+             args.enemy_class) for k in range(args.seeds) for s in swaps]
     t0 = time.time()
     if args.jobs > 1:
         with Pool(args.jobs) as pool:

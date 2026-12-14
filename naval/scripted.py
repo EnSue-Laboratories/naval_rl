@@ -896,6 +896,7 @@ CARRIER_KITE = 1200.0          # px: hold this far from the nearest enemy (BB gu
                                # BB radar / missile lock 800; strike radius ~1243)
 CARRIER_TOO_CLOSE = 1100.0     # px: inside this, run
 CARRIER_MARGIN = 220.0         # px from the map edge
+CARRIER_SUB_KITE = 1600.0      # px from a known sub / torpedo datum (torpedo run 1500)
 
 
 def carrier_captain_env(env, me: str, memo: dict) -> np.ndarray:
@@ -905,23 +906,34 @@ def carrier_captain_env(env, me: str, memo: dict) -> np.ndarray:
 
 def carrier_captain(w, me: str, memo: dict) -> np.ndarray:
     """鹈鹕号's scripted captain (the planes fly themselves): strike orders
-    always on (the engine picks the target and launches 4 per 8 s), and
+    always on (the engine picks the target and launches 4 per 8 s; the
+    loadout follows the threat, see ``_carrier_air_order``), and
     the hull kites — it holds CARRIER_KITE px (or 90 px inside the strike
     radius, if that is shorter: 1150 px with the stock planes) from the nearest surface
     enemy it knows of (AEW: all of them; else radar / last seen), sliding
     round it along that circle when a map edge is in the way, and runs
-    straight away inside CARRIER_TOO_CLOSE. The turret (designator) points
+    straight away inside CARRIER_TOO_CLOSE. Against a submarine (seen by its
+    ASW planes, or the torpedo datum) it keeps CARRIER_SUB_KITE px instead,
+    beyond the torpedo run. The turret (designator) points
     at that enemy. Nothing known: steam for the map centre."""
     s = w.ships[me]
     cfg = w.cfg
     m = cfg.map_size
     n = len(ACTION_SHAPE)
     foes = [(math.hypot(o.x - s.x, o.y - s.y), k, o) for k, o in w.ships.items()
-            if o.team != s.team and not o.dead and not o.submerged and w.can_see(me, k)]
+            if o.team != s.team and not o.dead and w.can_see(me, k)]   # (subs: sonar / ASW planes)
+    sub_threat = False
     if foes:
         d, k, o = min(foes, key=lambda f: (f[0], f[1]))
         memo["threat"] = (o.x, o.y)
         memo["threat_t"] = w.t
+        sub_threat = o.submarine
+    else:
+        dat = w.sub_datum.get(s.team)
+        if dat is not None and w.t - dat[2] <= 120.0:      # torpedoes came from there
+            memo["threat"] = (dat[0], dat[1])
+            sub_threat = True
+    cmd = _carrier_air_order(w, me, s)
     th = memo.get("threat")
     if th is None:
         tx, ty = m / 2.0, m / 2.0
@@ -932,6 +944,8 @@ def carrier_captain(w, me: str, memo: dict) -> np.ndarray:
         d = math.hypot(s.x - ex, s.y - ey)
         # inside the strike radius (planes launch only there), outside BB reach
         kite = min(CARRIER_KITE, w.strike_radius() - 90.0)
+        if sub_threat:              # a submarine: beyond its torpedo run
+            kite = CARRIER_SUB_KITE
         close = kite - (CARRIER_KITE - CARRIER_TOO_CLOSE)
         ang = math.atan2(s.y - ey, s.x - ex)          # bearing threat -> carrier
         lo, hi = CARRIER_MARGIN, m - CARRIER_MARGIN
@@ -961,8 +975,43 @@ def carrier_captain(w, me: str, memo: dict) -> np.ndarray:
         aim = math.atan2(ey - s.y, ex - s.x)
     dt_ = _wrap(aim - s.turret)
     tur = 0 if dt_ > 0.03 else (2 if dt_ < -0.03 else 1)
-    a = [thr, turn, tur, 0, 0, 0, 1] + [0] * (n - 7)    # missile head 1 = strike
+    a = [thr, turn, tur, 0, 0, 0, cmd] + [0] * (n - 7)  # missile head: strike / loadout
     return np.array(a[:n], dtype=np.int64)
+
+
+CARRIER_MAX_FIGHTERS = 12      # fighters up at once while an enemy air raid is inbound
+CARRIER_STANDING_CAP = 4       # fighters kept up while an enemy carrier is afloat
+CARRIER_MAX_ASW = 8            # anti-sub planes up at once while an enemy sub lives
+_LOADOUT_CMD = {"antiship": 4, "asw": 5, "fighter": 6}
+
+
+def _carrier_air_order(w, me: str, s) -> int:
+    """Missile-head order for the scripted carrier: pick the loadout of the
+    next launch (fighters: a standing CAP of CARRIER_STANDING_CAP against an
+    enemy carrier, up to CARRIER_MAX_FIGHTERS while armed enemy strike planes
+    are within 1500 px; anti-sub while an enemy submarine is
+    afloat and fewer than CARRIER_MAX_ASW hunt; else anti-ship, or anti-sub
+    when no surface target is in reach), then strike (1). A loadout change
+    takes one decision step."""
+    mine = [p for p in w.planes if p.owner == me and p.kind == "strike"]
+    n_f = sum(1 for p in mine if p.loadout == "fighter")
+    n_s = sum(1 for p in mine if p.loadout == "asw")
+    raid = any(w.ships[p.owner].team != s.team and p.kind == "strike"
+               and p.loadout == "antiship" and p.missiles > 0
+               and math.hypot(p.x - s.x, p.y - s.y) <= 1500.0 for p in w.planes)
+    enemy_cv = any(o.air_wing > 0 and not o.dead and o.team != s.team for o in w.ships.values())
+    enemy_sub = any(o.submarine and not o.dead and o.team != s.team for o in w.ships.values())
+    surface = w.air_target(me) is not None
+    want = "antiship"
+    if (raid and n_f < CARRIER_MAX_FIGHTERS) or (enemy_cv and n_f < CARRIER_STANDING_CAP):
+        want = "fighter"
+    elif enemy_sub and (n_s < CARRIER_MAX_ASW or not surface):
+        want = "asw"
+    elif not surface:
+        want = "asw" if enemy_sub else "antiship"
+    if s.air_loadout != want:
+        return _LOADOUT_CMD[want]
+    return 1
 
 
 def bb_hunter_env(env, me: str, memo: dict) -> np.ndarray:
